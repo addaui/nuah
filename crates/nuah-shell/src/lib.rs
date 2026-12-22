@@ -421,7 +421,13 @@ pub fn run(product: impl Product) -> ! {
                         }
                         store.failed(&run, &problems);
                         // A change that did not start: back to the last revision that worked, as often as the rule allows.
-                        match store.recover_by_itself() {
+                        // Another program on the database is no fault of the change, and that program runs on these very choices.
+                        let in_use = problems.iter().any(|p| p.code == "database_in_use");
+                        let back = match in_use {
+                            true => Err("the database is in use".into()),
+                            false => store.recover_by_itself(),
+                        };
+                        match back {
                             Ok(r) => {
                                 let why = problems
                                     .iter()

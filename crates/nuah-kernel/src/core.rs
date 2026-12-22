@@ -281,6 +281,14 @@ impl Core {
         } else {
             Arc::new(crate::standins::NoDb)
         };
+        if let (false, Err(e)) = (trial, db.claim()) {
+            return Err(vec![Problem {
+                code: "database_in_use".into(),
+                plugins: plan.ports.get("db").cloned().into_iter().collect(),
+                message: e.message,
+                details: Default::default(),
+            }]);
+        }
         let auth: Arc<dyn Auth> = if plan.ports.contains_key("auth") {
             take!("auth", Auth)
         } else {

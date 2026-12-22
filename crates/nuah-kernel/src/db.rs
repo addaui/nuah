@@ -419,6 +419,13 @@ pub trait Db: Send + Sync {
     /// What this Adapter provides beyond the required contract. Plugins declare what they need in
     /// `data.requires` and `data.prefers`; the Core checks them against this at start.
     fn features(&self) -> Features;
+    /// Called once by the Core before it uses the database, never for a look at it: from now until the Adapter is gone, no other program may
+    /// run an instance on it ([ADR 0036]). Refuse when one does.
+    ///
+    /// [ADR 0036]: https://docs.addaui.com/nuah/adr/0036-one-nuah-process-per-database-for-now-scaling-out-comes-before-the-hosted-service/
+    fn claim(&self) -> Result<()> {
+        Ok(())
+    }
     /// Called once by the Core before it migrates data a plugin already has (never on a new database), so an
     /// Adapter can take a copy first if the operator asked for that. A failure stops the start.
     fn before_migration(&self, _what: &str) -> Result<()> {

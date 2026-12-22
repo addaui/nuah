@@ -24,6 +24,42 @@ pub struct SqliteDb {
     backup_dir: Option<std::path::PathBuf>,
     /// The search fields of each Collection with a text index (also in `search_fields`), for the writer.
     searches: Mutex<Arc<BTreeMap<String, Vec<String>>>>,
+    /// The file, unless it is in memory; and what keeps other programs away once an instance runs on it.
+    path: Option<std::path::PathBuf>,
+    claimed: Mutex<Option<Arc<std::fs::File>>>,
+}
+
+/// Lock `<database>.lock` for this program; everything in this program that uses the database shares it. The database file itself is left
+/// alone: opening and closing it here would drop the locks SQLite has on it.
+fn claim(path: &std::path::Path) -> Result<Arc<std::fs::File>> {
+    static OURS: Mutex<BTreeMap<std::path::PathBuf, std::sync::Weak<std::fs::File>>> =
+        Mutex::new(BTreeMap::new());
+    let at = |e: std::io::Error| Error::internal(format!("cannot lock {}: {e}", path.display()));
+    let mut name = std::fs::canonicalize(path).map_err(at)?.into_os_string();
+    name.push(".lock");
+    let name = std::path::PathBuf::from(name);
+    let mut ours = OURS.lock();
+    if let Some(f) = ours.get(&name).and_then(|w| w.upgrade()) {
+        return Ok(f);
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&name)
+        .map_err(at)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(Error::internal(
+                "another Nuah process is already using this database; one process per database",
+            ))
+        }
+        Err(std::fs::TryLockError::Error(e)) => return Err(at(e)),
+    }
+    let file = Arc::new(file);
+    ours.insert(name, Arc::downgrade(&file));
+    Ok(file)
 }
 
 /// Idle reader connections. A read takes one and puts it back; when all are busy it waits for one.
@@ -167,6 +203,8 @@ impl SqliteDb {
             conn: Mutex::new(conn),
             readers,
             backup_dir: None,
+            path: (path != ":memory:").then(|| path.into()),
+            claimed: Mutex::new(None),
             searches: Mutex::new(Arc::new(searches)),
         })
     }
@@ -632,6 +670,12 @@ impl DbWrite for Conn<'_> {
 impl Db for SqliteDb {
     fn name(&self) -> &str {
         "sqlite"
+    }
+    fn claim(&self) -> Result<()> {
+        if let Some(p) = &self.path {
+            *self.claimed.lock() = Some(claim(p)?);
+        }
+        Ok(())
     }
     fn read(&self, f: &mut dyn FnMut(&dyn DbRead) -> Result<()>) -> Result<()> {
         if let Some(pool) = &self.readers {
