@@ -213,7 +213,7 @@ function whatItDoes(plan) {
     plan.why.map((w) => h("div", { class: "muted" }, w)),
     line("Switched on", i.switched_on), line("Switched off", i.switched_off),
     line("May newly", i.grants.flatMap((g) => g.added.map((a) => nameOf(g.plugin) + ": " + a))), line("May no longer", i.grants.flatMap((g) => g.removed.map((a) => nameOf(g.plugin) + ": " + a))),
-    line("Stops working", i.operations_lost), line("Someone else does the work", i.providers.map((p) => p.key + ": " + (p.before || "nobody") + " → " + (p.after || "nobody"))),
+    line("Stops working", i.operations_lost), line("Filled by", i.providers.map((p) => p.key + ": " + (p.before || "no plugin") + " → " + (p.after || "no plugin"))),
     line("Differs from what was reviewed", plan.accepts.map((p) => p.message)),
     line("Other changes", i.differences.map((d) => (d.plugin ? nameOf(d.plugin) + " " : d.choice + " ") + d.key + (d.secret ? " (secret)" : ""))),
     h("div", {}, h("strong", {}, "Going back: "), i.recovery.filter((r) => r.is !== "not_affected").map((r) => h("div", { class: "muted" }, RECOVERY_OF[r.of] + " " + RECOVERY[r.is] + ". " + r.why))),
@@ -240,7 +240,7 @@ async function historyTab() {
   const act = async (fn) => { err.textContent = ""; try { if (await fn()) { $("restartbar").hidden = false; $("restartbar").className = "banner ok"; $("restart-msg").textContent = "Saved. The change takes effect when the instance restarts."; go("config"); return; } } catch (e) { err.textContent = say(e); } };
   $("plans").replaceChildren(...(s.plans.length ? [h("h2", {}, "Planned, not written")] : []), ...s.plans.map((p) => h("div", { class: "plugin" }, h("div", { class: "head" }, h("span", { class: "name" }, p.initiator.display || p.initiator.subject), h("span", { class: "chip" }, p.out_of_date.length ? "out of date" : p.approved ? "approved" : "waiting for approval")), h("div", { class: "desc" }, when(p.at) + (p.out_of_date.length ? ". " + p.out_of_date.join("; ") : "")),
     p.out_of_date.length ? null : h("button", { onclick: () => act(async () => carryOut((await call("console.change.show", { plan: p.plan })).output, "Save this change?")) }, "Look at it"))));
-  $("revisions").replaceChildren(...past.revisions.map((r) => h("div", { class: "plugin" }, h("div", { class: "head" }, h("span", { class: "name" }, "Version " + r.revision), h("span", { class: "chip" }, SOURCE[r.source] || r.source), r.revision === s.chosen.revision ? h("span", { class: "chip" }, "chosen now") : null),
+  $("revisions").replaceChildren(...past.revisions.map((r) => h("div", { class: "plugin" }, h("div", { class: "head" }, h("span", { class: "name" }, "Version " + r.revision), h("span", { class: "chip" }, r.revision === 1 && r.source === "file" ? "As first found" : SOURCE[r.source] || r.source), r.revision === s.chosen.revision ? h("span", { class: "chip" }, "chosen now") : null),
     h("div", { class: "desc" }, when(r.at) + ", " + (r.initiator.display || r.initiator.subject) + (r.approved && r.approved.by.subject !== r.initiator.subject ? ", approved by " + (r.approved.by.display || r.approved.by.subject) : "") + (r.why.length ? ". " + r.why.join(". ") : "")),
     r.revision === s.chosen.revision || !allowed("console.change.plan") ? null : h("button", { onclick: () => act(async () => carryOut((await call("console.change.plan", { go_back: r.revision })).output, "Go back to version " + r.revision + "?")) }, "Go back to this"))));
 }
