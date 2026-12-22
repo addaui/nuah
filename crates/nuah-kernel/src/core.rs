@@ -149,6 +149,29 @@ impl Core {
         if !problems.is_empty() {
             return Err(problems);
         }
+        for (id, a) in &plan.active {
+            let ready = match a.manifest.runtime == Runtime::Worker && !a.plugin.isolated() {
+                true => Err(Error::internal(
+                    "it says it runs in a process of its own, but it is code in this program",
+                )),
+                false => a.plugin.prepare(),
+            };
+            if let Err(e) = ready {
+                problems.push(Problem {
+                    code: match a.manifest.runtime {
+                        Runtime::Worker => "not_isolated",
+                        _ => "not_prepared",
+                    }
+                    .into(),
+                    plugins: vec![id.clone()],
+                    message: format!("{id} cannot run: {}", e.message),
+                    details: Default::default(),
+                });
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
         let mut ports: BTreeMap<&str, PortImpl> = BTreeMap::new();
         for (port, adapter) in &plan.ports {
             if let (Some(db), "db") = (&copy, port.as_str()) {

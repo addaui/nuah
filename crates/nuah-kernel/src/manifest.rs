@@ -17,6 +17,9 @@ pub enum Runtime {
     Native,
     /// Data only: runs no code (themes).
     Data,
+    /// Code in a process of its own that reaches nothing but what the Host hands it, message by message (ADR 0234). It is refused
+    /// where that cannot be enforced; it never runs inside the program instead.
+    Worker,
 }
 
 /// Who can reach an instance ([ADR 0087]): the operator says it in the Profile, a plugin declares how far it is safe.
@@ -645,6 +648,10 @@ pub struct Manifest {
     pub description: String,
     #[serde(default)]
     pub runtime: Runtime,
+    /// The digest of the files a [`Runtime::Worker`] consists of. The Host works it out; no author writes it. It is part of the
+    /// declaration, so the lock holds the exact files that were reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
     #[serde(default)]
     pub quality: Quality,
     /// The prefixes this plugin owns; every name it contributes starts with one.
@@ -850,6 +857,42 @@ impl Manifest {
         Ok(m)
     }
 
+    /// What this plugin declares that code in a process of its own cannot be given: it would need the program's memory, a socket or a
+    /// person's browser.
+    pub fn beyond_a_worker(&self) -> Vec<String> {
+        let mut out = vec![];
+        let mut no = |what: &str, is: bool| {
+            if is {
+                out.push(what.to_string());
+            }
+        };
+        no("fills", self.fills.is_some());
+        no("face", self.face.is_some());
+        no("browser", !self.browser.is_empty());
+        no("scopes", !self.scopes.is_empty());
+        no("resources", !self.resources.is_empty());
+        no("data.steps", !self.data.steps.is_empty());
+        no(
+            "x-extracts",
+            self.data.information.values().any(|i| i.extracts.is_some()),
+        );
+        no(
+            "rules",
+            self.operations.values().any(|o| !o.rules.is_empty()),
+        );
+        no(
+            "around",
+            self.hooks.iter().any(|h| h.stage == Stage::Around),
+        );
+        for c in &self.requires.capabilities {
+            no(
+                c,
+                !matches!(c.as_str(), "emit" | "net") && !c.starts_with("call:"),
+            );
+        }
+        out
+    }
+
     /// The kind comes from what the Manifest says, never from a declared field.
     pub fn kind(&self) -> PluginKind {
         if self.fills.is_some() {
@@ -944,7 +987,7 @@ impl Manifest {
             }
         }
         match self.runtime {
-            Runtime::Native | Runtime::Data => {}
+            Runtime::Native | Runtime::Data | Runtime::Worker => {}
         }
         if let Some(props) = self
             .settings_schema

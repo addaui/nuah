@@ -1469,6 +1469,17 @@ fn resolve_declarations(
                 ));
             }
         }
+        let beyond = m.beyond_a_worker();
+        if m.runtime == Runtime::Worker && !beyond.is_empty() {
+            ps.push(problem(
+                "worker_cannot",
+                &[id],
+                format!(
+                    "{id} runs in a process of its own and cannot have: {}",
+                    beyond.join(", ")
+                ),
+            ));
+        }
         if m.runtime == Runtime::Data
             && (!m.operations.is_empty() || !m.hooks.is_empty() || !m.listeners.is_empty())
         {

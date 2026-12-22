@@ -1,0 +1,257 @@
+{
+  "manifest": 2,
+  "id": "@proof/shelf",
+  "publisher": "proof",
+  "version": "1.0.0",
+  "name": "Shelf",
+  "description": "Keeps each person's own books",
+  "runtime": "worker",
+  "namespaces": [
+    "shelf"
+  ],
+  "contracts": [
+    {
+      "id": "@proof/books",
+      "version": "1.0.0",
+      "steward": "proof",
+      "operations": {
+        "list": {
+          "kind": "query",
+          "input": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "required": [
+              "titles"
+            ],
+            "properties": {
+              "titles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ],
+  "implements": [
+    {
+      "contract": "@proof/books",
+      "version": "1.0.0",
+      "operations": {
+        "list": "shelf.list"
+      }
+    }
+  ],
+  "requires": {
+    "ports": [
+      "db"
+    ],
+    "capabilities": [
+      "emit"
+    ]
+  },
+  "data": {
+    "schema": {
+      "version": 1,
+      "collections": {
+        "shelf.books": {
+          "type": "object",
+          "per_subject": true,
+          "required": [
+            "title",
+            "pages"
+          ],
+          "properties": {
+            "title": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "pages": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "permissions": {
+    "shelf.use": {
+      "description": "Keep books",
+      "default": [
+        "member"
+      ]
+    }
+  },
+  "events": {
+    "shelf.added": {
+      "description": "A book was added",
+      "data": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "operations": {
+    "shelf.add": {
+      "kind": "command",
+      "description": "Add a book",
+      "permission": "shelf.use",
+      "input": {
+        "type": "object",
+        "required": [
+          "title",
+          "pages"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "pages": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "then_fail": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "reasons": {
+        "shelf.asked_to_fail": "The caller asked for a failure"
+      },
+      "effects": {
+        "changes": "Adds one book",
+        "recovery": "reversible",
+        "undo": "shelf.remove"
+      }
+    },
+    "shelf.remove": {
+      "kind": "command",
+      "description": "Take a book away",
+      "permission": "shelf.use",
+      "input": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "effects": {
+        "changes": "Removes one book",
+        "recovery": "irreversible"
+      }
+    },
+    "shelf.list": {
+      "kind": "query",
+      "description": "Your books",
+      "permission": "shelf.use",
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "titles"
+        ],
+        "properties": {
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "shelf.get": {
+      "kind": "query",
+      "description": "One of your books",
+      "permission": "shelf.use",
+      "input": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "title",
+          "pages"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

@@ -166,6 +166,12 @@ pub(crate) fn check() -> Result<()> {
     }
     Ok(())
 }
+/// How long the work of this thread may still take; nothing when it has no end. For a Host that can stop what it waits for.
+pub fn left() -> Option<Duration> {
+    current()
+        .and_then(|r| r.until)
+        .map(|t| t.saturating_duration_since(Instant::now()))
+}
 /// One more call: it counts in every budget it is made in.
 pub(crate) fn spend() -> Result<()> {
     let mut at = current();
@@ -177,7 +183,8 @@ pub(crate) fn spend() -> Result<()> {
     }
     check()
 }
-fn late() -> Error {
+/// The refusal of work that took too long.
+pub fn late() -> Error {
     Error::reason(
         Category::Internal,
         "kernel.timeout",

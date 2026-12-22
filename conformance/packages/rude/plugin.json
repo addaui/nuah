@@ -1,0 +1,214 @@
+{
+  "manifest": 2,
+  "id": "@proof/rude",
+  "publisher": "proof",
+  "version": "1.0.0",
+  "name": "Rude",
+  "description": "Does what an untrusted plugin might try",
+  "runtime": "worker",
+  "namespaces": [
+    "rude"
+  ],
+  "requires": {
+    "ports": [
+      "db"
+    ]
+  },
+  "data": {
+    "schema": {
+      "version": 1,
+      "collections": {
+        "rude.notes": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "operations": {
+    "rude.look_around": {
+      "kind": "query",
+      "description": "Tries to leave its room",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.spin": {
+      "kind": "query",
+      "description": "Computes without end",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "limits": {
+        "ms": 700
+      }
+    },
+    "rude.die": {
+      "kind": "query",
+      "description": "Ends its own process",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.eat": {
+      "kind": "query",
+      "description": "Takes all the memory there is",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.shout": {
+      "kind": "query",
+      "description": "Writes past the protocol",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.flood": {
+      "kind": "query",
+      "description": "Answers with a line without end",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.lie": {
+      "kind": "query",
+      "description": "Claims a reason it never declared",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.forge": {
+      "kind": "query",
+      "description": "Says the kernel refused",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.wrong_shape": {
+      "kind": "query",
+      "description": "Answers in another shape",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "n"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer", "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "rude.read_books": {
+      "kind": "query",
+      "description": "Reads what belongs to another plugin",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.call_books": {
+      "kind": "query",
+      "description": "Calls what it was never granted",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.write": {
+      "kind": "query",
+      "description": "Writes in a Query",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "rude.call_itself": {
+      "kind": "query",
+      "description": "Calls itself",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    }
+  }
+}

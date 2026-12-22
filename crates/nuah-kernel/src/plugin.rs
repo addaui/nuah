@@ -209,6 +209,15 @@ pub trait Plugin: Send + Sync {
     }
     /// Attach handlers to the names the Manifest declares. Must not touch the outside world.
     fn bind(&self, _b: &mut Bindings) {}
+    /// Does its code run in a process of its own, behind a boundary the Host enforces? Asked when the Manifest says `runtime: worker`:
+    /// code in the program must not pass for it.
+    fn isolated(&self) -> bool {
+        false
+    }
+    /// Called once the choices resolve, before anything is opened: make sure this plugin can run as declared. An error stops the start.
+    fn prepare(&self) -> Result<()> {
+        Ok(())
+    }
     /// For an Adapter: build what fills the Port, from the plugin's Settings.
     fn fill(&self, _settings: &Value) -> Result<Option<PortImpl>> {
         Ok(None)

@@ -1,0 +1,114 @@
+{
+  "manifest": 2,
+  "id": "@proof/greeter",
+  "publisher": "proof",
+  "version": "1.0.0",
+  "name": "Greeter",
+  "description": "Greets a person by the number of books they keep",
+  "runtime": "worker",
+  "namespaces": [
+    "greeter"
+  ],
+  "imports": {
+    "books": {
+      "contract": "@proof/books",
+      "version": "^1",
+      "operations": [
+        "list"
+      ]
+    }
+  },
+  "operations": {
+    "greeter.hello": {
+      "kind": "query",
+      "description": "A greeting",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "text",
+          "who"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "who": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "greeter.exact": {
+      "kind": "query",
+      "description": "Gives back the exact values it was given",
+      "public": true,
+      "input": {
+        "type": "object",
+        "required": [
+          "big",
+          "price"
+        ],
+        "properties": {
+          "big": {
+            "type": "string",
+            "format": "uint64"
+          },
+          "price": {
+            "type": "string",
+            "format": "decimal"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "big",
+          "price",
+          "note_given"
+        ],
+        "properties": {
+          "big": {
+            "type": "string",
+            "format": "uint64"
+          },
+          "price": {
+            "type": "string",
+            "format": "decimal"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note_given": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

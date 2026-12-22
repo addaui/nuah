@@ -1,0 +1,17 @@
+[package]
+name = "nuah-worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Runs a plugin in a process of its own, inside a boundary that is checked before the plugin's code starts."
+
+[dependencies]
+base64 = "0.22"
+nuah-kernel = { path = "../nuah-kernel" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+
+[dev-dependencies]
+nuah-adapters = { path = "../nuah-adapters" }
