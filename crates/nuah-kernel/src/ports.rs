@@ -47,7 +47,15 @@ impl Identity {
     pub fn has_role(&self, r: &str) -> bool {
         self.roles.iter().any(|x| x == r)
     }
+    /// The same person without the Roles that are a plugin's own. Whatever an auth Adapter keeps, nobody who signs in is a plugin.
+    pub(crate) fn without_plugin_roles(mut self) -> Self {
+        self.roles.retain(|r| !r.starts_with(PLUGIN_ROLE));
+        self
+    }
 }
+
+/// How the Role of a plugin calling as itself starts (`plugin:<id>`, see `Outbound::call_as_self`). Reserved: no account holds one.
+pub const PLUGIN_ROLE: &str = "plugin:";
 
 pub trait Auth: Send + Sync {
     fn name(&self) -> &str;

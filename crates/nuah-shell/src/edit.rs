@@ -87,12 +87,110 @@ impl ProfileStore {
         Ok(p)
     }
 
-    /// Lock the contract and write the draft if it has no Problems; otherwise the Problems, and nothing is written.
-    pub fn commit(
+    fn lock_profile(&self) -> Result<std::fs::File, String> {
+        let mut path = self.path.as_os_str().to_owned();
+        path.push(".lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("could not open the Profile lock: {e}"))?;
+        file.lock()
+            .map_err(|e| format!("could not acquire the Profile lock: {e}"))?;
+        Ok(file)
+    }
+
+    fn stored_revision(&self) -> Result<String, String> {
+        let metadata = std::fs::metadata(&self.path)
+            .map_err(|e| format!("could not inspect the saved Profile: {e}"))?;
+        let changed = metadata
+            .modified()
+            .map_err(|e| format!("could not read the Profile revision: {e}"))?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| format!("invalid Profile revision: {e}"))?;
+        Ok(format!("{}:{}", changed.as_nanos(), metadata.len()))
+    }
+
+    pub fn disablement_previews(
+        &self,
+        plugins: &[String],
+    ) -> Result<(String, Vec<nuah_kernel::DisablementImpact>), String> {
+        let _lock = self.lock_profile()?;
+        let profile = self
+            .stored()?
+            .ok_or_else(|| "no saved Profile".to_string())?;
+        let revision = self.stored_revision()?;
+        let catalog = self.catalog.descriptors();
+        let previews = plugins
+            .iter()
+            .map(|plugin| nuah_kernel::disablement_impact(&catalog, &profile, plugin).1)
+            .collect();
+        Ok((revision, previews))
+    }
+
+    pub fn commit_disablement(
+        &self,
+        plugin: &str,
+        base_revision: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let _lock = self.lock_profile()?;
+        let profile = self
+            .stored()?
+            .ok_or_else(|| "no saved Profile".to_string())?;
+        if base_revision.is_some_and(|expected| self.stored_revision().as_deref() != Ok(expected)) {
+            return Err("The Profile changed. Reload the disablement preview.".into());
+        }
+        let (candidate, impact) =
+            nuah_kernel::disablement_impact(&self.catalog.descriptors(), &profile, plugin);
+        let problems = self.commit_locked(candidate, vec![], None)?;
+        if !problems.is_empty() {
+            return Err(problems
+                .into_iter()
+                .map(|problem| problem.message)
+                .collect::<Vec<_>>()
+                .join(". "));
+        }
+        Ok(std::iter::once(plugin.to_string())
+            .chain(impact.dependants.into_iter().map(|d| d.plugin))
+            .collect())
+    }
+
+    /// Lock the contract and write the draft if it has no Problems; otherwise write nothing.
+    pub fn commit(&self, p: Profile, problems: Vec<Problem>) -> Result<Vec<Problem>, String> {
+        self.commit_initializing(p, problems, None)
+    }
+
+    pub fn commit_initializing(
+        &self,
+        p: Profile,
+        problems: Vec<Problem>,
+        first: Option<&str>,
+    ) -> Result<Vec<Problem>, String> {
+        let _lock = self.lock_profile()?;
+        self.commit_locked(p, problems, first)
+    }
+
+    fn commit_locked(
         &self,
         mut p: Profile,
         mut problems: Vec<Problem>,
+        first: Option<&str>,
     ) -> Result<Vec<Problem>, String> {
+        if let Some(plugin) = first {
+            if self
+                .stored()?
+                .is_some_and(|profile| has_accounts(&profile, plugin))
+            {
+                problems.push(Problem {
+                    code: "first_account_already_initialized".into(),
+                    plugins: vec![plugin.into()],
+                    message: "The first administrator was already established. Reload the Profile."
+                        .into(),
+                    details: Value::Null,
+                });
+            }
+        }
         let dist = self.dist(p.clone());
         p.contract = Some(Core::contract_for(&dist));
         problems.extend(Core::check_for_setup(&dist));
@@ -135,7 +233,12 @@ impl ShellServices for ProfileStore {
         Ok(Core::check_for_setup(&self.dist(self.draft(draft)?)))
     }
     fn save(&self, draft: &Value) -> Result<Vec<Problem>, String> {
-        self.commit(self.draft(draft)?, vec![])
+        let _lock = self.lock_profile()?;
+        self.commit_locked(self.draft(draft)?, vec![], None)
+    }
+    fn save_initial_account(&self, draft: &Value, plugin: &str) -> Result<Vec<Problem>, String> {
+        let _lock = self.lock_profile()?;
+        self.commit_locked(self.draft(draft)?, vec![], Some(plugin))
     }
     fn restart(&self) {
         self.set_notice(None);
@@ -159,31 +262,44 @@ pub fn first_account_plugin(catalog: &Catalog, p: &Profile) -> Option<String> {
 
 /// Does the Profile already hold accounts for that plugin (a hidden secret stands for accounts already saved)?
 pub fn has_accounts(p: &Profile, plugin: &str) -> bool {
-    match &p.settings.get(plugin).map(|v| &v["accounts"]) {
-        Some(Value::Array(a)) => !a.is_empty(),
-        Some(Value::Null) | None => false,
-        Some(_) => true,
-    }
+    let value = p
+        .settings
+        .get(plugin)
+        .map(|settings| &settings["accounts"])
+        .unwrap_or(&Value::Null);
+    nuah_adapters::auth::initial_account_present(value)
 }
 
-pub const MIN_PASSWORD: usize = 8;
+pub const MIN_PASSWORD: usize = nuah_adapters::auth::INITIAL_PASSWORD_MIN;
 
 /// The Problem for a first administrator that was not given properly, or None when it is fine.
 pub fn first_account_problem(plugin: &str, username: &str, password: &str) -> Option<Problem> {
-    (!nuah_adapters::valid_username(username) || password.chars().count() < MIN_PASSWORD)
-        .then(|| Problem { code: "first_account_missing".into(), plugins: vec![plugin.into()], message: format!("Choose a username (2 to 32 letters, numbers, dots, dashes or underscores) and a password of at least {MIN_PASSWORD} characters for the first administrator."), details: Default::default() })
+    nuah_adapters::auth::validate_initial_account(username, password)
+        .err()
+        .map(|e| Problem {
+            code: "first_account_missing".into(),
+            plugins: vec![plugin.into()],
+            message: e.message,
+            details: Value::Null,
+        })
 }
 
-/// Put the first administrator, with the password as a hash, into the settings of the plugin that keeps accounts.
+/// Put the validated first administrator into the Settings of the selected sign-in provider.
 pub fn put_first_account(p: &mut Profile, plugin: &str, username: &str, password: &str) {
-    let name = username.trim();
-    let acc = json!([{"username": name, "display": name, "password_hash": AuthPassword::hash_password(password), "roles": ["admin"]}]);
+    if has_accounts(p, plugin) {
+        return;
+    }
+    let Ok(account) =
+        nuah_adapters::auth::initial_account(username, username.trim(), password, &["admin"], None)
+    else {
+        return;
+    };
     let slot = p
         .settings
         .entry(plugin.to_string())
         .or_insert_with(|| json!({}));
     if let Some(o) = slot.as_object_mut() {
-        o.insert("accounts".into(), acc);
+        o.insert("accounts".into(), json!([account]));
     }
 }
 
@@ -271,56 +387,15 @@ pub fn write_profile(path: &Path, p: &Profile) -> std::io::Result<()> {
 ///
 /// [ADR 0091]: https://docs.addaui.com/nuah/adr/0091-plugins-declare-one-schema-nuah-upgrades-their-data-from-it-and-refuses-changes-that-would-lose-data/
 pub fn without(catalog: &Catalog, p: &Profile, plugin: &str) -> (Profile, Vec<String>) {
-    let mut q = p.clone();
-    let mut gone = vec![plugin.to_string()];
-    let mut removed = vec![];
-    // a plugin that needs an Extension point by version names no plugin (ADR 0095): it goes when the point it needs went with
-    // the plugins taken out, which shows as a problem the Profile did not have before
-    let stranded = |q: &Profile| -> Vec<(String, String)> {
-        let dist = Distribution {
-            name: String::new(),
-            catalog: Catalog(catalog.0.clone()),
-            profile: q.clone(),
-        };
-        Core::check(&dist)
+    let (candidate, impact) = nuah_kernel::disablement_impact(&catalog.descriptors(), p, plugin);
+    (
+        candidate,
+        impact
+            .dependants
             .into_iter()
-            .filter(|pr| pr.code == "unknown_extension_point")
-            .filter_map(|pr| pr.plugins.first().map(|x| (x.clone(), pr.message.clone())))
-            .collect()
-    };
-    let before = stranded(p);
-    loop {
-        q.enabled.retain(|x| !gone.contains(x));
-        let dist = Distribution {
-            name: String::new(),
-            catalog: Catalog(catalog.0.clone()),
-            profile: q.clone(),
-        };
-        let points: Vec<String> = stranded(&q)
-            .into_iter()
-            .filter(|x| !before.contains(x))
-            .map(|(id, _)| id)
-            .collect();
-        let next: Vec<String> = Core::check(&dist)
-            .into_iter()
-            .filter(|pr| {
-                pr.code == "missing_dependency"
-                    && pr.plugins.get(1).is_some_and(|d| gone.contains(d))
-            })
-            .filter_map(|pr| pr.plugins.first().cloned())
-            .chain(points)
-            .filter(|x| !gone.contains(x))
-            .collect();
-        if next.is_empty() {
-            return (q, removed);
-        }
-        for x in next {
-            if !gone.contains(&x) {
-                removed.push(x.clone());
-                gone.push(x);
-            }
-        }
-    }
+            .map(|dependant| dependant.plugin)
+            .collect(),
+    )
 }
 
 /// Moves the saved Profile off plugins the catalog no longer has onto their successors (`replaces`, and the product's own renames),

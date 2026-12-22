@@ -344,6 +344,7 @@ impl Inner {
                     signals: vec![],
                     depth: 0,
                     secrets: Default::default(),
+                    provide_data: Value::Null,
                 };
                 for rec in &records {
                     for ev in rec.events.iter().filter(|e| pattern_matches(on, &e.kind)) {

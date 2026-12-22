@@ -12,7 +12,7 @@ use crate::schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// How long a remembered idempotency key is kept.
@@ -43,6 +43,11 @@ pub struct CallResponse {
     pub replayed: bool,
 }
 
+thread_local!(
+    /// How many outbound Operations are running inside each other on this thread.
+    pub(crate) static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }
+);
+
 impl Core {
     /// Find out who a credential belongs to.
     pub fn authenticate(&self, credential: Option<&str>) -> Result<Identity> {
@@ -63,6 +68,7 @@ impl Core {
                     None
                 }
             })
+            .map(Identity::without_plugin_roles)
             .ok_or_else(Error::unauthenticated)
     }
 
@@ -113,26 +119,20 @@ impl Core {
         };
         // A key limited to some permissions may call only Operations that need one of them; the work such an Operation does
         // inside (its own calls) runs as the person and is not limited again (ADR 0132).
-        if let Some(allowed) = who
-            .limits
-            .as_ref()
-            .and_then(|l| l.get("permissions"))
-            .and_then(|p| p.as_array())
-        {
-            if !decl.public {
-                if let Some(perm) = &decl.permission {
-                    if !allowed.iter().any(|p| p.as_str() == Some(perm.as_str())) {
-                        return Err(Error::new(
-                            Category::Denied,
-                            "auth.key_limited",
-                            format!("this API key is not allowed to do {perm}"),
-                        )
-                        .with_reason("auth.key_limited"));
-                    }
-                }
-            }
-        }
-        self.call_as_with(&who, &req.op, req.input, req.key.as_deref(), correlation)
+        check_key_permission(&who, decl)?;
+        let credential = if decl.public {
+            None
+        } else {
+            req.credential.as_deref()
+        };
+        self.run_call(
+            &who,
+            &req.op,
+            req.input,
+            req.key.as_deref(),
+            correlation,
+            credential,
+        )
     }
 
     /// Run an Operation as an Identity the caller already trusts (in-process Faces, tests, Listeners).
@@ -156,11 +156,24 @@ impl Core {
         key: Option<&str>,
         correlation: Option<&str>,
     ) -> Result<CallResponse> {
+        self.run_call(who, op, input, key, correlation, None)
+    }
+
+    fn run_call(
+        &self,
+        who: &Identity,
+        op: &str,
+        input: Value,
+        key: Option<&str>,
+        correlation: Option<&str>,
+        credential: Option<&str>,
+    ) -> Result<CallResponse> {
         let _running = InFlight::enter(&self.inner);
         let started = std::time::Instant::now();
         let start_ms = self.inner.clock.now();
         let mut request = String::new();
-        let mut res = self.call_as_inner(who, op, input, key, correlation, &mut request);
+        let mut res =
+            self.call_as_inner(who, op, input, key, correlation, credential, &mut request);
         // An internal error carries the request id as its reference, so what the caller is told to quote finds the log line.
         if let Err(e) = &mut res {
             if e.category == Category::Internal && !request.is_empty() {
@@ -171,6 +184,11 @@ impl Core {
                     }
                     _ => {}
                 }
+            }
+        }
+        if res.is_err() && !request.is_empty() {
+            if let Some(owner) = self.inner.plan.ops.get(op) {
+                Self::record_execution_stage(&self.inner, &request, op, "refused", owner);
             }
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -242,6 +260,7 @@ impl Core {
         input: Value,
         key: Option<&str>,
         correlation: Option<&str>,
+        credential: Option<&str>,
         request_out: &mut String,
     ) -> Result<CallResponse> {
         let inner = &*self.inner;
@@ -251,10 +270,27 @@ impl Core {
         let request = inner.ids.new_id();
         *request_out = request.clone();
         let input = if input.is_null() { json!({}) } else { input };
+        let fresh_identity = |read: &dyn DbRead| -> Result<Identity> {
+            let Some(credential) = credential else {
+                return Ok(who.clone());
+            };
+            let fresh = inner
+                .auth
+                .authenticate(read, credential, inner.clock.now())?
+                .map(Identity::without_plugin_roles)
+                .ok_or_else(Error::unauthenticated)?;
+            if fresh.subject != who.subject || fresh.via != who.via {
+                return Err(Error::unauthenticated());
+            }
+            check_key_permission(&fresh, decl)?;
+            Ok(fresh)
+        };
         match decl.kind {
             OpKind::Query => {
                 let mut out: Option<Value> = None;
                 inner.db.read(&mut |r| {
+                    let current = fresh_identity(r)?;
+                    let who = &current;
                     let (mut events, mut docs) = (vec![], vec![]);
                     let mut tx = Tx {
                         inner,
@@ -267,6 +303,7 @@ impl Core {
                         signals: vec![],
                         depth: 0,
                         secrets: Default::default(),
+                        provide_data: Value::Null,
                     };
                     out = Some(guarded(|| inner.execute(&mut tx, op, input.clone()))?);
                     Ok(())
@@ -284,8 +321,10 @@ impl Core {
                     ));
                 }
                 // The front door is the same as a Query's: input, permission, resource and `before` hooks, in a short read.
-                let mut prepared: Option<Value> = None;
+                let mut prepared = None;
                 inner.db.read(&mut |r| {
+                    let current = fresh_identity(r)?;
+                    let who = &current;
                     let (mut events, mut docs) = (vec![], vec![]);
                     let mut tx = Tx {
                         inner,
@@ -298,13 +337,17 @@ impl Core {
                         signals: vec![],
                         depth: 0,
                         secrets: Default::default(),
+                        provide_data: Value::Null,
                     };
-                    prepared = Some(guarded(|| {
-                        inner.prepare_outbound(&mut tx, op, input.clone())
-                    })?);
+                    prepared = Some((
+                        guarded(|| inner.prepare_outbound(&mut tx, op, input.clone()))?,
+                        current,
+                    ));
                     Ok(())
                 })?;
-                let input = prepared.unwrap_or(Value::Null);
+                let (input, current) =
+                    prepared.ok_or_else(|| Error::internal("no Outbound preparation"))?;
+                let who = &current;
                 // Then no transaction at all while the handler runs.
                 let owner = inner
                     .plan
@@ -313,11 +356,11 @@ impl Core {
                     .cloned()
                     .ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
                 let f = inner.plan.active[&owner].bindings.outbound[op].clone();
-                thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
                 if DEPTH.with(|d| d.get()) >= 8 {
                     return Err(Error::internal("operations call each other too deeply"));
                 }
                 DEPTH.with(|d| d.set(d.get() + 1));
+                Self::record_execution_stage(inner, &request, op, "handler_attempt", &owner);
                 let out = guarded(|| {
                     f(
                         &mut Outbound {
@@ -349,38 +392,66 @@ impl Core {
                 let mut res: Option<CallResponse> = None;
                 let mut committed: Option<u64> = None;
                 let idem_id = key.map(|k| idem_id(&who.subject, op, k));
-                let input_hash = hash_value(&input);
+                let input_hash = key.map(|_| hash_value(&input));
+                let retry_contract = key.map(|_| {
+                    let owner = &inner.plan.ops[op];
+                    hash_value(&json!([
+                        owner,
+                        inner.plan.active[owner].manifest.version,
+                        decl
+                    ]))
+                });
                 let mut signals: Vec<Event> = vec![];
                 inner.db.write(&mut |w| {
                     res = None;
                     committed = None;
                     signals.clear();
+                    let current = fresh_identity(&*w)?;
+                    let who = &current;
                     let now = inner.clock.now();
                     if let Some(id) = &idem_id {
                         // Authorization comes first, so a removed member cannot read an old result by replaying a key.
-                        let probe = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::R(&*w), events: &mut vec![], docs: &mut vec![], signals: vec![], depth: 0, secrets: Default::default() };
+                        let probe = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::R(&*w), events: &mut vec![], docs: &mut vec![], signals: vec![], depth: 0, secrets: Default::default(), provide_data: Value::Null };
                         schema::validate(&decl.input, &input)?;
                         inner.authorize(&probe, decl, &input)?;
-                        drop(probe);
                         if let Some(d) = w.get("_idem", id)? {
                             if !d.deleted && d.body["expires_at"].as_i64().unwrap_or(0) > now {
-                                if d.body["input"].as_str() != Some(input_hash.as_str()) {
+                                if d.body["input"].as_str() != input_hash.as_deref() {
                                     return Err(Error::reason(Category::Conflict, "kernel.idempotency_key_reused", "this key was used with different input"));
                                 }
-                                res = Some(CallResponse { output: d.body["output"].clone(), replayed: true });
+                                if d.body["contract"].as_str() != retry_contract.as_deref() || d.body["via"] != json!(who.via) {
+                                    return Err(Error::reason(Category::Conflict, "kernel.idempotency_scope_changed", "this key belongs to a different execution scope"));
+                                }
+                                if let Some(resource) = &decl.resource {
+                                    let targets = d.body["targets"].as_array().filter(|targets| !targets.is_empty())
+                                        .ok_or_else(|| Error::conflict("kernel.idempotency_scope_changed", "the earlier result has no verified target"))?;
+                                    for target in targets {
+                                        let mut effective = serde_json::Map::new();
+                                        effective.insert(resource.id.clone(), target.clone());
+                                        inner.authorize(&probe, decl, &Value::Object(effective))?;
+                                    }
+                                }
+                                let mut output = d.body["output"].clone();
+                                if let Some(a) = &decl.affordances {
+                                    inner.add_can(&probe, a, &mut output)?;
+                                }
+                                inner.execution_stage(&probe, op, "replayed", &inner.plan.ops[op]);
+                                res = Some(CallResponse { output, replayed: true });
                                 return Ok(());
                             }
                         }
                     }
                     let (mut events, mut docs) = (vec![], vec![]);
+                    let mut evidence = EffectiveCall::default();
                     let output = {
-                        let mut tx = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::W(&mut *w), events: &mut events, docs: &mut docs, signals: vec![], depth: 0, secrets: Default::default() };
-                        let out = guarded(|| inner.execute(&mut tx, op, input.clone()))?;
+                        let mut tx = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::W(&mut *w), events: &mut events, docs: &mut docs, signals: vec![], depth: 0, secrets: Default::default(), provide_data: Value::Null };
+                        let out = guarded(|| inner.execute_with_evidence(&mut tx, op, input.clone(), &mut evidence))?;
                         signals = std::mem::take(&mut tx.signals);
                         out
                     };
                     if let Some(id) = &idem_id {
-                        let body = json!({"input": input_hash, "output": output, "expires_at": now + IDEMPOTENCY_TTL_MS});
+                        let body = json!({"input": input_hash, "contract": retry_contract, "via": who.via,
+                            "targets": evidence.targets, "output": output, "expires_at": now + IDEMPOTENCY_TTL_MS});
                         w.put("_idem", id, "kernel", body, Expect::Any, now)?;
                     }
                     if !events.is_empty() || !docs.is_empty() {
@@ -406,6 +477,28 @@ impl Core {
             }
         }
     }
+}
+
+fn check_key_permission(who: &Identity, decl: &OperationDecl) -> Result<()> {
+    if let (Some(allowed), Some(permission)) = (
+        who.limits
+            .as_ref()
+            .and_then(|limits| limits["permissions"].as_array()),
+        &decl.permission,
+    ) {
+        if !decl.public
+            && !allowed
+                .iter()
+                .any(|entry| entry.as_str() == Some(permission.as_str()))
+        {
+            return Err(Error::reason(
+                Category::Denied,
+                "auth.key_limited",
+                "this API key does not hold the required permission",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -480,168 +573,133 @@ impl Inner {
         Ok(())
     }
 
-    /// The front door of an `outbound` Operation: validate, authorize, run the `before` hooks. Returns the input to run with.
+    fn execution_stage(&self, tx: &Tx, op: &str, stage: &str, plugin: &str) {
+        crate::core::Core::record_execution_stage(self, tx.request, op, stage, plugin);
+    }
+
+    fn validate_effective(
+        &self,
+        tx: &Tx,
+        decl: &OperationDecl,
+        input: &Value,
+        evidence: &mut EffectiveCall,
+    ) -> Result<()> {
+        schema::validate(&decl.input, input)?;
+        self.authorize(tx, decl, input)?;
+        if let Some(target) = decl.resource.as_ref().and_then(|r| input[&r.id].as_str()) {
+            evidence.targets.insert(target.into());
+        }
+        Ok(())
+    }
+
+    fn run_before(
+        &self,
+        tx: &mut Tx,
+        op: &str,
+        decl: &OperationDecl,
+        input: &mut Value,
+        evidence: &mut EffectiveCall,
+    ) -> Result<()> {
+        self.validate_effective(tx, decl, input, evidence)?;
+        self.execution_stage(tx, op, "requested", &self.plan.ops[op]);
+        for h in self
+            .plan
+            .hooks
+            .iter()
+            .filter(|h| h.stage == Stage::Before && h.matches(op))
+        {
+            let f = self.plan.active[&h.plugin].bindings.before[&h.handler].clone();
+            let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
+            let r = f(tx, op, input);
+            tx.plugin = saved;
+            r?;
+            self.validate_effective(tx, decl, input, evidence)?;
+            self.execution_stage(tx, op, "before", &h.plugin);
+        }
+        Ok(())
+    }
+
+    /// Validate the request and each effective input in the read transaction before Outbound work.
     pub(crate) fn prepare_outbound(
         &self,
         tx: &mut Tx,
         op: &str,
         mut input: Value,
     ) -> Result<Value> {
-        let owner = self
-            .plan
-            .ops
-            .get(op)
-            .ok_or_else(|| Error::not_found(&format!("operation {op}")))?
-            .clone();
         let decl = self
-            .manifest(&owner)
-            .and_then(|m| m.operations.get(op))
-            .ok_or_else(|| Error::internal("operation vanished"))?;
-        if input.is_null() {
-            input = json!({});
-        }
-        schema::validate(&decl.input, &input)?;
-        self.authorize(tx, decl, &input)?;
-        for h in self
-            .plan
-            .hooks
-            .iter()
-            .filter(|h| h.stage == Stage::Before && h.matches(op))
-        {
-            let f = self.plan.active[&h.plugin].bindings.before[&h.handler].clone();
-            let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
-            let r = f(tx, op, &mut input);
-            tx.plugin = saved;
-            r?;
-            schema::validate(&decl.input, &input)?;
-        }
+            .op_decl(op)
+            .ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
+        self.run_before(tx, op, decl, &mut input, &mut EffectiveCall::default())?;
         Ok(input)
     }
 
-    /// Validate, authorize, run hooks and the handler, check the result, add the can-lists.
-    pub(crate) fn execute(&self, tx: &mut Tx, op: &str, mut input: Value) -> Result<Value> {
+    pub(crate) fn execute(&self, tx: &mut Tx, op: &str, input: Value) -> Result<Value> {
+        self.execute_with_evidence(tx, op, input, &mut EffectiveCall::default())
+    }
+
+    fn execute_with_evidence(
+        &self,
+        tx: &mut Tx,
+        op: &str,
+        input: Value,
+        evidence: &mut EffectiveCall,
+    ) -> Result<Value> {
         let owner = self
             .plan
             .ops
             .get(op)
-            .ok_or_else(|| Error::not_found(&format!("operation {op}")))?
-            .clone();
-        let decl = self
-            .manifest(&owner)
-            .and_then(|m| m.operations.get(op))
-            .ok_or_else(|| Error::internal("operation vanished"))?;
-        if input.is_null() {
-            input = json!({});
-        }
-        schema::validate(&decl.input, &input)?;
-        self.authorize(tx, decl, &input)?;
-        let is_query = decl.kind == OpKind::Query;
+            .ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
+        let decl = &self.plan.active[owner].manifest.operations[op];
+        let mut input = if input.is_null() { json!({}) } else { input };
+        self.run_before(tx, op, decl, &mut input, evidence)?;
 
-        for h in self
-            .plan
-            .hooks
-            .iter()
-            .filter(|h| h.stage == Stage::Before && h.matches(op))
-        {
-            let f = self.plan.active[&h.plugin].bindings.before[&h.handler].clone();
-            let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
-            let r = f(tx, op, &mut input);
-            tx.plugin = saved;
-            r?;
-            schema::validate(&decl.input, &input)?;
-        }
-
-        let arounds: Vec<(String, AroundFn)> = self
+        let arounds: Vec<_> = self
             .plan
             .hooks
             .iter()
             .filter(|h| h.stage == Stage::Around && h.matches(op))
             .map(|h| {
                 (
-                    h.plugin.clone(),
-                    self.plan.active[&h.plugin].bindings.around[&h.handler].clone(),
+                    h.plugin.as_str(),
+                    &self.plan.active[&h.plugin].bindings.around[&h.handler],
                 )
             })
             .collect();
-        let handler = (
-            owner.clone(),
-            self.plan.active[&owner].bindings.ops[op].clone(),
-        );
-        let ran_input = input.clone();
-        let output = self.run_chain(tx, op, &arounds, &handler, input)?;
-
-        for h in self
-            .plan
-            .hooks
-            .iter()
-            .filter(|h| h.stage == Stage::After && h.matches(op))
-        {
-            let f = self.plan.active[&h.plugin].bindings.after[&h.handler].clone();
-            let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
-            let r = f(tx, op, &ran_input, &output);
-            tx.plugin = saved;
-            r?;
-        }
+        let handler = &self.plan.active[owner].bindings.ops[op];
+        let chain = OperationChain {
+            inner: self,
+            op,
+            decl,
+            owner,
+            handler,
+        };
+        let mut output = chain.run(tx, &arounds, input, evidence)?;
         if !decl.output.is_null() {
             schema::validate(&decl.output, &output).map_err(|e| {
                 Error::internal(format!("{op} returned the wrong shape: {}", e.message))
             })?;
         }
-        let mut output = output;
-        // Nested calls get the can-list too: a plugin deciding what its caller may do reads it.
+        if let Some(actual) = evidence.handler_input.take() {
+            for h in self
+                .plan
+                .hooks
+                .iter()
+                .filter(|h| h.stage == Stage::After && h.matches(op))
+            {
+                let f = self.plan.active[&h.plugin].bindings.after[&h.handler].clone();
+                let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
+                let result = f(tx, op, &actual, &output);
+                tx.plugin = saved;
+                result?;
+                self.execution_stage(tx, op, "after", &h.plugin);
+            }
+        } else {
+            self.execution_stage(tx, op, "short_circuit", owner);
+        }
         if let Some(a) = &decl.affordances {
             self.add_can(tx, a, &mut output)?;
         }
-        let _ = is_query;
         Ok(output)
-    }
-
-    fn run_chain(
-        &self,
-        tx: &mut Tx,
-        op: &str,
-        arounds: &[(String, AroundFn)],
-        handler: &(String, OpFn),
-        input: Value,
-    ) -> Result<Value> {
-        match arounds.split_first() {
-            None => {
-                let saved = std::mem::replace(&mut tx.plugin, handler.0.clone());
-                let r = (handler.1)(tx, input);
-                tx.plugin = saved;
-                r
-            }
-            Some(((pid, f), rest)) => {
-                let saved = std::mem::replace(&mut tx.plugin, pid.clone());
-                let nested = !tx.is_query();
-                if nested {
-                    tx.wr()?.begin_nested()?;
-                }
-                let (ev, dc) = (tx.events.len(), tx.docs.len());
-                let mut used = false;
-                let mut next = |tx: &mut Tx, inp: Value| -> Result<Value> {
-                    if used {
-                        return Err(Error::internal("an around hook called next twice"));
-                    }
-                    used = true;
-                    let p = tx.plugin.clone();
-                    let r = self.run_chain(tx, op, rest, handler, inp);
-                    tx.plugin = p;
-                    r
-                };
-                let r = f(tx, op, input, &mut next);
-                tx.plugin = saved;
-                if nested {
-                    let keep = r.is_ok();
-                    tx.wr()?.end_nested(keep)?;
-                    if !keep {
-                        tx.events.truncate(ev);
-                        tx.docs.truncate(dc);
-                    }
-                }
-                r
-            }
-        }
     }
 
     fn add_can(&self, tx: &Tx, a: &Affordances, out: &mut Value) -> Result<()> {
@@ -684,6 +742,91 @@ impl Inner {
             obj["can"] = json!(cache[&id]);
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct EffectiveCall {
+    targets: BTreeSet<String>,
+    handler_input: Option<Value>,
+    refusal: Option<Error>,
+}
+
+struct OperationChain<'a> {
+    inner: &'a Inner,
+    op: &'a str,
+    decl: &'a OperationDecl,
+    owner: &'a str,
+    handler: &'a OpFn,
+}
+
+impl OperationChain<'_> {
+    fn run(
+        &self,
+        tx: &mut Tx,
+        arounds: &[(&str, &AroundFn)],
+        input: Value,
+        evidence: &mut EffectiveCall,
+    ) -> Result<Value> {
+        let Some(((plugin, hook), rest)) = arounds.split_first() else {
+            let saved = std::mem::replace(&mut tx.plugin, self.owner.into());
+            self.inner
+                .execution_stage(tx, self.op, "handler_attempt", self.owner);
+            let ran_input = input.clone();
+            let result = (self.handler)(tx, input);
+            tx.plugin = saved;
+            match &result {
+                Ok(_) => {
+                    evidence.handler_input = Some(ran_input);
+                    self.inner
+                        .execution_stage(tx, self.op, "handler_completed", self.owner);
+                }
+                Err(error) => {
+                    if matches!(
+                        error.category,
+                        Category::Denied | Category::Unauthenticated | Category::NotFound
+                    ) {
+                        evidence.refusal = Some(error.clone());
+                    }
+                    self.inner
+                        .execution_stage(tx, self.op, "handler_failed", self.owner);
+                }
+            }
+            return result;
+        };
+
+        let saved = std::mem::replace(&mut tx.plugin, (*plugin).into());
+        let result = tx.with_savepoint(|tx| {
+            let mut used = false;
+            let mut next = |tx: &mut Tx, input: Value| {
+                if used {
+                    return Err(Error::internal("an around hook called next twice"));
+                }
+                used = true;
+                if let Err(error) = self
+                    .inner
+                    .validate_effective(tx, self.decl, &input, evidence)
+                {
+                    evidence.refusal = Some(error.clone());
+                    self.inner
+                        .execution_stage(tx, self.op, "continuation_refused", plugin);
+                    return Err(error);
+                }
+                self.inner.execution_stage(tx, self.op, "continued", plugin);
+                tx.with_savepoint(|tx| self.run(tx, rest, input, evidence))
+            };
+            let output = hook(tx, self.op, input, &mut next);
+            // A Hook can recover from an ordinary handler failure. It cannot override a mandatory refusal.
+            match &evidence.refusal {
+                Some(error) => Err(error.clone()),
+                None => output,
+            }
+        });
+        if result.is_err() {
+            evidence.handler_input = None;
+        }
+        tx.plugin = saved;
+        result
     }
 }
 

@@ -186,6 +186,49 @@ fn schema(src: &str) -> Value {
     serde_json::from_str(src).expect("an embedded schema file is JSON")
 }
 
+/// The fewest characters the first administrator's password may have.
+pub const INITIAL_PASSWORD_MIN: usize = 8;
+
+/// Whether the accounts in a sign-in plugin's settings already hold somebody.
+pub fn initial_account_present(accounts: &Value) -> bool {
+    match accounts {
+        Value::Array(accounts) => !accounts.is_empty(),
+        Value::Null => false,
+        _ => true,
+    }
+}
+
+/// Validate setup answers without producing a hash or changing storage.
+pub fn validate_initial_account(username: &str, password: &str) -> Result<()> {
+    if valid_username(username.trim()) && password.chars().count() >= INITIAL_PASSWORD_MIN {
+        Ok(())
+    } else {
+        Err(Error::invalid("first_account", "Choose a username (2 to 32 letters, numbers, dots, dashes or underscores) and a password of at least 8 characters for the first administrator."))
+    }
+}
+
+/// The first administrator as the settings keep it, with the password as a hash.
+pub fn initial_account(
+    username: &str,
+    display: &str,
+    password: &str,
+    roles: &[&str],
+    subject: Option<&str>,
+) -> Result<Value> {
+    validate_initial_account(username, password)?;
+    let name = username.trim();
+    let display = if display.trim().is_empty() {
+        name
+    } else {
+        display
+    };
+    let mut account = json!({"username":name,"display":display,"password_hash":AuthPassword::hash_password(password),"roles":roles});
+    if let Some(subject) = subject {
+        account["subject"] = json!(subject);
+    }
+    Ok(account)
+}
+
 /// The one rule for a username ([ADR 0089]): 2 to 32 letters, numbers, dots, dashes or underscores. Checked when one is made or changed, never at sign-in,
 /// so an older username that does not fit keeps working.
 ///
@@ -360,6 +403,19 @@ fn create_account(
     Ok(subject)
 }
 
+/// The Roles somebody asks an account to have. A plugin's own Role is refused: with it a person could call what only that plugin may.
+fn roles_asked(v: &Value) -> Result<Vec<String>> {
+    let roles = roles_of(v);
+    if roles.iter().any(|r| r.starts_with(PLUGIN_ROLE)) {
+        return Err(Error::reason(
+            Category::Invalid,
+            "auth.reserved_role",
+            "A role that starts with plugin: belongs to a plugin, not to an account",
+        ));
+    }
+    Ok(roles)
+}
+
 fn roles_of(v: &Value) -> Vec<String> {
     v.as_array()
         .map(|r| {
@@ -436,11 +492,11 @@ impl Plugin for AuthPassword {
                 "auth.account.create": {"kind":"command","permission":"auth.manage","description":"Create an account",
                     "input":{"type":"object","required":["username","password"],"properties":{"username":username_in,"display":{"type":"string","maxLength":200},"password":pw_in,"roles":{"type":"array","items":{"type":"string"}}},"additionalProperties":false},
                     "output":{"type":"object","required":["subject"]},
-                    "reasons":{"auth.username_taken":"That username is already used","auth.bad_username":"A username is 2 to 32 letters, numbers, dots, dashes or underscores"}},
+                    "reasons":{"auth.username_taken":"That username is already used","auth.bad_username":"A username is 2 to 32 letters, numbers, dots, dashes or underscores","auth.reserved_role":"A role that starts with plugin: belongs to a plugin, not to an account"}},
                 "auth.account.update": {"kind":"command","permission":"auth.manage","description":"Rename an account, change its display name or roles, disable or enable it",
                     "input":{"type":"object","required":["subject"],"properties":{"subject":{"type":"string","minLength":1},"username":username_in,"display":{"type":"string","maxLength":200},"roles":{"type":"array","items":{"type":"string"}},"disabled":{"type":"boolean"}},"additionalProperties":false},
                     "output":{"type":"object"},
-                    "reasons":{"auth.username_taken":"That username is already used","auth.bad_username":"A username is 2 to 32 letters, numbers, dots, dashes or underscores","auth.last_admin":"At least one enabled administrator must remain","auth.no_account":"There is no such account"}},
+                    "reasons":{"auth.username_taken":"That username is already used","auth.bad_username":"A username is 2 to 32 letters, numbers, dots, dashes or underscores","auth.last_admin":"At least one enabled administrator must remain","auth.reserved_role":"A role that starts with plugin: belongs to a plugin, not to an account","auth.no_account":"There is no such account"}},
                 "auth.account.set_password": {"kind":"command","permission":"auth.manage","description":"Set the password of an account",
                     "input":{"type":"object","required":["subject","password"],"properties":{"subject":{"type":"string","minLength":1},"password":pw_in},"additionalProperties":false},
                     "output":{"type":"object"},
@@ -608,7 +664,7 @@ impl Plugin for AuthPassword {
                 return Err(bad_username());
             }
             let roles = if input["roles"].is_array() {
-                roles_of(&input["roles"])
+                roles_asked(&input["roles"])?
             } else {
                 vec!["member".into()]
             };
@@ -660,7 +716,7 @@ impl Plugin for AuthPassword {
                 body["display"] = json!(v);
             }
             if input["roles"].is_array() {
-                body["roles"] = json!(roles_of(&input["roles"]));
+                body["roles"] = json!(roles_asked(&input["roles"])?);
             }
             if let Some(v) = input["disabled"].as_bool() {
                 body["disabled"] = json!(v);

@@ -77,7 +77,11 @@ async fn state(State(s): State<Setup>) -> Response {
 /// Read a draft from the body and put back the secrets it did not retype. `first_account` (username, password) and `settings_password` are
 /// not part of a Profile: it becomes the first administrator in the settings of the plugin that keeps accounts,
 /// as a password hash, when `hash` is true.
-fn draft(s: &Setup, body: &Value, hash: bool) -> Result<(Profile, Vec<Problem>), Response> {
+fn draft(
+    s: &Setup,
+    body: &Value,
+    hash: bool,
+) -> Result<(Profile, Vec<Problem>, Option<String>), Response> {
     let mut body = body.clone();
     let first = body.as_object_mut().and_then(|o| o.remove("first_account"));
     let settings_password = body
@@ -90,6 +94,7 @@ fn draft(s: &Setup, body: &Value, hash: bool) -> Result<(Profile, Vec<Problem>),
             .draft(&body)
             .map_err(|m| refuse(StatusCode::BAD_REQUEST, "invalid", "setup.bad_profile", &m))?;
     let mut problems = vec![];
+    let mut initializing = None;
     if let Some(plugin) = first_account_plugin(&s.0.store.catalog, &p) {
         let name = first
             .as_ref()
@@ -104,7 +109,10 @@ fn draft(s: &Setup, body: &Value, hash: bool) -> Result<(Profile, Vec<Problem>),
         if !has_accounts(&p, &plugin) {
             match first_account_problem(&plugin, &name, &password) {
                 Some(problem) => problems.push(problem),
-                None if hash => put_first_account(&mut p, &plugin, &name, &password),
+                None if hash => {
+                    put_first_account(&mut p, &plugin, &name, &password);
+                    initializing = Some(plugin);
+                }
                 None => {}
             }
         }
@@ -119,13 +127,13 @@ fn draft(s: &Setup, body: &Value, hash: bool) -> Result<(Profile, Vec<Problem>),
             }
         }
     }
-    Ok((p, problems))
+    Ok((p, problems, initializing))
 }
 
 async fn check(State(s): State<Setup>, Json(body): Json<Value>) -> Response {
     match draft(&s, &body, false) {
         Err(r) => r,
-        Ok((p, mut problems)) => {
+        Ok((p, mut problems, _)) => {
             problems.extend(Core::check_for_setup(&s.0.store.dist(p)));
             Json(json!({"problems": problems})).into_response()
         }
@@ -133,12 +141,16 @@ async fn check(State(s): State<Setup>, Json(body): Json<Value>) -> Response {
 }
 
 async fn save(State(s): State<Setup>, Json(body): Json<Value>) -> Response {
-    let (p, problems) = match draft(&s, &body, true) {
+    let (p, problems, initializing) = match draft(&s, &body, true) {
         Err(r) => return r,
         Ok(x) => x,
     };
     let shown = redact_profile(&s.0.store.dist(p.clone()));
-    match s.0.store.commit(p, problems) {
+    match s
+        .0
+        .store
+        .commit_initializing(p, problems, initializing.as_deref())
+    {
         Ok(problems) if problems.is_empty() => Json(
             json!({"ok": true, "saved": s.0.store.path.display().to_string(), "profile": shown}),
         )

@@ -1495,6 +1495,250 @@ fn a_point_owner_reads_what_its_providers_declared() {
     );
 }
 
+/// An element plugin declaring two entries to the same point.
+struct Twice;
+impl Plugin for Twice {
+    fn manifest(&self) -> Manifest {
+        let mut m = element(json!({"kinds": ["one"]}), true).0;
+        m["provides"] = json!([{"extension_point": "ed.element", "data": {"kinds": ["one"]}}, {"extension_point": "ed.element", "data": {"kinds": ["two"]}}]);
+        serde_json::from_value(m).unwrap()
+    }
+    fn browser_files(&self) -> &'static [(&'static str, &'static [u8])] {
+        FILE
+    }
+}
+
+#[test]
+fn each_provides_entry_returns_its_own_data() {
+    let core = start_with(
+        vec![std::sync::Arc::new(Lister), std::sync::Arc::new(Twice)],
+        &["@a/editor", "@t/el"],
+    );
+    let out = core
+        .call_as(&person("a", &["member"]), "ed.list", json!({}), None)
+        .unwrap()
+        .output;
+    let data: Vec<&Value> = out.as_array().unwrap().iter().map(|p| &p["data"]).collect();
+    assert_eq!(
+        data,
+        vec![&json!({"kinds": ["one"]}), &json!({"kinds": ["two"]})]
+    );
+}
+
+#[test]
+fn each_browser_entry_is_described_with_its_own_data() {
+    let core = start_with(
+        vec![
+            std::sync::Arc::new(editor("@a/editor", "1.0.0")),
+            std::sync::Arc::new(Twice),
+        ],
+        &["@a/editor", "@t/el"],
+    );
+    let d = core.describe_public();
+    let list = d["browser"].as_array().unwrap();
+    assert_eq!(
+        list.iter().map(|m| &m["data"]).collect::<Vec<_>>(),
+        vec![&json!({"kinds": ["one"]}), &json!({"kinds": ["two"]})]
+    );
+    assert_eq!(list[0]["url"], list[1]["url"]);
+}
+
+// ---- several provides entries for one point (ADR 0167) ------------------------------------------------------------------
+
+/// Defines the point `st.step` with the given policy, and calls it.
+struct Steps(&'static str);
+impl Plugin for Steps {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": "@t/steps", "version": "1.0.0", "namespaces": ["st"],
+            "requires": {"extension_points": ["st.step"]},
+            "defines": {"extension_points": {"st.step": {"policy": self.0, "input": {}}}},
+            "operations": {"st.run": {"kind": "command"}, "st.declared": {"kind": "query"}, "st.peek": {"kind": "query"}}}))
+        .unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.op("st.run", |tx, _| {
+            let out = tx.extension_call("st.step", json!({}))?;
+            Ok(json!({"out": out, "after": tx.provide_data()}))
+        });
+        b.op("st.declared", |tx, _| Ok(json!(tx.provided("st.step")?)));
+        b.op("st.peek", |tx, _| Ok(tx.provide_data()));
+    }
+}
+
+/// Fills `st.step` with the given entries; answers with the data of the entry it is called for, unless that entry says `pass`.
+struct Filler(&'static str, Value);
+impl Plugin for Filler {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": self.0, "version": "1.0.0", "namespaces": [self.0.rsplit('/').next().unwrap()],
+            "requires": {"plugins": ["@t/steps"], "capabilities": []}, "provides": self.1}))
+        .unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.provide("st.step", |tx, _| {
+            let mine = tx.provide_data();
+            Ok(if mine["pass"] == true {
+                Value::Null
+            } else {
+                mine
+            })
+        });
+    }
+}
+
+fn entry(name: &str, priority: i32) -> Value {
+    json!({"extension_point": "st.step", "priority": priority, "data": {"name": name}})
+}
+
+fn run_steps(policy: &'static str, fillers: Vec<Filler>) -> (Core, Value) {
+    let mut on = vec!["@t/steps"];
+    on.extend(fillers.iter().map(|f| f.0));
+    let mut extra: Vec<std::sync::Arc<dyn Plugin>> = vec![std::sync::Arc::new(Steps(policy))];
+    extra.extend(
+        fillers
+            .into_iter()
+            .map(|f| std::sync::Arc::new(f) as std::sync::Arc<dyn Plugin>),
+    );
+    let core = start_with(extra, &on);
+    let out = core
+        .call_as(&person("a", &["member"]), "st.run", json!({}), None)
+        .unwrap()
+        .output;
+    (core, out)
+}
+
+#[test]
+fn a_many_point_calls_the_handler_once_per_entry_with_that_entrys_data() {
+    let two = Filler(
+        "@t/two",
+        json!([entry("a", 0), entry("high", 5), entry("b", 0)]),
+    );
+    let other = Filler("@t/other", json!([entry("middle", 1)]));
+    let (core, out) = run_steps("many", vec![two, other]);
+    let names: Vec<(&str, &str)> = out["out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["provider"].as_str().unwrap(),
+                r["output"]["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("@t/two", "high"),
+            ("@t/other", "middle"),
+            ("@t/two", "a"),
+            ("@t/two", "b")
+        ]
+    );
+    assert_eq!(out["after"], Value::Null);
+    let declared = core
+        .call_as(&person("a", &["member"]), "st.declared", json!({}), None)
+        .unwrap()
+        .output;
+    let names: Vec<&str> = declared
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["data"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["high", "middle", "a", "b"]);
+}
+
+#[test]
+fn a_first_point_tries_each_entry_until_one_answers() {
+    let two = Filler(
+        "@t/two",
+        json!([{"extension_point": "st.step", "data": {"pass": true}}, entry("second", 0)]),
+    );
+    let (_, out) = run_steps("first", vec![two]);
+    assert_eq!(out["out"], json!({"name": "second"}));
+}
+
+#[test]
+fn an_entry_without_data_and_an_operation_outside_a_call_see_null() {
+    let (core, out) = run_steps(
+        "many",
+        vec![Filler("@t/two", json!([{"extension_point": "st.step"}]))],
+    );
+    assert_eq!(out["out"][0]["output"], Value::Null);
+    assert_eq!(
+        core.call_as(&person("a", &["member"]), "st.peek", json!({}), None)
+            .unwrap()
+            .output,
+        Value::Null
+    );
+}
+
+#[test]
+fn an_operation_a_handler_calls_does_not_see_the_entrys_data() {
+    struct Caller;
+    impl Plugin for Caller {
+        fn manifest(&self) -> Manifest {
+            serde_json::from_value(json!({"id": "@t/caller", "version": "1.0.0", "namespaces": ["caller"],
+                "requires": {"plugins": ["@t/steps"], "capabilities": ["call"]}, "provides": [entry("mine", 0)]}))
+            .unwrap()
+        }
+        fn bind(&self, b: &mut Bindings) {
+            b.provide("st.step", |tx, _| {
+                let inner = tx.call("st.peek", json!({}))?;
+                Ok(json!({"inner": inner, "mine": tx.provide_data()}))
+            });
+        }
+    }
+    let clock = FixedClock::at(0);
+    let seen = Default::default();
+    let mut cat = catalog(&clock, &seen);
+    cat.0.push(std::sync::Arc::new(Steps("many")));
+    cat.0.push(std::sync::Arc::new(Caller));
+    let mut on: Vec<&str> = BASE.to_vec();
+    on.extend_from_slice(&["@t/steps", "@t/caller"]);
+    let mut p = profile(&on);
+    p.grants.insert("@t/caller".into(), vec!["call".into()]);
+    let core = Core::start(&Distribution {
+        name: "t".into(),
+        catalog: cat,
+        profile: p,
+    })
+    .unwrap_or_else(|p| panic!("{p:#?}"));
+    let out = core
+        .call_as(&person("a", &["member"]), "st.run", json!({}), None)
+        .unwrap()
+        .output;
+    assert_eq!(
+        out["out"][0]["output"],
+        json!({"inner": null, "mine": {"name": "mine"}})
+    );
+}
+
+#[test]
+fn two_entries_on_a_single_point_are_ambiguous() {
+    let clock = FixedClock::at(0);
+    let seen = Default::default();
+    let mut cat = catalog(&clock, &seen);
+    cat.0.push(std::sync::Arc::new(Steps("single")));
+    cat.0.push(std::sync::Arc::new(Filler(
+        "@t/two",
+        json!([entry("a", 0), entry("b", 0)]),
+    )));
+    let mut on: Vec<&str> = BASE.to_vec();
+    on.extend_from_slice(&["@t/steps", "@t/two"]);
+    let problems = Core::check(&Distribution {
+        name: "t".into(),
+        catalog: cat,
+        profile: profile(&on),
+    });
+    let p = problems
+        .iter()
+        .find(|p| p.code == "extension_point_ambiguous")
+        .unwrap_or_else(|| panic!("{problems:#?}"));
+    assert_eq!(p.plugins, vec!["@t/two".to_string()]);
+    assert!(p.message.contains("2 provides entries"), "{}", p.message);
+}
+
 #[test]
 fn a_plugin_cannot_read_providers_of_a_point_it_neither_defines_nor_requires() {
     struct Nosy;
@@ -1578,4 +1822,61 @@ fn a_profile_naming_a_replaced_plugin_moves_to_its_successor() {
         moved,
         vec![("@acme/old".to_string(), "@test/notes".to_string())]
     );
+}
+
+/// An outbound Operation that calls itself through `call_within`, and counts how often it ran.
+struct Looper(std::sync::Arc<std::sync::atomic::AtomicU32>);
+impl Plugin for Looper {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({
+            "id": "@test/looper", "version": "0.1.0", "name": "Looper", "namespaces": ["looper"],
+            "requires": {"capabilities": ["call"]},
+            "permissions": {"looper.use": {"description": "loop", "default": ["member"]}},
+            "operations": {"looper.go": {"kind": "outbound", "permission": "looper.use"}}
+        }))
+        .unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        let ran = self.0.clone();
+        b.outbound("looper.go", move |cx, _| {
+            // stops by itself at 20, so a missing limit fails the test and does not run for ever
+            if ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 20 {
+                return Ok(json!({}));
+            }
+            cx.call_within("looper.go", json!({}), std::time::Duration::from_secs(20))
+        });
+    }
+}
+
+#[test]
+fn a_call_with_a_time_limit_counts_towards_how_deep_calls_may_go() {
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-system",
+        "@nuah/ids-random",
+        "@test/looper",
+    ]);
+    p.settings.clear();
+    p.grants.clear();
+    p.grants.insert("@test/looper".into(), vec!["call".into()]);
+    let list: Vec<std::sync::Arc<dyn Plugin>> = vec![
+        std::sync::Arc::new(AdapterMemory),
+        std::sync::Arc::new(AuthLocal),
+        std::sync::Arc::new(PolicyRoles),
+        std::sync::Arc::new(StdClock),
+        std::sync::Arc::new(StdIds),
+        std::sync::Arc::new(Looper(ran.clone())),
+    ];
+    let core = Core::start(&Distribution {
+        name: "t".into(),
+        catalog: Catalog(list),
+        profile: p,
+    })
+    .unwrap();
+    let me = Identity::new("u", "u", &["member"]);
+    assert!(core.call_as(&me, "looper.go", json!({}), None).is_err());
+    assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 8);
 }

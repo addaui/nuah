@@ -194,6 +194,7 @@ impl Bootstrap for SetupCli {
 
         // the first administrator
         let mut problems = vec![];
+        let mut initializing = None;
         if let Some(plugin) = first_account_plugin(&ctx.catalog, &p) {
             if !has_accounts(&p, &plugin) {
                 io.say("Create the first administrator.");
@@ -215,12 +216,15 @@ impl Bootstrap for SetupCli {
                 };
                 match first_account_problem(&plugin, &name, &password) {
                     Some(problem) => problems.push(problem),
-                    None => put_first_account(&mut p, &plugin, &name, &password),
+                    None => {
+                        put_first_account(&mut p, &plugin, &name, &password);
+                        initializing = Some(plugin);
+                    }
                 }
             }
         }
 
-        let problems = store.commit(p, problems)?;
+        let problems = store.commit_initializing(p, problems, initializing.as_deref())?;
         if !problems.is_empty() {
             for pr in &problems {
                 io.say(&format!("  {}: {}", pr.code, pr.message));

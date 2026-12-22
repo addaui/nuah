@@ -245,6 +245,8 @@ pub struct Tx<'a> {
     pub(crate) depth: u32,
     /// Values this plugin read or wrote in fields its schema marks `x-secret`: kept out of Events, Signals and logs.
     pub(crate) secrets: std::sync::Mutex<Vec<String>>,
+    /// The data of the `provides` entry a Provider is being called for; `Null` outside such a call.
+    pub(crate) provide_data: Value,
 }
 
 /// The body field the Core keeps the person in for a `per_subject` Collection. A plugin can neither set nor see it.
@@ -256,6 +258,19 @@ impl<'a> Tx<'a> {
     }
     pub fn request_id(&self) -> &str {
         self.request
+    }
+    /// Inspect the current composition for this Subject. The projection also needs its own permission.
+    pub fn architecture(&self) -> Result<crate::inspection::ArchitectureSnapshot> {
+        self.inner.check_capability(&self.plugin, "inspect")?;
+        Ok(self.inner.architecture(self.who))
+    }
+
+    /// The data of the `provides` entry this Provider is being called for ([ADR 0167]): a plugin that declares several entries for
+    /// one Extension point has one handler, called once per entry. `Null` when the entry declares none, and outside a Provider call.
+    ///
+    /// [ADR 0167]: https://madar.addaui.com/#/p/c732d1c1f2a8405da02ddc3cf964557c?tab=knowledge&page=4e86f3afc3ed4305a890c533e9526a4d
+    pub fn provide_data(&self) -> Value {
+        self.provide_data.clone()
     }
     pub fn plugin_id(&self) -> &str {
         &self.plugin
@@ -785,9 +800,29 @@ impl<'a> Tx<'a> {
         Ok(())
     }
 
+    /// Roll back failed nested work before giving its caller the error, including signals in memory.
+    pub(crate) fn with_savepoint<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        if self.is_query() {
+            return f(self);
+        }
+        let lengths = (self.events.len(), self.docs.len(), self.signals.len());
+        self.wr()?.begin_nested()?;
+        let result = f(self);
+        self.wr()?.end_nested(result.is_ok())?;
+        if result.is_err() {
+            self.events.truncate(lengths.0);
+            self.docs.truncate(lengths.1);
+            self.signals.truncate(lengths.2);
+        }
+        result
+    }
+
     /// Call another plugin's Operation as the same Subject: same permission check, same transaction.
     pub fn call(&mut self, op: &str, input: Value) -> Result<Value> {
-        self.inner.check_capability(&self.plugin, "call")?;
+        self.inner.check_call(&self.plugin, op)?;
         if self.depth >= 8 {
             return Err(Error::internal("operations call each other too deeply"));
         }
@@ -802,16 +837,18 @@ impl<'a> Tx<'a> {
             return Err(Error::internal("an outbound Operation holds no transaction, so it cannot be called from inside one"));
         }
         let caller = std::mem::replace(&mut self.plugin, String::new());
+        let data = std::mem::take(&mut self.provide_data);
         self.depth += 1;
-        let out = self.inner.execute(self, op, input);
+        let out = self.with_savepoint(|tx| tx.inner.execute(tx, op, input));
         self.depth -= 1;
         self.plugin = caller;
+        self.provide_data = data;
         out
     }
 
-    /// What the enabled Providers of a point declared (ADR 0095): each one's plugin, its `provides` data and, for a browser point, the
-    /// address of its Browser module (with the file's hash), in the order the point calls them. Only for a point this plugin defines
-    /// or requires.
+    /// What the enabled Providers of a point declared (ADR 0095): for each `provides` entry its plugin, its data and, for a browser point,
+    /// the address of the plugin's Browser module (with the file's hash), in the order the point calls them (ADR 0167). Only for a point
+    /// this plugin defines or requires.
     pub fn provided(&mut self, point: &str) -> Result<Vec<Value>> {
         let m = self
             .inner
@@ -830,31 +867,19 @@ impl<'a> Tx<'a> {
                 self.plugin
             )));
         }
-        let mut provs = self
+        Ok(self
             .inner
-            .plan
-            .providers
-            .get(point)
-            .cloned()
-            .unwrap_or_default();
-        provs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        Ok(provs
+            .entries_of(point)
             .into_iter()
-            .filter_map(|(_, id)| {
-                let pm = self.inner.manifest(&id)?;
-                let data = pm
-                    .provides
-                    .iter()
-                    .find(|p| p.extension_point == point)
-                    .and_then(|p| p.data.clone())
-                    .unwrap_or(Value::Null);
+            .filter_map(|(id, entry)| {
+                let pm = self.inner.manifest(id)?;
                 let module = pm.browser.get(point).and_then(|f| {
                     self.inner
                         .browser
-                        .get(&(id.clone(), f.clone()))
+                        .get(&(id.to_string(), f.clone()))
                         .map(|(_, h)| format!("/plugins/{}/{f}?v={h}", id.trim_start_matches('@')))
                 });
-                Some(json!({"plugin": id, "data": data, "module": module}))
+                Some(json!({"plugin": id, "data": entry.data, "module": module}))
             })
             .collect())
     }
@@ -883,19 +908,13 @@ impl<'a> Tx<'a> {
             .map_err(|e| Error::internal(format!("{point}: {}", e.message)))?;
         let providers = self.inner.providers_of(point);
         let caller = std::mem::take(&mut self.plugin);
+        let caller_data = std::mem::take(&mut self.provide_data);
         let mut results: Vec<Value> = vec![];
         let mut answer = Value::Null;
-        for (pid, f) in providers {
+        for (pid, f, data) in providers {
             self.plugin = pid.clone();
-            let nested = !self.is_query();
-            if nested {
-                self.wr()?.begin_nested()?;
-            }
-            let r = f(self, input.clone());
-            let ok = r.is_ok();
-            if nested {
-                self.wr()?.end_nested(ok)?;
-            }
+            self.provide_data = data;
+            let r = self.with_savepoint(|tx| f(tx, input.clone()));
             match (def.policy, r) {
                 (CallPolicy::Single, Ok(v)) => {
                     answer = v;
@@ -903,6 +922,7 @@ impl<'a> Tx<'a> {
                 }
                 (CallPolicy::Single, Err(e)) => {
                     self.plugin = caller;
+                    self.provide_data = caller_data;
                     return Err(e);
                 }
                 (CallPolicy::First, Ok(v)) if !v.is_null() => {
@@ -919,6 +939,7 @@ impl<'a> Tx<'a> {
             }
         }
         self.plugin = caller;
+        self.provide_data = caller_data;
         Ok(if def.policy == CallPolicy::Many {
             Value::Array(results)
         } else {
@@ -965,6 +986,14 @@ pub trait ShellServices: Send + Sync {
     fn check(&self, draft: &Value) -> std::result::Result<Vec<crate::resolver::Problem>, String>;
     /// Save the draft if it has no Problems; otherwise return them and write nothing. Empty means saved.
     fn save(&self, draft: &Value) -> std::result::Result<Vec<crate::resolver::Problem>, String>;
+    /// Save an initial administrator only if the provider still has no account.
+    fn save_initial_account(
+        &self,
+        _draft: &Value,
+        _plugin: &str,
+    ) -> std::result::Result<Vec<crate::resolver::Problem>, String> {
+        Err("this Host cannot establish a first administrator with concurrent protection".into())
+    }
     /// Stop the services, read the identity file again and start a new Core. Returns at once.
     fn restart(&self);
 }
@@ -1017,11 +1046,11 @@ impl<'a> Outbound<'a> {
     /// `plugin:<id>`, so a Permission whose default Roles are exactly that is held by this plugin and by nobody else. For writes a plugin
     /// must make after checking something a person cannot be trusted to (a file it just fetched). Needs the capability `call`.
     pub fn call_as_self(&self, op: &str, input: Value) -> Result<Value> {
-        self.core.inner.check_capability(&self.plugin, "call")?;
+        self.core.inner.check_call(&self.plugin, op)?;
         let me = crate::ports::Identity::new(
             &self.plugin,
             &self.plugin,
-            &[&format!("plugin:{}", self.plugin)],
+            &[&format!("{}{}", crate::ports::PLUGIN_ROLE, self.plugin)],
         );
         self.core
             .call_as_with(&me, op, input, None, self.correlation)
@@ -1063,9 +1092,45 @@ impl<'a> Outbound<'a> {
     }
     /// Call an Operation as the same Subject, with the same checks as from outside, in a transaction of its own.
     pub fn call(&self, op: &str, input: Value) -> Result<Value> {
-        self.core.inner.check_capability(&self.plugin, "call")?;
+        self.core.inner.check_call(&self.plugin, op)?;
         self.core
             .call_as_with(self.who, op, input, None, self.correlation)
             .map(|r| r.output)
+    }
+
+    /// Like [`Outbound::call`], but gives up after `within`. The call keeps running on a thread of its own, holding its own
+    /// clone of the Core and the Identity, so nothing it borrows can go while it runs. Work a plugin adds at the end of a
+    /// turn is not something the person waits for: this keeps a slow or stuck one from holding the turn open for good.
+    pub fn call_within(
+        &self,
+        op: &str,
+        input: Value,
+        within: std::time::Duration,
+    ) -> Result<Value> {
+        self.core.inner.check_call(&self.plugin, op)?;
+        let (core, who) = (self.core.clone(), self.who.clone());
+        let (op, correlation) = (op.to_string(), self.correlation.map(str::to_string));
+        // the new thread goes on counting where this one is, so a plugin cannot call itself without end this way
+        let depth = crate::pipeline::DEPTH.with(|d| d.get());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("nuah-call-within".into())
+            .spawn(move || {
+                crate::pipeline::DEPTH.with(|d| d.set(depth));
+                let r = core
+                    .call_as_with(&who, &op, input, None, correlation.as_deref())
+                    .map(|r| r.output);
+                let _ = tx.send(r);
+            })
+            .map_err(|e| Error::internal(format!("the call could not be started: {e}")))?;
+        match rx.recv_timeout(within) {
+            Ok(r) => r,
+            Err(_) => Err(Error::new(
+                Category::Internal,
+                "kernel.timeout",
+                "the call did not answer in time",
+            )
+            .with_reason("kernel.timeout")),
+        }
     }
 }

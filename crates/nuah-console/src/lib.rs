@@ -90,7 +90,17 @@ impl Plugin for Console {
             let sh = shell(cx)?;
             let state = sh.state().map_err(shell_error)?;
             let (new, adopts) = switch_auth(&state, &i)?;
-            let problems = sh.save(&new).map_err(shell_error)?;
+            let plugin = i["plugin"].as_str().unwrap_or("");
+            let before = &state["profile"]["plugins"][plugin]["settings"]["accounts"];
+            let after = &new["plugins"][plugin]["settings"]["accounts"];
+            let problems = if !nuah_adapters::auth::initial_account_present(before)
+                && nuah_adapters::auth::initial_account_present(after)
+            {
+                sh.save_initial_account(&new, plugin)
+            } else {
+                sh.save(&new)
+            }
+            .map_err(shell_error)?;
             if !problems.is_empty() {
                 let first = problems
                     .iter()
@@ -160,24 +170,25 @@ pub fn switch_auth(state: &Value, input: &Value) -> nuah_kernel::Result<(Value, 
     let mut adopts = false;
     if target["settings_schema"]["properties"]["accounts"]["x-first-account"] == "password-hash" {
         let existing = &profile["plugins"][plugin]["settings"]["accounts"];
-        let has = existing.is_object() || existing.as_array().is_some_and(|a| !a.is_empty());
-        if !has {
-            let (name, password) = (
-                input["username"].as_str().unwrap_or("").trim(),
-                input["password"].as_str().unwrap_or(""),
-            );
-            if name.is_empty() || password.chars().count() < 8 {
-                return Err(Error::reason(nuah_kernel::Category::Invalid, "console.first_account", "Choose a username (2 to 32 letters, numbers, dots, dashes or underscores) and a password of at least 8 characters for the first administrator"));
-            }
+        if !nuah_adapters::auth::initial_account_present(existing) {
+            let name = input["username"].as_str().unwrap_or("");
+            let password = input["password"].as_str().unwrap_or("");
+            let display = input["display"].as_str().unwrap_or("");
             adopts = was_open;
-            let display = input["display"]
-                .as_str()
-                .filter(|d| !d.trim().is_empty())
-                .unwrap_or(name);
-            let mut account = json!({"username": name, "display": display, "password_hash": nuah_adapters::AuthPassword::hash_password(password), "roles": ["member", "admin"]});
-            if adopts {
-                account["subject"] = json!(OWNER_SUBJECT);
-            }
+            let account = nuah_adapters::auth::initial_account(
+                name,
+                display,
+                password,
+                &["member", "admin"],
+                adopts.then_some(OWNER_SUBJECT),
+            )
+            .map_err(|e| {
+                Error::reason(
+                    nuah_kernel::Category::Invalid,
+                    "console.first_account",
+                    &e.message,
+                )
+            })?;
             if !profile["plugins"][plugin]["settings"].is_object() {
                 profile["plugins"][plugin]["settings"] = json!({});
             }

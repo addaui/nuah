@@ -425,3 +425,104 @@ fn a_key_stops_with_its_account_and_only_its_owner_revokes_it() {
         Category::Unauthenticated
     );
 }
+
+/// A plugin that keeps one Operation to itself: its Permission belongs to `plugin:@test/keeper` alone.
+struct Keeper;
+impl Plugin for Keeper {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": "@test/keeper", "version": "1.0.0", "namespaces": ["keeper"], "requires": {"capabilities": ["call"]},
+            "permissions": {"keeper.own": {"description": "This plugin's own calls only", "default": ["plugin:@test/keeper"]},
+                "keeper.use": {"description": "Ask the keeper", "default": ["admin"]}},
+            "operations": {"keeper.secret": {"kind": "query", "permission": "keeper.own", "description": "What only the plugin may read"},
+                "keeper.ask": {"kind": "outbound", "permission": "keeper.use", "description": "Reads it as the plugin itself"}}}))
+        .unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.op("keeper.secret", |_, _| Ok(json!({"secret": 7})));
+        b.outbound("keeper.ask", |cx, _| {
+            cx.call_as_self("keeper.secret", json!({}))
+        });
+    }
+}
+
+/// `plugin:<id>` is how a plugin calls as itself, so no account may hold it: neither a new one nor one that already has it.
+#[test]
+fn no_account_holds_a_plugins_own_role() {
+    let hash = AuthPassword::hash_password("first-password");
+    let mut p = Profile {
+        name: "t".into(),
+        ..Default::default()
+    };
+    p.enabled = [
+        "@nuah/db-memory",
+        "@nuah/auth-password",
+        "@nuah/policy-roles",
+        "@nuah/clock-system",
+        "@nuah/ids-random",
+        "@test/keeper",
+    ]
+    .map(String::from)
+    .to_vec();
+    p.grants.insert("@test/keeper".into(), vec!["call".into()]);
+    // the seed stands for an account an earlier release let through
+    p.settings.insert("@nuah/auth-password".into(), json!({"accounts": [{"username": "Root", "password_hash": hash, "roles": ["admin", "plugin:@test/keeper"]}]}));
+    let list: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(AdapterMemory),
+        Arc::new(AuthPassword),
+        Arc::new(PolicyRoles),
+        Arc::new(StdClock),
+        Arc::new(StdIds),
+        Arc::new(Keeper),
+    ];
+    let c = Core::start(&Distribution {
+        name: "t".into(),
+        catalog: Catalog(list),
+        profile: p,
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let token = sign_in(&c, "root", "first-password").unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    assert_eq!(
+        c.authenticate(Some(&token)).unwrap().roles,
+        ["admin"],
+        "the role is dropped when the person is resolved"
+    );
+    assert_eq!(
+        with_credential(&c, &token, "keeper.secret", json!({}))
+            .unwrap_err()
+            .category,
+        Category::Denied
+    );
+    assert_eq!(
+        with_credential(&c, &token, "keeper.ask", json!({})).unwrap()["secret"],
+        7,
+        "the plugin itself still may"
+    );
+
+    let made = json!({"username": "eve", "password": "long-enough", "roles": ["member", "plugin:@test/keeper"]});
+    assert_eq!(
+        with_credential(&c, &token, "auth.account.create", made)
+            .unwrap_err()
+            .reason
+            .as_deref(),
+        Some("auth.reserved_role")
+    );
+    let eve = with_credential(
+        &c,
+        &token,
+        "auth.account.create",
+        json!({"username": "eve", "password": "long-enough", "roles": ["member"]}),
+    )
+    .unwrap();
+    let change = json!({"subject": eve["subject"], "roles": ["plugin:@test/keeper"]});
+    assert_eq!(
+        with_credential(&c, &token, "auth.account.update", change)
+            .unwrap_err()
+            .reason
+            .as_deref(),
+        Some("auth.reserved_role")
+    );
+}

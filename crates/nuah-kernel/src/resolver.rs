@@ -176,6 +176,172 @@ fn problem(code: &str, plugins: &[&str], message: String) -> Problem {
     }
 }
 
+/// Stable identities for dependency diagnostics. Presentation text is never used for decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyKind {
+    DirectPlugin,
+    ExtensionPoint,
+    ExtensionVersion,
+    ExtensionProvider,
+    Contribution,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DependencyCause {
+    pub consumer: String,
+    pub kind: DependencyKind,
+    pub requirement: String,
+}
+
+fn dependency_problem(
+    code: &str,
+    plugins: &[&str],
+    message: String,
+    consumer: &str,
+    kind: DependencyKind,
+    requirement: &str,
+) -> Problem {
+    let mut p = problem(code, plugins, message);
+    p.details = json!({"dependency": DependencyCause {consumer:consumer.into(), kind, requirement:requirement.into()}});
+    p
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DisabledDependant {
+    pub plugin: String,
+    pub causes: Vec<DependencyCause>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LostContribution {
+    pub plugin: String,
+    pub point: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DisablementImpact {
+    pub base_contract: String,
+    pub candidate_contract: String,
+    pub requested: String,
+    pub dependants: Vec<DisabledDependant>,
+    pub lost_contributions: Vec<LostContribution>,
+    pub existing: Vec<DependencyCause>,
+    pub introduced: Vec<DependencyCause>,
+    pub resolved: Vec<DependencyCause>,
+    pub blockers: Vec<Problem>,
+}
+
+fn causes(problems: &[Problem]) -> BTreeSet<DependencyCause> {
+    problems
+        .iter()
+        .filter_map(|p| serde_json::from_value(p.details["dependency"].clone()).ok())
+        .collect()
+}
+
+/// Preview disablement to a fixed point using only declared relationships.
+/// Retains settings, grants, pins and all stored data. Explicit incompatible pins remain blockers.
+pub fn disablement_impact(
+    catalog: &DescriptorCatalog,
+    base: &Profile,
+    plugin: &str,
+) -> (Profile, DisablementImpact) {
+    let before = resolve_inert(catalog, base);
+    let original = causes(&before.problems);
+    let mut candidate = base.clone();
+    let mut disabled = BTreeSet::from([plugin.to_string()]);
+    let mut dependants = BTreeMap::<String, BTreeSet<DependencyCause>>::new();
+    let mut introduced = BTreeSet::new();
+    let after = loop {
+        candidate.enabled.retain(|id| !disabled.contains(id));
+        let resolution = resolve_inert(catalog, &candidate);
+        let current = causes(&resolution.problems);
+        let changes: Vec<_> = current.difference(&original).cloned().collect();
+        if changes.is_empty() {
+            break resolution;
+        }
+        for cause in changes {
+            disabled.insert(cause.consumer.clone());
+            dependants
+                .entry(cause.consumer.clone())
+                .or_default()
+                .insert(cause.clone());
+            introduced.insert(cause);
+        }
+    };
+    // Restore parallel explanatory legs that appeared in different fixed-point rounds.
+    for (consumer, paths) in &mut dependants {
+        if let Some(manifest) = catalog.manifests.iter().find(|m| &m.id == consumer) {
+            for target in manifest
+                .requires
+                .plugins
+                .iter()
+                .filter(|id| disabled.contains(*id) && base.enabled.contains(*id))
+            {
+                let cause = DependencyCause {
+                    consumer: consumer.clone(),
+                    kind: DependencyKind::DirectPlugin,
+                    requirement: target.clone(),
+                };
+                introduced.insert(cause.clone());
+                paths.insert(cause);
+            }
+        }
+    }
+    let active_points = |profile: &Profile| {
+        catalog
+            .manifests
+            .iter()
+            .filter(|m| profile.enabled.contains(&m.id))
+            .flat_map(|m| m.defines.extension_points.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    };
+    let base_points = active_points(base);
+    let candidate_points = active_points(&candidate);
+    let mut lost_contributions = vec![];
+    for manifest in catalog
+        .manifests
+        .iter()
+        .filter(|m| base.enabled.contains(&m.id))
+    {
+        for entry in manifest
+            .provides
+            .iter()
+            .filter(|p| base_points.contains(&p.extension_point))
+        {
+            if disabled.contains(&manifest.id) || !candidate_points.contains(&entry.extension_point)
+            {
+                lost_contributions.push(LostContribution {
+                    plugin: manifest.id.clone(),
+                    point: entry.extension_point.clone(),
+                });
+            }
+        }
+    }
+    lost_contributions.sort_by(|a, b| (&a.plugin, &a.point).cmp(&(&b.plugin, &b.point)));
+    lost_contributions.dedup_by(|a, b| a.plugin == b.plugin && a.point == b.point);
+    let remaining = causes(&after.problems);
+    let impact = DisablementImpact {
+        base_contract: before.contract,
+        candidate_contract: after.contract,
+        requested: plugin.into(),
+        dependants: dependants
+            .into_iter()
+            .map(|(plugin, paths)| DisabledDependant {
+                plugin,
+                causes: paths.into_iter().collect(),
+            })
+            .collect(),
+        lost_contributions,
+        existing: original.intersection(&remaining).cloned().collect(),
+        introduced: introduced.into_iter().collect(),
+        resolved: original.difference(&remaining).cloned().collect(),
+        blockers: after.problems,
+    };
+    (candidate, impact)
+}
+
 #[derive(Debug, Clone)]
 pub struct HookEntry {
     pub stage: Stage,
@@ -226,63 +392,187 @@ pub struct Plan {
 }
 
 /// `serve`: the plugin runs a long-lived service (a Projection, for one). See ADR 0031. `net`: an outbound Operation may use the `net` Port (ADR 0040).
-const CAPABILITIES: [&str; 6] = ["emit", "call", "serve", "net", "shell", "secrets"];
+const CAPABILITIES: [&str; 7] = [
+    "emit", "call", "serve", "net", "shell", "secrets", "inspect",
+];
 
 /// The hash of the operation and schema set, so a Face can tell it was built for a different Core.
 pub const ENVELOPE_VERSION: u32 = 1;
 
+/// Provenance of the declarations consumed by the data-only Resolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationSource {
+    Descriptor,
+    TrustedNative,
+}
+
+pub struct DescriptorCatalog {
+    pub manifests: Vec<Manifest>,
+    pub source: DeclarationSource,
+}
+
+impl Catalog {
+    /// Discover declarations from already trusted, compiled plugins. This invokes only Manifest methods.
+    pub fn descriptors(&self) -> DescriptorCatalog {
+        DescriptorCatalog {
+            manifests: self.0.iter().map(|plugin| plugin.manifest()).collect(),
+            source: DeclarationSource::TrustedNative,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Resolution {
+    pub source: DeclarationSource,
+    pub contract: String,
+    pub problems: Vec<Problem>,
+    pub deferred: Vec<DeferredCheck>,
+    pub active: Vec<String>,
+    pub ports: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeferredCheck {
+    pub plugin: String,
+    pub check: &'static str,
+}
+
+/// Resolve inert declarations and Profile choices. No plugin handles, secret readers or storage participate.
+pub fn resolve_inert(catalog: &DescriptorCatalog, profile: &Profile) -> Resolution {
+    let (problems, plan, enabled) = resolve_declarations(&catalog.manifests, profile, true);
+    let mut deferred = Vec::new();
+    for (id, manifest) in &enabled {
+        if profile.settings.get(id).is_some_and(contains_reference) {
+            deferred.push(DeferredCheck {
+                plugin: id.clone(),
+                check: "settings_references",
+            });
+        }
+        if manifest.runtime != Runtime::Data {
+            deferred.push(DeferredCheck {
+                plugin: id.clone(),
+                check: "handler_bindings",
+            });
+        }
+        if !manifest.browser.is_empty() {
+            deferred.push(DeferredCheck {
+                plugin: id.clone(),
+                check: "browser_assets",
+            });
+        }
+        if manifest.fills.is_some() || !manifest.data.collections.is_empty() {
+            deferred.push(DeferredCheck {
+                plugin: id.clone(),
+                check: "infrastructure_and_data",
+            });
+        }
+    }
+    Resolution {
+        source: catalog.source,
+        contract: plan.hash,
+        problems,
+        deferred,
+        active: enabled
+            .into_keys()
+            .filter(|id| !plan.inactive.contains_key(id))
+            .collect(),
+        ports: plan.ports,
+    }
+}
+
+fn contains_reference(value: &Value) -> bool {
+    crate::setup::is_ref(value)
+        || match value {
+            Value::Array(values) => values.iter().any(contains_reference),
+            Value::Object(values) => values.values().any(contains_reference),
+            _ => false,
+        }
+}
+
+/// Discover trusted native declarations, resolve supplied references and check real bindings.
 pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
-    let mut ps: Vec<Problem> = vec![];
+    let catalog = dist.catalog.descriptors();
+    let mut preparation_problems = vec![];
+    let mut selected = dist.profile.clone();
+    selected
+        .settings
+        .retain(|id, _| selected.enabled.contains(id));
+    let profile = crate::setup::resolve_profile_refs(&selected, &mut preparation_problems);
+    let (mut problems, mut plan, enabled) =
+        resolve_declarations(&catalog.manifests, &profile, false);
+    problems.append(&mut preparation_problems);
+    let executable: BTreeMap<_, _> = catalog
+        .manifests
+        .iter()
+        .zip(&dist.catalog.0)
+        .map(|(manifest, plugin)| (manifest.id.as_str(), plugin))
+        .collect();
+    for (id, manifest) in enabled {
+        let plugin = executable[id.as_str()];
+        let bindings = prepare_bindings(&id, plugin, &manifest, &plan, &mut problems);
+        if !plan.inactive.contains_key(&id) {
+            plan.active.insert(
+                id,
+                ActivePlugin {
+                    plugin: plugin.clone(),
+                    manifest,
+                    bindings,
+                },
+            );
+        }
+    }
+    (problems, plan)
+}
+
+fn resolve_declarations(
+    manifests: &[Manifest],
+    p: &Profile,
+    defer_references: bool,
+) -> (Vec<Problem>, Plan, BTreeMap<String, Manifest>) {
+    let mut ps = vec![];
     let mut plan = Plan::default();
-    // References to the environment or a file are replaced by their value; the Profile itself holds no secret.
-    let resolved = crate::setup::resolve_profile_refs(&dist.profile, &mut ps);
-    let p = &resolved;
     for m in p.telemetry.problems() {
         ps.push(problem("bad_telemetry", &[], m));
     }
     plan.telemetry = p.telemetry.clone();
 
-    // 1. the catalog
-    let mut catalog: BTreeMap<String, Arc<dyn Plugin>> = BTreeMap::new();
-    for pl in &dist.catalog.0 {
-        let id = pl.manifest().id;
-        if split_id(&id).is_none() {
-            ps.push(problem("bad_plugin_id", &[&id], format!("the plugin id {id} must look like @scope/name (lower case letters, digits and hyphens)")));
+    let mut catalog = BTreeMap::new();
+    for m in manifests {
+        let id = &m.id;
+        if split_id(id).is_none() {
+            ps.push(problem("bad_plugin_id", &[id], format!("the plugin id {id} must look like @scope/name (lower case letters, digits and hyphens)")));
         }
-        if catalog.insert(id.clone(), pl.clone()).is_some() {
+        if catalog.insert(id, m).is_some() {
             ps.push(problem(
                 "duplicate_plugin",
-                &[&id],
+                &[id],
                 format!("two plugins in the catalog are called {id}"),
             ));
         }
     }
 
-    // 2. what the profile enables
-    let mut enabled: Vec<(String, Arc<dyn Plugin>, Manifest)> = vec![];
+    let mut enabled = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    for id in &p.enabled {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
+    for id in p.enabled.iter().filter(|id| seen.insert(*id)) {
         match catalog.get(id) {
             None => ps.push(problem(
                 "unknown_plugin",
                 &[id],
                 format!("the profile enables {id}, which is not in the catalog"),
             )),
-            Some(pl) => {
-                let mut m = pl.manifest();
-                normalize(&mut m);
-                enabled.push((id.clone(), pl.clone(), m));
+            Some(m) => {
+                let mut normalized = (*m).clone();
+                normalize(&mut normalized);
+                enabled.insert(id.clone(), normalized);
             }
         }
     }
-    let ids: BTreeSet<&str> = enabled.iter().map(|(i, _, _)| i.as_str()).collect();
+    let ids: BTreeSet<&str> = enabled.keys().map(String::as_str).collect();
 
     // 2b. who can reach the instance, against how far each plugin says it is safe (ADR 0087)
     let reach = p.reach.unwrap_or_default();
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         if let Some(safe) = m.safe_reach {
             if reach > safe && !p.accepted_risks.contains(id) {
                 ps.push(problem(
@@ -297,7 +587,7 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     // 3. namespaces, collections and names each plugin owns
     let mut ns_owner: BTreeMap<String, String> = BTreeMap::new();
     let mut coll_owner: BTreeMap<String, String> = BTreeMap::new();
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         for ns in &m.namespaces {
             if let Some(other) = ns_owner.insert(ns.clone(), id.clone()) {
                 ps.push(problem(
@@ -350,7 +640,7 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     let mut permission_owner: BTreeMap<String, String> = BTreeMap::new();
     let mut slot_item_owner: BTreeMap<String, String> = BTreeMap::new();
 
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         let needs_ns = !m.operations.is_empty()
             || !m.events.is_empty()
             || !m.permissions.is_empty()
@@ -446,7 +736,7 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     }
 
     // 4. references between declarations
-    for (id, pl, m) in &enabled {
+    for (id, m) in &enabled {
         for (op, d) in &m.operations {
             if let Some(perm) = &d.permission {
                 if !permission_owner.contains_key(perm) {
@@ -497,10 +787,13 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
                 ps.push(problem("platform_needs_product", &[id, dep], format!("{id} is part of the platform and cannot require {dep}, which belongs to another scope")));
             }
             if !ids.contains(dep.as_str()) {
-                ps.push(problem(
+                ps.push(dependency_problem(
                     "missing_dependency",
                     &[id, dep],
                     format!("{id} needs {dep}, which is not enabled"),
+                    id,
+                    DependencyKind::DirectPlugin,
+                    dep,
                 ));
             }
         }
@@ -514,13 +807,26 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             }
         }
         for c in &m.requires.capabilities {
-            if !CAPABILITIES.contains(&c.as_str()) {
+            if let Some(target) = c.strip_prefix("call:") {
+                let permitted = target.split_once(':').is_some_and(|(provider, op)| {
+                    split_id(provider).is_some()
+                        && plan.ops.get(op).is_some_and(|owner| owner == provider)
+                });
+                if !permitted {
+                    ps.push(problem(
+                        "unknown_call_target",
+                        &[id],
+                        format!("{id} requests {c}; name the enabled provider and its operation"),
+                    ));
+                }
+            } else if !CAPABILITIES.contains(&c.as_str()) {
                 ps.push(problem(
                     "unknown_capability",
                     &[id],
                     format!("{id} asks for the capability {c}, which does not exist"),
                 ));
-            } else if !p.grants.get(id).is_some_and(|g| g.contains(c)) {
+            }
+            if !p.grants.get(id).is_some_and(|g| g.contains(c)) {
                 ps.push(problem(
                     "capability_not_granted",
                     &[id],
@@ -543,30 +849,43 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
                 }
             };
             match plan.ext_points.get(point) {
-                None => ps.push(problem(
+                None => ps.push(dependency_problem(
                     "unknown_extension_point",
                     &[id],
                     format!(
                         "{id} uses the extension point {point}, which no enabled plugin defines"
                     ),
+                    id,
+                    DependencyKind::ExtensionPoint,
+                    req,
                 )),
                 Some((owner, d)) => match range {
                     Some(r) => match semver::Version::parse(&d.version) {
                         Ok(v) if r.matches(&v) => {}
-                        _ => ps.push(problem(
+                        _ => ps.push(dependency_problem(
                             "extension_point_version",
                             &[id, owner],
                             format!(
                                 "{id} needs {point} at {r}, and {owner} defines it at {}",
                                 d.version
                             ),
+                            id,
+                            DependencyKind::ExtensionVersion,
+                            req,
                         )),
                     },
-                    None if !m.requires.plugins.contains(owner) && owner != id => ps.push(problem(
-                        "missing_dependency",
-                        &[id, owner],
-                        format!("{id} uses {point}, so it must list {owner} in requires.plugins"),
-                    )),
+                    None if !m.requires.plugins.contains(owner) && owner != id => {
+                        ps.push(dependency_problem(
+                            "missing_dependency",
+                            &[id, owner],
+                            format!(
+                                "{id} uses {point}, so it must list {owner} in requires.plugins"
+                            ),
+                            id,
+                            DependencyKind::DirectPlugin,
+                            owner,
+                        ))
+                    }
                     None => {}
                 },
             }
@@ -576,22 +895,22 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
                 if pr.optional {
                     continue;
                 }
-                ps.push(problem(
+                ps.push(dependency_problem(
                     "unknown_extension_point",
                     &[id],
                     format!(
                         "{id} provides {}, which no enabled plugin defines",
                         pr.extension_point
                     ),
+                    id,
+                    DependencyKind::Contribution,
+                    &pr.extension_point,
                 ));
             } else {
                 let (_, d) = &plan.ext_points[&pr.extension_point];
                 if d.browser {
                     match m.browser.get(&pr.extension_point) {
                         None => ps.push(problem("browser_module_missing", &[id], format!("{id} provides the browser point {} but names no Browser module for it", pr.extension_point))),
-                        Some(f) if !pl.browser_files().iter().any(|(n, _)| n == f) => {
-                            ps.push(problem("browser_module_missing", &[id], format!("{id} names {f} as its Browser module for {} but does not carry that file", pr.extension_point)))
-                        }
                         _ => {}
                     }
                 }
@@ -635,9 +954,8 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             };
             // a Read declaration names fields the owner's Collection schema has (ADR 0091)
             let props = enabled
-                .iter()
-                .find(|(o, _, _)| o == owner)
-                .and_then(|(_, _, om)| om.data.schemas.get(r))
+                .get(owner)
+                .and_then(|om| om.data.schemas.get(r))
                 .and_then(|s| s.get("properties"))
                 .and_then(|p| p.as_object());
             if let Some(props) = props {
@@ -648,7 +966,9 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
         }
         if !m.settings_schema.is_null() {
             let settings = p.settings.get(id).cloned().unwrap_or_else(|| json!({}));
-            if let Err(e) = schema::validate(&m.settings_schema, &settings) {
+            if let Err(e) =
+                schema::validate_settings(&m.settings_schema, &settings, defer_references)
+            {
                 ps.push(problem(
                     "invalid_settings",
                     &[id],
@@ -673,18 +993,20 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             .is_some_and(|(_, d)| d.policy == CallPolicy::Single)
             && provs.len() > 1
         {
-            let names: Vec<&str> = provs.iter().map(|(_, i)| i.as_str()).collect();
+            let mut names: Vec<&str> = provs.iter().map(|(_, i)| i.as_str()).collect();
+            names.dedup();
             ps.push(problem(
                 "extension_point_ambiguous",
                 &names,
                 format!(
-                    "{point} takes one provider, and {} are enabled",
-                    provs.len()
+                    "{point} takes one provider, and {} provides entries of {} fill it",
+                    provs.len(),
+                    names.join(", ")
                 ),
             ));
         }
     }
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         for req in &m.requires.extension_points {
             let point = crate::manifest::point_requirement(req)
                 .map(|(p, _)| p)
@@ -695,17 +1017,20 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
                 .is_some_and(|(_, d)| d.policy == CallPolicy::Single)
                 && !plan.providers.contains_key(point)
             {
-                ps.push(problem(
+                ps.push(dependency_problem(
                     "extension_point_unfilled",
                     &[id],
                     format!("{id} needs {point}, and no enabled plugin provides it"),
+                    id,
+                    DependencyKind::ExtensionProvider,
+                    req,
                 ));
             }
         }
     }
 
     // 4b. Slot items name an Operation and give it everything it needs
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         for f in &m.slots {
             check_slot_item(id, f, &enabled, &mut ps);
         }
@@ -713,7 +1038,7 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
 
     // 5. ports
     let mut fillers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         if let Some(port) = &m.fills {
             if !PORTS.contains(&port.as_str()) {
                 ps.push(problem(
@@ -748,7 +1073,7 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     }
     // A Port is needed only by the plugins that say so (or whose declarations imply it).
     let mut needers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         for port in implied_ports(m) {
             needers.entry(port).or_default().push(id.as_str());
         }
@@ -807,7 +1132,7 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             )),
         }
     }
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         if let Some(port) = &m.fills {
             if plan.ports.get(port).is_some_and(|b| b != id) {
                 plan.inactive.insert(
@@ -818,123 +1143,8 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
         }
     }
 
-    // 6. handlers named by manifests are bound, and nothing else is
-    let mut bound: BTreeMap<String, Bindings> = BTreeMap::new();
-    for (id, pl, m) in &enabled {
-        if m.runtime == Runtime::Data {
-            bound.insert(id.clone(), Bindings::default());
-            continue;
-        }
-        let mut b = Bindings::default();
-        pl.bind(&mut b);
-        let miss = |ps: &mut Vec<Problem>, what: &str, name: &str| {
-            ps.push(problem(
-                "unbound_handler",
-                &[id],
-                format!("{id} declares {what} {name} but binds no handler for it"),
-            ))
-        };
-        let extra = |ps: &mut Vec<Problem>, what: &str, name: &str| {
-            ps.push(problem(
-                "extra_handler",
-                &[id],
-                format!(
-                    "{id} binds a handler for {what} {name} that its manifest does not declare"
-                ),
-            ))
-        };
-        let outbound = |n: &String| {
-            m.operations
-                .get(n)
-                .is_some_and(|d| d.kind == OpKind::Outbound)
-        };
-        for n in m.operations.keys() {
-            if !(if outbound(n) {
-                b.outbound.contains_key(n)
-            } else {
-                b.ops.contains_key(n)
-            }) {
-                miss(&mut ps, "operation", n);
-            }
-        }
-        for n in b.ops.keys() {
-            if !m.operations.contains_key(n) || outbound(n) {
-                extra(&mut ps, "operation", n);
-            }
-        }
-        for n in b.outbound.keys() {
-            if !outbound(n) {
-                extra(&mut ps, "outbound operation", n);
-            }
-        }
-        let hook_names: BTreeSet<&str> = m.hooks.iter().map(|h| h.handler.as_str()).collect();
-        for h in &m.hooks {
-            let found = match h.stage {
-                Stage::Before => b.before.contains_key(&h.handler),
-                Stage::Around => b.around.contains_key(&h.handler),
-                Stage::After => b.after.contains_key(&h.handler),
-            };
-            if !found {
-                miss(&mut ps, "hook", &h.handler);
-            }
-        }
-        for n in b.before.keys().chain(b.around.keys()).chain(b.after.keys()) {
-            if !hook_names.contains(n.as_str()) {
-                extra(&mut ps, "hook", n);
-            }
-        }
-        for l in &m.listeners {
-            if !b.listeners.contains_key(&l.id) {
-                miss(&mut ps, "listener", &l.id);
-            }
-        }
-        for n in b.listeners.keys() {
-            if !m.listeners.iter().any(|l| &l.id == n) {
-                extra(&mut ps, "listener", n);
-            }
-        }
-        for s in &m.scopes {
-            if !b.scopes.contains_key(s) {
-                miss(&mut ps, "scope", s);
-            }
-        }
-        for s in b.scopes.keys() {
-            if !m.scopes.contains(s) {
-                extra(&mut ps, "scope", s);
-            }
-        }
-        for r in &m.resources {
-            if !b.resources.contains_key(r) {
-                miss(&mut ps, "resource type", r);
-            }
-        }
-        for r in b.resources.keys() {
-            if !m.resources.contains(r) {
-                extra(&mut ps, "resource type", r);
-            }
-        }
-        for pr in &m.provides {
-            // a browser point's Provider is its Browser module; a server handler is optional (ADR 0095)
-            let browser = plan
-                .ext_points
-                .get(&pr.extension_point)
-                .is_some_and(|(_, d)| d.browser);
-            // an optional provider of a point nobody enabled defines offers nothing, so it needs no handler either
-            let absent = pr.optional && !plan.ext_points.contains_key(&pr.extension_point);
-            if !browser && !absent && !b.provides.contains_key(&pr.extension_point) {
-                miss(&mut ps, "extension point", &pr.extension_point);
-            }
-        }
-        for n in b.provides.keys() {
-            if !m.provides.iter().any(|x| &x.extension_point == n) {
-                extra(&mut ps, "extension point", n);
-            }
-        }
-        bound.insert(id.clone(), b);
-    }
-
     // 7. hooks, permission table, settings, hash
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         for h in &m.hooks {
             plan.hooks.push(HookEntry {
                 stage: h.stage,
@@ -975,7 +1185,7 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     });
 
     let mut parts: BTreeMap<&str, Value> = BTreeMap::new();
-    for (id, _, m) in &enabled {
+    for (id, m) in &enabled {
         if !plan.inactive.contains_key(id) {
             parts.insert(id.as_str(), m.contract_part());
         }
@@ -985,24 +1195,139 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     h.update(serde_json::to_vec(&parts).unwrap_or_default());
     plan.hash = format!("{:x}", h.finalize())[..16].to_string();
 
-    for (id, pl, m) in enabled {
-        if plan.inactive.contains_key(&id) {
-            continue;
+    plan.ops.retain(|_, pid| !plan.inactive.contains_key(pid));
+    plan.events
+        .retain(|_, pid| !plan.inactive.contains_key(pid));
+    let enabled = enabled.into_iter().collect();
+    (ps, plan, enabled)
+}
+
+fn prepare_bindings(
+    id: &str,
+    plugin: &Arc<dyn Plugin>,
+    m: &Manifest,
+    plan: &Plan,
+    ps: &mut Vec<Problem>,
+) -> Bindings {
+    for (point, file) in &m.browser {
+        if plan
+            .ext_points
+            .get(point)
+            .is_some_and(|(_, definition)| definition.browser)
+            && !plugin.browser_files().iter().any(|(name, _)| name == file)
+        {
+            ps.push(problem("browser_module_missing", &[id], format!("{id} names {file} as its Browser module for {point} but does not carry that file")));
         }
-        let b = bound.remove(&id).unwrap_or_default();
-        plan.active.insert(
-            id,
-            ActivePlugin {
-                plugin: pl,
-                manifest: m,
-                bindings: b,
-            },
-        );
     }
-    // Inactive plugins contribute nothing.
-    plan.ops.retain(|_, pid| plan.active.contains_key(pid));
-    plan.events.retain(|_, pid| plan.active.contains_key(pid));
-    (ps, plan)
+    if m.runtime == Runtime::Data {
+        return Bindings::default();
+    }
+    let mut b = Bindings::default();
+    plugin.bind(&mut b);
+    let miss = |ps: &mut Vec<Problem>, what: &str, name: &str| {
+        ps.push(problem(
+            "unbound_handler",
+            &[id],
+            format!("{id} declares {what} {name} but binds no handler for it"),
+        ))
+    };
+    let extra = |ps: &mut Vec<Problem>, what: &str, name: &str| {
+        ps.push(problem(
+            "extra_handler",
+            &[id],
+            format!("{id} binds a handler for {what} {name} that its manifest does not declare"),
+        ))
+    };
+    let outbound = |n: &String| {
+        m.operations
+            .get(n)
+            .is_some_and(|d| d.kind == OpKind::Outbound)
+    };
+    for n in m.operations.keys() {
+        if !(if outbound(n) {
+            b.outbound.contains_key(n)
+        } else {
+            b.ops.contains_key(n)
+        }) {
+            miss(ps, "operation", n);
+        }
+    }
+    for n in b.ops.keys() {
+        if !m.operations.contains_key(n) || outbound(n) {
+            extra(ps, "operation", n);
+        }
+    }
+    for n in b.outbound.keys() {
+        if !outbound(n) {
+            extra(ps, "outbound operation", n);
+        }
+    }
+    for (stage, bindings) in [
+        (Stage::Before, b.before.keys().collect::<BTreeSet<_>>()),
+        (Stage::Around, b.around.keys().collect::<BTreeSet<_>>()),
+        (Stage::After, b.after.keys().collect::<BTreeSet<_>>()),
+    ] {
+        let declared: BTreeSet<_> = m
+            .hooks
+            .iter()
+            .filter(|h| h.stage == stage)
+            .map(|h| &h.handler)
+            .collect();
+        for name in declared.difference(&bindings) {
+            miss(ps, &format!("{stage:?} hook"), name);
+        }
+        for name in bindings.difference(&declared) {
+            extra(ps, &format!("{stage:?} hook"), name);
+        }
+    }
+    for l in &m.listeners {
+        if !b.listeners.contains_key(&l.id) {
+            miss(ps, "listener", &l.id);
+        }
+    }
+    for n in b.listeners.keys() {
+        if !m.listeners.iter().any(|l| &l.id == n) {
+            extra(ps, "listener", n);
+        }
+    }
+    for s in &m.scopes {
+        if !b.scopes.contains_key(s) {
+            miss(ps, "scope", s);
+        }
+    }
+    for s in b.scopes.keys() {
+        if !m.scopes.contains(s) {
+            extra(ps, "scope", s);
+        }
+    }
+    for r in &m.resources {
+        if !b.resources.contains_key(r) {
+            miss(ps, "resource type", r);
+        }
+    }
+    for r in b.resources.keys() {
+        if !m.resources.contains(r) {
+            extra(ps, "resource type", r);
+        }
+    }
+    for pr in &m.provides {
+        // a browser point's Provider is its Browser module; a server handler is optional (ADR 0095)
+        let browser = plan
+            .ext_points
+            .get(&pr.extension_point)
+            .is_some_and(|(_, d)| d.browser);
+        // an optional provider of a point nobody enabled defines offers nothing, so it needs no handler either
+        let absent = pr.optional && !plan.ext_points.contains_key(&pr.extension_point);
+        if !browser && !absent && !b.provides.contains_key(&pr.extension_point) {
+            miss(ps, "extension point", &pr.extension_point);
+        }
+    }
+    for n in b.provides.keys() {
+        if !m.provides.iter().any(|x| &x.extension_point == n) {
+            extra(ps, "extension point", n);
+        }
+    }
+    b
 }
 
 /// Fill in defaults so the rest of the kernel can rely on them.
@@ -1021,7 +1346,7 @@ fn is_context_ref(s: &str) -> bool {
 fn check_slot_item(
     plugin: &str,
     f: &SlotFill,
-    enabled: &[(String, Arc<dyn Plugin>, Manifest)],
+    enabled: &BTreeMap<String, Manifest>,
     ps: &mut Vec<Problem>,
 ) {
     let bad = |ps: &mut Vec<Problem>, why: String| {
@@ -1065,8 +1390,8 @@ fn check_slot_item(
         bad(ps, "a download needs a `file` name".into());
     }
     let Some(op) = enabled
-        .iter()
-        .find_map(|(_, _, m)| m.operations.get(&f.operation))
+        .values()
+        .find_map(|m| m.operations.get(&f.operation))
     else {
         bad(
             ps,
@@ -1138,12 +1463,9 @@ pub(crate) fn implied_ports(m: &Manifest) -> BTreeSet<&'static str> {
 
 /// The (plugin, stage) of every `around` or `after` hook that names the Operation exactly. A wildcard hook
 /// (`notes.*`, `*`) simply does not apply to an outbound Operation, which has only `before` hooks.
-fn plan_hooks_on(
-    enabled: &[(String, Arc<dyn Plugin>, Manifest)],
-    op: &str,
-) -> Vec<(String, Stage)> {
+fn plan_hooks_on(enabled: &BTreeMap<String, Manifest>, op: &str) -> Vec<(String, Stage)> {
     let mut v = vec![];
-    for (id, _, m) in enabled {
+    for (id, m) in enabled {
         for h in &m.hooks {
             if h.stage != Stage::Before && h.on == op {
                 v.push((id.clone(), h.stage));
@@ -1200,4 +1522,107 @@ pub fn successors(
         moved.push((old, new.clone()));
     }
     moved
+}
+
+#[cfg(test)]
+mod resolution_tests {
+    use super::*;
+
+    fn manifest(value: Value) -> Manifest {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn inert_settings_defer_only_the_reference_and_execution() {
+        struct Unbound;
+        impl Plugin for Unbound {
+            fn manifest(&self) -> Manifest {
+                manifest(
+                    json!({"id":"@test/example","version":"1","namespaces":["example"],
+                    "operations":{"example.read":{"kind":"query"}},
+                    "settings_schema":{"type":"object","required":["secret","count"],"properties":{
+                        "secret":{"type":"string"},"count":{"type":"integer"}}}}),
+                )
+            }
+            fn bind(&self, _: &mut Bindings) {
+                panic!("inert resolution called a native binding");
+            }
+        }
+        let catalog = Catalog(vec![Arc::new(Unbound)]);
+        let mut profile = Profile {
+            enabled: vec!["@test/example".into()],
+            ..Default::default()
+        };
+        profile.settings.insert(
+            "@test/example".into(),
+            json!({"secret":{"$file":"/example/nonexistent"},"count":"not an integer"}),
+        );
+        let result = resolve_inert(&catalog.descriptors(), &profile);
+        assert_eq!(result.source, DeclarationSource::TrustedNative);
+        assert!(result
+            .problems
+            .iter()
+            .any(|problem| problem.code == "invalid_settings"));
+        assert!(!result
+            .problems
+            .iter()
+            .any(|problem| problem.code == "bad_secret_ref"));
+        assert!(result
+            .deferred
+            .iter()
+            .any(|check| check.check == "settings_references"));
+        assert!(result
+            .deferred
+            .iter()
+            .any(|check| check.check == "handler_bindings"));
+    }
+
+    #[test]
+    fn disablement_retains_diamond_causes_and_reports_optional_losses() {
+        let catalog = DescriptorCatalog {
+            source: DeclarationSource::Descriptor,
+            manifests: vec![
+                manifest(
+                    json!({"id":"@test/base","version":"1","namespaces":["base"],
+                "defines":{"extension_points":{"base.sample":{"version":"1.0.0","policy":"many","input":{}}}}}),
+                ),
+                manifest(
+                    json!({"id":"@test/left","version":"1","requires":{"plugins":["@test/base"]}}),
+                ),
+                manifest(
+                    json!({"id":"@test/right","version":"1","requires":{"plugins":["@test/base"]}}),
+                ),
+                manifest(
+                    json!({"id":"@test/top","version":"1","requires":{"plugins":["@test/left","@test/right"]}}),
+                ),
+                manifest(
+                    json!({"id":"@test/add","version":"1","provides":[{"extension_point":"base.sample","optional":true}]}),
+                ),
+                manifest(
+                    json!({"id":"@test/broken","version":"1","requires":{"plugins":["@test/absent"]}}),
+                ),
+            ],
+        };
+        let profile = Profile {
+            enabled: catalog.manifests.iter().map(|m| m.id.clone()).collect(),
+            ..Default::default()
+        };
+        let (candidate, impact) = disablement_impact(&catalog, &profile, "@test/base");
+        assert_eq!(candidate.enabled, ["@test/add", "@test/broken"]);
+        assert_eq!(
+            impact
+                .dependants
+                .iter()
+                .map(|d| d.plugin.as_str())
+                .collect::<Vec<_>>(),
+            ["@test/left", "@test/right", "@test/top"]
+        );
+        assert_eq!(impact.dependants[2].causes.len(), 2);
+        assert_eq!(impact.existing[0].requirement, "@test/absent");
+        assert_eq!(impact.lost_contributions[0].plugin, "@test/add");
+        assert!(impact
+            .blockers
+            .iter()
+            .any(|p| p.code == "missing_dependency"));
+    }
 }

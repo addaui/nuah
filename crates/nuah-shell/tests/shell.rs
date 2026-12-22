@@ -504,3 +504,51 @@ fn a_saved_profile_is_brought_up_to_what_the_product_needs_and_the_earlier_file_
         .is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), now);
 }
+
+#[test]
+fn setup_initialization_keeps_the_first_winner_and_rejects_stale_disablement() {
+    let d = dir("initialization");
+    let file = d.join("profile.json");
+    let mut original = profile(true);
+    let plugin = "@nuah/auth-password";
+    original.settings.remove(plugin);
+    let store = ProfileStore::new("t", catalog(), original.clone(), file);
+    let mut first = original.clone();
+    let mut second = original;
+    nuah_shell::edit::put_first_account(&mut first, plugin, "first", "example first");
+    nuah_shell::edit::put_first_account(&mut second, plugin, "second", "example second");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            store
+                .commit_initializing(first, vec![], Some(plugin))
+                .unwrap()
+        });
+        let second = scope.spawn(|| {
+            store
+                .commit_initializing(second, vec![], Some(plugin))
+                .unwrap()
+        });
+        let outcomes = [first.join().unwrap(), second.join().unwrap()];
+        assert_eq!(outcomes.iter().filter(|r| r.is_empty()).count(), 1);
+        assert!(outcomes
+            .iter()
+            .flatten()
+            .any(|p| p.code == "first_account_already_initialized"));
+    });
+    let (revision, _) = store
+        .disablement_previews(&["@nuah/console".into()])
+        .unwrap();
+    let mut changed = store.stored().unwrap().unwrap();
+    changed.name = "updated profile".into();
+    assert!(store.commit(changed, vec![]).unwrap().is_empty());
+    assert!(store
+        .commit_disablement("@nuah/console", Some(&revision))
+        .is_err());
+    assert!(store
+        .stored()
+        .unwrap()
+        .unwrap()
+        .enabled
+        .contains(&"@nuah/console".to_string()));
+    std::fs::remove_dir_all(d).unwrap();
+}

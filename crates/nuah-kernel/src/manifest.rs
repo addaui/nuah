@@ -534,6 +534,10 @@ pub struct Manifest {
     /// [ADR 0090]: https://docs.addaui.com/nuah/adr/0090-fonts-are-plugins-the-interface-has-one-font-per-language-pages-choose-from-a-short-curated-list-and-web-fonts-are-fetched-once-by-the-instance/
     #[serde(default)]
     pub font_origins: Vec<String>,
+    /// Pages a Face may put in a frame (`frame-src`), because a feature of this plugin shows them: origins as for `connect`, or `self` for pages
+    /// this server serves. A plugin that serves a page it means to be framed also says so in that page's own headers; the Face itself is framed by nobody.
+    #[serde(default)]
+    pub frames: Vec<String>,
 }
 
 /// Capabilities an Owner may allow a plugin without the operator: talking to the other plugins through Operations and events.
@@ -607,6 +611,17 @@ pub fn split_id(id: &str) -> Option<(&str, &str)> {
 }
 
 impl Manifest {
+    /// The `provides` entries for a point, highest priority first; entries of equal priority as declared (ADR 0167).
+    pub(crate) fn provides_to(&self, point: &str) -> Vec<&Provide> {
+        let mut entries: Vec<&Provide> = self
+            .provides
+            .iter()
+            .filter(|p| p.extension_point == point)
+            .collect();
+        entries.sort_by_key(|p| std::cmp::Reverse(p.priority));
+        entries
+    }
+
     /// The owner part of the id (`nuah` for `@nuah/http`); empty when the id is not scoped.
     pub fn scope(&self) -> &str {
         split_id(&self.id).map_or("", |(s, _)| s)

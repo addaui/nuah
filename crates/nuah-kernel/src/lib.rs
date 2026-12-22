@@ -8,6 +8,7 @@ pub mod core;
 pub mod db;
 pub mod describe;
 pub mod error;
+pub mod inspection;
 pub mod manifest;
 pub mod pipeline;
 pub mod plugin;

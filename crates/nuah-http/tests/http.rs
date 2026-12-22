@@ -594,6 +594,203 @@ fn pictures_load_only_from_this_server_and_the_sites_enabled_plugins_declare() {
     services.stop();
 }
 
+struct FramesPlugin(&'static str, Vec<&'static str>);
+impl Plugin for FramesPlugin {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(
+            json!({"id": self.0, "version": "1", "runtime": "data", "frames": self.1}),
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn a_page_may_frame_this_server_and_the_sites_enabled_plugins_declare_and_nothing_else() {
+    let port = free_port();
+    let mut p = Profile {
+        name: "t".into(),
+        ..Default::default()
+    };
+    p.enabled = [
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-system",
+        "@nuah/ids-random",
+        "@nuah/http",
+        "@test/frames",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    p.settings.insert(
+        "@nuah/http".into(),
+        json!({"listen": format!("127.0.0.1:{port}")}),
+    );
+    p.grants.insert("@nuah/http".into(), vec!["serve".into()]);
+    let list: Vec<std::sync::Arc<dyn Plugin>> = vec![
+        std::sync::Arc::new(AdapterMemory),
+        std::sync::Arc::new(AuthLocal),
+        std::sync::Arc::new(PolicyRoles),
+        std::sync::Arc::new(StdClock),
+        std::sync::Arc::new(StdIds),
+        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(FramesPlugin(
+            "@test/frames",
+            vec![
+                "self",
+                "self",
+                "https://frames.example.com",
+                "https://frames.example.com",
+                "https://*.example.com",
+                "http://plain.example.com",
+                "'unsafe-inline'",
+                "data:",
+            ],
+        )),
+    ];
+    let core = Core::start(&Distribution {
+        name: "t".into(),
+        catalog: Catalog(list),
+        profile: p,
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    // "self" means the pages of this server; an origin must be https; no scheme, wildcard or keyword gets in
+    assert_eq!(
+        core.frames(),
+        vec![
+            "'self'".to_string(),
+            "https://frames.example.com".to_string()
+        ]
+    );
+    let services = core.start_services().unwrap();
+    let r = agent()
+        .get(&format!("http://127.0.0.1:{port}/healthz"))
+        .call()
+        .unwrap();
+    let csp = r
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        csp.contains(
+            "frame-src https://www.youtube-nocookie.com 'self' https://frames.example.com;"
+        ),
+        "{csp}"
+    );
+    assert!(
+        csp.contains("frame-ancestors 'none';"),
+        "the app itself is still framed by nobody: {csp}"
+    );
+    services.stop();
+}
+
+#[test]
+fn without_a_declared_frame_only_youtube_is_framed() {
+    let port = free_port();
+    let (_core, services) = start_with_http(json!({"listen": format!("127.0.0.1:{port}")}));
+    let r = agent()
+        .get(&format!("http://127.0.0.1:{port}/healthz"))
+        .call()
+        .unwrap();
+    let csp = r
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        csp.contains("frame-src https://www.youtube-nocookie.com;"),
+        "{csp}"
+    );
+    assert_eq!(r.headers().get("x-frame-options").unwrap(), "DENY");
+    services.stop();
+}
+
+#[test]
+fn a_route_of_a_product_keeps_the_frame_rules_it_sets_and_everything_else_is_still_unframed() {
+    use axum::{routing::get, Router};
+    let port = free_port();
+    let mut p = Profile {
+        name: "t".into(),
+        ..Default::default()
+    };
+    p.enabled = [
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-system",
+        "@nuah/ids-random",
+        "@nuah/http",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    p.settings.insert(
+        "@nuah/http".into(),
+        json!({"listen": format!("127.0.0.1:{port}")}),
+    );
+    p.grants.insert("@nuah/http".into(), vec!["serve".into()]);
+    let routes = Router::new().route(
+        "/framed",
+        get(|| async {
+            (
+                [
+                    ("x-frame-options", "SAMEORIGIN"),
+                    (
+                        "content-security-policy",
+                        "sandbox allow-scripts; frame-ancestors 'self'",
+                    ),
+                ],
+                "<p>hi</p>",
+            )
+        }),
+    );
+    let http = Http::new().with_routes(move |_| routes.clone());
+    let list: Vec<std::sync::Arc<dyn Plugin>> = vec![
+        std::sync::Arc::new(AdapterMemory),
+        std::sync::Arc::new(AuthLocal),
+        std::sync::Arc::new(PolicyRoles),
+        std::sync::Arc::new(StdClock),
+        std::sync::Arc::new(StdIds),
+        std::sync::Arc::new(http),
+    ];
+    let core = Core::start(&Distribution {
+        name: "t".into(),
+        catalog: Catalog(list),
+        profile: p,
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let services = core.start_services().unwrap();
+    let r = agent()
+        .get(&format!("http://127.0.0.1:{port}/framed"))
+        .call()
+        .unwrap();
+    assert_eq!(
+        r.headers().get("x-frame-options").unwrap(),
+        "SAMEORIGIN",
+        "a route may say it is framed by the same site"
+    );
+    assert_eq!(
+        r.headers().get("content-security-policy").unwrap(),
+        "sandbox allow-scripts; frame-ancestors 'self'"
+    );
+    assert_eq!(
+        r.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    let other = agent()
+        .get(&format!("http://127.0.0.1:{port}/healthz"))
+        .call()
+        .unwrap();
+    assert_eq!(other.headers().get("x-frame-options").unwrap(), "DENY");
+    services.stop();
+}
+
 #[test]
 fn without_a_declared_site_no_picture_loads_from_anywhere_but_this_server() {
     let port = free_port();

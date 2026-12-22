@@ -8,6 +8,7 @@ export interface ReportState {
   problems: UpgradeProblem[]
   plugins: Record<string, PluginVersions>
   /** For each plugin named: the other plugins that "start without it" also switches off. */
+  base_revision?: string
   without: Record<string, string[]>
   /** What people call each plugin the report mentions. */
   names?: Record<string, string>

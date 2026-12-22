@@ -53,6 +53,8 @@ pub struct Config {
     pub images: Vec<String>,
     /// Origins the browser may load font files from (`font-src`), besides this server: `Manifest::font_origins`. Filled when the router is made.
     pub font_origins: Vec<String>,
+    /// What a page may put in a frame (`frame-src`), besides YouTube: `Manifest::frames`. Filled when the router is made.
+    pub frames: Vec<String>,
     /// The Face `/` shows, by name (`web` for `/faces/web`), without redirecting. Default: `web` when it is hosted, else the first.
     pub root: Option<String>,
     /// Failed sign-ins allowed per account name within `throttle_window` (ADR 0015).
@@ -140,6 +142,7 @@ impl Default for Config {
             connect: vec![],
             images: vec![],
             font_origins: vec![],
+            frames: vec![],
             root: None,
             sign_in_failures_per_name: 5,
             sign_in_failures_overall: 100,
@@ -880,7 +883,12 @@ pub async fn guard(State(cfg): State<Arc<Config>>, req: Request, next: Next) -> 
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
     if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
-        if let Ok(v) = HeaderValue::from_str(&csp(&cfg.connect, &cfg.images, &cfg.font_origins)) {
+        if let Ok(v) = HeaderValue::from_str(&csp_with_frames(
+            &cfg.connect,
+            &cfg.images,
+            &cfg.font_origins,
+            &cfg.frames,
+        )) {
             h.insert(header::CONTENT_SECURITY_POLICY, v);
         }
     }
@@ -892,7 +900,10 @@ pub async fn guard(State(cfg): State<Arc<Config>>, req: Request, next: Next) -> 
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // nobody frames a page of this server, except a page that says it may be (a plugin's route, with `frame-ancestors` of its own)
+    if !h.contains_key(header::X_FRAME_OPTIONS) {
+        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    }
     res
 }
 
@@ -961,12 +972,23 @@ pub fn is_hashed_asset(path: &str) -> bool {
 /// The Content-Security-Policy of every response: this server's own files, pictures and media only from this server and the origins plugins
 /// declared (`images`, ADR 0077), and calls only to this server and the origins plugins asked for (`connect`).
 pub fn csp(connect: &[String], images: &[String], fonts: &[String]) -> String {
+    csp_with_frames(connect, images, fonts, &[])
+}
+
+/// The same, with the pages a Face may frame (`Manifest::frames`) besides YouTube.
+pub fn csp_with_frames(
+    connect: &[String],
+    images: &[String],
+    fonts: &[String],
+    frames: &[String],
+) -> String {
     let font: String = fonts.iter().map(|o| format!(" {o}")).collect();
     let extra: String = connect.iter().map(|o| format!(" {o}")).collect();
+    let frame: String = frames.iter().map(|o| format!(" {o}")).collect();
     // Pictures and media load from this server and the origins plugins declare, never from any https site (ADR 0077): a page cannot tell a viewer's browser to contact a stranger.
     let img: String = images.iter().map(|o| format!(" {o}")).collect();
     // Scripts only from this server; WebAssembly may be compiled (a Face's CRDT, ADR 0093), JavaScript may never be evaluated from text.
-    format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'{extra}; img-src 'self' data: blob:{img}; media-src 'self' blob:{img}; font-src 'self'{font}; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+    format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'{extra}; img-src 'self' data: blob:{img}; media-src 'self' blob:{img}; font-src 'self'{font}; frame-src https://www.youtube-nocookie.com{frame}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 }
 
 /// Routes a product adds to the Projection. Called once with the Core, it returns its own router.
@@ -1010,6 +1032,7 @@ pub fn router_with(
     cfg.connect = core.connect_origins();
     cfg.images = core.image_origins();
     cfg.font_origins = core.font_origins();
+    cfg.frames = core.frames();
     let cfg = Arc::new(cfg);
     let mut r = Router::new()
         .route("/healthz", get(health))

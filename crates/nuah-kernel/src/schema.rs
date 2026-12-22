@@ -9,7 +9,15 @@ use crate::error::{Error, Result};
 use serde_json::Value;
 
 pub fn validate(schema: &Value, value: &Value) -> Result<()> {
-    check(schema, value, "")
+    check(schema, value, "", false)
+}
+
+pub(crate) fn validate_settings(
+    schema: &Value,
+    value: &Value,
+    defer_references: bool,
+) -> Result<()> {
+    check(schema, value, "", defer_references)
 }
 
 fn join(path: &str, key: &str) -> String {
@@ -34,7 +42,10 @@ fn type_matches(t: &str, v: &Value) -> bool {
     }
 }
 
-fn check(schema: &Value, v: &Value, path: &str) -> Result<()> {
+fn check(schema: &Value, v: &Value, path: &str, defer_references: bool) -> Result<()> {
+    if defer_references && crate::setup::is_ref(v) {
+        return Ok(());
+    }
     let Some(obj) = schema.as_object() else {
         return Ok(());
     };
@@ -83,14 +94,14 @@ fn check(schema: &Value, v: &Value, path: &str) -> Result<()> {
             if let Some(extra @ Value::Object(_)) = obj.get("additionalProperties") {
                 for (key, child) in map {
                     if !props.is_some_and(|p| p.contains_key(key)) {
-                        check(extra, child, &join(path, key))?;
+                        check(extra, child, &join(path, key), defer_references)?;
                     }
                 }
             }
             if let Some(p) = props {
                 for (key, sub) in p {
                     if let Some(child) = map.get(key) {
-                        check(sub, child, &join(path, key))?;
+                        check(sub, child, &join(path, key), defer_references)?;
                     }
                 }
             }
@@ -140,7 +151,7 @@ fn check(schema: &Value, v: &Value, path: &str) -> Result<()> {
             }
             if let Some(sub) = obj.get("items") {
                 for (i, item) in items.iter().enumerate() {
-                    check(sub, item, &format!("{name}[{i}]"))?;
+                    check(sub, item, &format!("{name}[{i}]"), defer_references)?;
                 }
             }
         }

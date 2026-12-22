@@ -10,7 +10,7 @@ use crate::resolver::*;
 use crate::telemetry::{Check, ErrorInfo, Health, Level, Metrics, Snapshot};
 use crate::telemetry::{HeartbeatAdapter, LogAdapter, MetricAdapter, TraceAdapter};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::watch;
 
@@ -27,6 +27,7 @@ pub(crate) struct Inner {
     pub(crate) wake: watch::Sender<u64>,
     pub(crate) signals: std::sync::Mutex<crate::pulse::Signals>,
     pub(crate) profile_name: String,
+    pub(crate) generation: String,
     pub(crate) telemetry: crate::telemetry::Telemetry,
     pub(crate) shell: std::sync::RwLock<Option<Arc<dyn crate::plugin::ShellServices>>>,
     /// What the running program is built from (ADR 0100): the Distribution's version and commit, and its components'.
@@ -52,27 +53,14 @@ impl Core {
         resolve(dist).0
     }
 
-    /// Like [`Core::check`], for a person editing a Profile somewhere other than where it will run: a
-    /// `$env` or `$file` reference that does not resolve here is not a Problem yet (it is when the Core starts).
+    /// Review choices using declarations from the already trusted native Catalog. Preparation checks remain deferred.
     pub fn check_for_setup(dist: &Distribution) -> Vec<Problem> {
-        let all = resolve(dist).0;
-        let unresolved: Vec<String> = all
-            .iter()
-            .filter(|p| p.code == "bad_secret_ref")
-            .flat_map(|p| p.plugins.clone())
-            .collect();
-        all.into_iter()
-            .filter(|p| {
-                p.code != "bad_secret_ref"
-                    && !(p.code == "invalid_settings"
-                        && p.plugins.iter().any(|id| unresolved.contains(id)))
-            })
-            .collect()
+        crate::resolver::resolve_inert(&dist.catalog.descriptors(), &dist.profile).problems
     }
 
-    /// The contract hash this Distribution would have, without starting anything (for the lock in a saved Profile).
+    /// The contract hash this Distribution would have, without binding handlers or resolving settings references.
     pub fn contract_for(dist: &Distribution) -> String {
-        resolve(dist).1.hash
+        crate::resolver::resolve_inert(&dist.catalog.descriptors(), &dist.profile).contract
     }
 
     /// The program that runs this Core offers its services to plugins that were granted `host` ([ADR 0041]).
@@ -228,7 +216,15 @@ impl Core {
         let settings = plan.settings.clone();
         let features = db.features();
         let browser = browser_files(&plan);
+        static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let generation = format!(
+            "{}-{}-{}",
+            clock.now(),
+            GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ids.new_id()
+        );
         let inner = Arc::new(Inner {
+            generation,
             db,
             features,
             auth,
@@ -304,6 +300,20 @@ impl Core {
         let core = Core { inner };
         core.log(Level::Info, "nuah.kernel", "core.started", json!({"profile": core.profile_name(), "contract": core.contract_hash(), "plugins": core.plugin_ids().len()}));
         Ok(core)
+    }
+
+    pub(crate) fn record_execution_stage(
+        inner: &Inner,
+        request: &str,
+        operation: &str,
+        stage: &str,
+        plugin: &str,
+    ) {
+        let telemetry = &inner.telemetry;
+        if telemetry.enabled(Level::Debug, "nuah.kernel") {
+            telemetry.log(crate::telemetry::record(inner.clock.now(), Level::Debug, "nuah.kernel", "operation.stage",
+                json!({"operation":operation,"stage":stage,"plugin":plugin,"generation":inner.generation}), None, Some(request)));
+        }
     }
 
     /// Write a log record. The level is checked first, so a record nobody wants costs one comparison.
@@ -432,7 +442,7 @@ impl Core {
     }
 
     /// The Browser modules of the enabled plugins: which plugin, for which point, at which address (with the file's hash), and
-    /// what the plugin declares to the point. Public: the files are served to anyone, like a Face's.
+    /// what the plugin declares to the point, once per `provides` entry (ADR 0167). Public: the files are served to anyone, like a Face's.
     pub fn browser_modules(&self) -> Vec<Value> {
         let inner = &*self.inner;
         let mut out = vec![];
@@ -441,14 +451,9 @@ impl Core {
                 let Some((_, hash)) = inner.browser.get(&(id.clone(), file.clone())) else {
                     continue;
                 };
-                let data = a
-                    .manifest
-                    .provides
-                    .iter()
-                    .find(|p| &p.extension_point == point)
-                    .and_then(|p| p.data.clone())
-                    .unwrap_or(Value::Null);
-                out.push(json!({"plugin": id, "point": point, "file": file, "url": format!("/plugins/{}/{file}?v={hash}", id.trim_start_matches('@')), "data": data}));
+                for e in a.manifest.provides_to(point) {
+                    out.push(json!({"plugin": id, "point": point, "file": file, "url": format!("/plugins/{}/{file}?v={hash}", id.trim_start_matches('@')), "data": e.data}));
+                }
             }
         }
         out
@@ -478,6 +483,29 @@ impl Core {
             .values()
             .flat_map(|a| a.manifest.images.iter().cloned())
             .filter(|o| crate::manifest::valid_connect_origin(o))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// What the enabled plugins ask a Face to be allowed to frame (sorted, each once): `'self'` for this server's own pages, and https origins.
+    pub fn frames(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .inner
+            .plan
+            .active
+            .values()
+            .flat_map(|a| a.manifest.frames.iter().cloned())
+            .filter_map(|o| {
+                if o == "self" {
+                    Some("'self'".to_string())
+                } else if crate::manifest::valid_connect_origin(&o) {
+                    Some(o)
+                } else {
+                    None
+                }
+            })
             .collect();
         out.sort();
         out.dedup();
@@ -732,6 +760,23 @@ impl Inner {
             )))
         }
     }
+    /// A plugin grant authorizes dispatch only. The target still runs under the Subject’s own authority.
+    pub(crate) fn check_call(&self, plugin: &str, operation: &str) -> Result<()> {
+        let specific = self
+            .plan
+            .ops
+            .get(operation)
+            .map(|owner| format!("call:{owner}:{operation}"));
+        if self.plan.grants.get(plugin).is_some_and(|grants| {
+            grants
+                .iter()
+                .any(|grant| grant == "call" || specific.as_ref() == Some(grant))
+        }) {
+            return Ok(());
+        }
+        Err(Error::denied("plugin operation dispatch"))
+    }
+
     pub(crate) fn event_decl(&self, kind: &str, plugin: &str) -> Result<&EventDecl> {
         match self.plan.events.get(kind) {
             Some(owner) if owner == plugin => Ok(&self.manifest(owner).unwrap().events[kind]),
@@ -746,17 +791,41 @@ impl Inner {
     pub(crate) fn extension_def(&self, point: &str) -> Option<ExtensionPointDef> {
         self.plan.ext_points.get(point).map(|(_, d)| d.clone())
     }
-    pub(crate) fn providers_of(&self, point: &str) -> Vec<(String, OpFn)> {
-        let mut provs = self.plan.providers.get(point).cloned().unwrap_or_default();
-        provs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        provs
+    /// The `provides` entries that fill a point, one per entry, in the order the point calls them: by priority (highest first), then by
+    /// plugin id, and a plugin's entries of equal priority as it declares them (ADR 0167).
+    pub(crate) fn entries_of(&self, point: &str) -> Vec<(&str, &Provide)> {
+        let ids: BTreeSet<&str> = self
+            .plan
+            .providers
+            .get(point)
             .into_iter()
-            .filter_map(|(_, id)| {
+            .flatten()
+            .map(|(_, id)| id.as_str())
+            .collect();
+        let mut entries: Vec<(&str, &Provide)> = ids
+            .into_iter()
+            .filter_map(|id| self.plan.active.get(id).map(|a| (id, a)))
+            .flat_map(|(id, a)| {
+                a.manifest
+                    .provides_to(point)
+                    .into_iter()
+                    .map(move |e| (id, e))
+            })
+            .collect();
+        // a stable sort: the ids are in order already, and so are each plugin's entries of equal priority
+        entries.sort_by_key(|(_, e)| std::cmp::Reverse(e.priority));
+        entries
+    }
+    /// The server handler to call for each entry of a point, with the entry's data.
+    pub(crate) fn providers_of(&self, point: &str) -> Vec<(String, OpFn, Value)> {
+        self.entries_of(point)
+            .into_iter()
+            .filter_map(|(id, e)| {
                 self.plan
                     .active
-                    .get(&id)
+                    .get(id)
                     .and_then(|a| a.bindings.provides.get(point).cloned())
-                    .map(|f| (id, f))
+                    .map(|f| (id.to_string(), f, e.data.clone().unwrap_or(Value::Null)))
             })
             .collect()
     }
@@ -1410,6 +1479,7 @@ impl Inner {
                     signals: vec![],
                     depth: 0,
                     secrets: Default::default(),
+                    provide_data: Value::Null,
                 };
                 out = f(&mut tx);
                 if out.is_err() {

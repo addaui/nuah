@@ -24,7 +24,7 @@ export function Report({ state }: { state: ReportState }) {
   const without = async (plugin: string) => {
     setBusy(plugin)
     setError(null)
-    const { status, body } = await send<{ ok?: boolean; error?: { message: string } }>("/upgrade/without", { plugin })
+    const { status, body } = await send<{ ok?: boolean; error?: { message: string } }>("/upgrade/without", { plugin, base_revision: state.base_revision })
     setBusy(null)
     if (status === 200 && body.ok) {
       setStarted(true)

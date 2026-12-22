@@ -17,22 +17,27 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use nuah_http::{guard, header_str, refuse, Config};
 use nuah_kernel::Problem;
-use nuah_shell::edit::{without, ProfileStore};
+use nuah_shell::edit::ProfileStore;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
 /// What the report view shows: the product, every Upgrade problem, each named plugin's name and versions, and for each
 /// named plugin the other plugins that "start without it" would also switch off.
 pub fn report_state(store: &ProfileStore, refused: &Problem) -> Result<Value, String> {
-    let profile = store
-        .stored()?
-        .ok_or_else(|| format!("{} does not exist", store.path.display()))?;
     let mut without_map = Map::new();
+    let mut impact_map = Map::new();
     let mut mentioned: Vec<String> = refused.plugins.clone();
-    for p in &refused.plugins {
-        let also = without(&store.catalog, &profile, p).1;
+    let (base_revision, previews) = store.disablement_previews(&refused.plugins)?;
+    for impact in previews {
+        let also = impact
+            .dependants
+            .iter()
+            .map(|d| d.plugin.clone())
+            .collect::<Vec<_>>();
+        let plugin = impact.requested.clone();
+        impact_map.insert(plugin.clone(), json!(impact));
         mentioned.extend(also.iter().cloned());
-        without_map.insert(p.clone(), json!(also));
+        without_map.insert(plugin, json!(also));
     }
     // what people call each plugin the report mentions
     let mut names = Map::new();
@@ -57,6 +62,8 @@ pub fn report_state(store: &ProfileStore, refused: &Problem) -> Result<Value, St
         "problems": refused.details["problems"],
         "plugins": refused.details["plugins"],
         "without": without_map,
+        "impact": impact_map,
+        "base_revision": base_revision,
         "names": names,
     }))
 }
@@ -68,24 +75,21 @@ pub fn start_without(
     refused: &Problem,
     plugin: &str,
 ) -> Result<Vec<String>, String> {
+    start_without_reviewed(store, refused, plugin, None)
+}
+
+fn start_without_reviewed(
+    store: &ProfileStore,
+    refused: &Problem,
+    plugin: &str,
+    base_revision: Option<&str>,
+) -> Result<Vec<String>, String> {
     if !refused.plugins.iter().any(|p| p == plugin) {
         return Err(format!(
             "{plugin} is not one of the plugins whose upgrade was refused"
         ));
     }
-    let profile = store
-        .stored()?
-        .ok_or_else(|| format!("{} does not exist", store.path.display()))?;
-    let (next, also) = without(&store.catalog, &profile, plugin);
-    let problems = store.commit(next, vec![])?;
-    if !problems.is_empty() {
-        return Err(problems
-            .iter()
-            .map(|p| p.message.as_str())
-            .collect::<Vec<_>>()
-            .join("; "));
-    }
-    Ok(std::iter::once(plugin.to_string()).chain(also).collect())
+    store.commit_disablement(plugin, base_revision)
 }
 
 pub struct ReportConfig {
@@ -134,7 +138,12 @@ async fn state(State(s): State<Report>) -> Response {
 
 async fn start_without_it(State(s): State<Report>, Json(body): Json<Value>) -> Response {
     let plugin = body["plugin"].as_str().unwrap_or("");
-    match start_without(&s.0.store, &s.0.refused, plugin) {
+    match start_without_reviewed(
+        &s.0.store,
+        &s.0.refused,
+        plugin,
+        body["base_revision"].as_str(),
+    ) {
         Ok(off) => Json(json!({"ok": true, "off": off})).into_response(),
         Err(e) => refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
