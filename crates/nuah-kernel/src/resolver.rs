@@ -478,7 +478,9 @@ pub struct Ask {
 pub fn asks<'a>(m: &Manifest, beside: impl Iterator<Item = &'a Manifest> + Clone) -> Vec<Ask> {
     let mut out: Vec<Ask> = vec![];
     let mut add = |grant: String, of: Option<&str>, optional: bool| {
-        if !out.iter().any(|a| a.grant == grant) {
+        if let Some(seen) = out.iter_mut().find(|a| a.grant == grant) {
+            seen.optional &= optional;
+        } else {
             out.push(Ask {
                 grant,
                 of: of.map(String::from),
@@ -500,6 +502,22 @@ pub fn asks<'a>(m: &Manifest, beside: impl Iterator<Item = &'a Manifest> + Clone
                         }
                     }
                 }
+            }
+        }
+    }
+    for l in &m.listeners {
+        for other in beside.clone().filter(|o| o.id != m.id) {
+            for kind in other
+                .events
+                .keys()
+                .filter(|k| crate::pulse::pattern_matches(&l.on, k))
+            {
+                let named = l.on.iter().any(|on| on == kind);
+                add(
+                    format!("event:{}:{kind}", other.id),
+                    Some(&other.id),
+                    l.optional || !named,
+                );
             }
         }
     }
@@ -1012,7 +1030,7 @@ fn resolve_declarations(
         let granted = p.grants.get(id).map(Vec::as_slice).unwrap_or_default();
         let asked = asks(m, enabled.values());
         for a in asked.iter().filter(|a| !a.grant.starts_with("hook:")) {
-            if !granted.contains(&a.grant) {
+            if !a.optional && !granted.contains(&a.grant) {
                 let mut problem = problem(
                     "capability_not_granted",
                     &[id],
@@ -1029,6 +1047,7 @@ fn resolve_declarations(
             // a grant for a plugin that is switched off waits for it, like its settings do
             let waits = g
                 .strip_prefix("call:")
+                .or_else(|| g.strip_prefix("event:"))
                 .and_then(|t| t.split_once(':'))
                 .is_some_and(|(owner, _)| !enabled.contains_key(owner));
             if !waits && !asked.iter().any(|a| &a.grant == g) {

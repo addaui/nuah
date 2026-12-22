@@ -750,6 +750,7 @@ impl Core {
     /// Start the Core's upkeep and the service of every plugin that asked for `serve`, in plugin id
     /// order. If one cannot start, the ones already running are stopped and the failure is returned.
     pub fn start_services(&self) -> Result<Services> {
+        self.host_only()?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (c, s) = (self.clone(), stop.clone());
         let housekeeping = std::thread::Builder::new()

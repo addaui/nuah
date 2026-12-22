@@ -241,6 +241,16 @@ impl Core {
             .map(|r| r.output)
     }
 
+    /// For what only the program running the Core does, never a plugin's service.
+    pub(crate) fn host_only(&self) -> Result<()> {
+        match &self.service {
+            Some(plugin) => Err(Error::denied(&format!(
+                "the service of {plugin} may not do this"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn service_of(&self) -> Result<&str> {
         self.service
             .as_deref()

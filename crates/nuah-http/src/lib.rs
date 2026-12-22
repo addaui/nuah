@@ -707,8 +707,7 @@ async fn pulse(
                 let (c, cr, from) = (core.clone(), cred.clone(), cursor.clone());
                 // The session is checked again on every round: a stream ends when its session does.
                 let r = tokio::task::spawn_blocking(move || {
-                    let who = c.authenticate(cr.as_deref())?;
-                    c.pulse(&who, Some(&from), BATCH)
+                    c.pulse_for(cr.as_deref(), Some(&from), BATCH)
                 })
                 .await;
                 let batch = match r {
@@ -732,8 +731,7 @@ async fn pulse(
             }
             let (c, cr, after) = (core.clone(), cred.clone(), signal_at);
             if let Ok(Ok((list, next))) = tokio::task::spawn_blocking(move || {
-                let who = c.authenticate(cr.as_deref())?;
-                c.signals(&who, after)
+                c.signals_for(cr.as_deref(), after)
             })
             .await
             {

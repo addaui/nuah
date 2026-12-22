@@ -121,6 +121,20 @@ impl Core {
     /// The Signals after `after` that `who` may receive (resolved now, as Pulse resolves an Audience), and where to continue.
     /// Signals older than ten seconds are gone.
     pub fn signals(&self, who: &Identity, after: u64) -> Result<(Vec<PulseSignal>, u64)> {
+        self.host_only()?;
+        self.signals_of(who, after)
+    }
+
+    /// Like `signals`, for whoever this credential belongs to now. A plugin's service follows people only this way.
+    pub fn signals_for(
+        &self,
+        credential: Option<&str>,
+        after: u64,
+    ) -> Result<(Vec<PulseSignal>, u64)> {
+        self.signals_of(&self.authenticate(credential)?, after)
+    }
+
+    fn signals_of(&self, who: &Identity, after: u64) -> Result<(Vec<PulseSignal>, u64)> {
         let inner = &*self.inner;
         let now = inner.clock.now();
         let (list, next) = {
@@ -168,6 +182,22 @@ impl Core {
     /// The Events `who` may see after `after`, in commit order. Scopes are resolved now, so someone
     /// removed from a group stops receiving its Events.
     pub fn pulse(&self, who: &Identity, after: Option<&str>, limit: usize) -> Result<PulseBatch> {
+        self.host_only()?;
+        self.pulse_of(who, after, limit)
+    }
+
+    /// Like `pulse`, for whoever this credential belongs to now: a stream ends when the session does. A plugin's service follows
+    /// people only this way.
+    pub fn pulse_for(
+        &self,
+        credential: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<PulseBatch> {
+        self.pulse_of(&self.authenticate(credential)?, after, limit)
+    }
+
+    fn pulse_of(&self, who: &Identity, after: Option<&str>, limit: usize) -> Result<PulseBatch> {
         let inner = &*self.inner;
         let mut out: Option<PulseBatch> = None;
         let after_seq = match after {
@@ -239,6 +269,7 @@ impl Core {
 
     /// Forget all but the newest `keep` change records. A Pulse cursor older than that gets a reset.
     pub fn prune_log(&self, keep: usize) -> Result<()> {
+        self.host_only()?;
         self.inner.db.write(&mut |w| w.prune_changes(keep))
     }
 
@@ -247,6 +278,7 @@ impl Core {
     /// from where it was. Returns how many deliveries succeeded; the first failure, if any, is returned
     /// after every Listener has had its turn.
     pub fn drain_listeners(&self) -> Result<usize> {
+        self.host_only()?;
         let inner = &*self.inner;
         let mut delivered = 0;
         let mut first_err: Option<Error> = None;
@@ -271,7 +303,7 @@ impl Core {
     }
 }
 
-fn pattern_matches(patterns: &[String], kind: &str) -> bool {
+pub(crate) fn pattern_matches(patterns: &[String], kind: &str) -> bool {
     patterns.iter().any(|p| match p.strip_suffix(".*") {
         Some(prefix) => kind.starts_with(&format!("{prefix}.")),
         None => p == "*" || p == kind,
@@ -301,6 +333,20 @@ impl Inner {
             }
             Ok(())
         })
+    }
+
+    /// A plugin hears its own Events, and another's when the grant names that plugin and the kind.
+    fn may_hear(&self, plugin: &str, on: &[String], kind: &str) -> bool {
+        pattern_matches(on, kind)
+            && self.plan.events.get(kind).is_some_and(|owner| {
+                let grant = format!("event:{owner}:{kind}");
+                owner == plugin
+                    || self
+                        .plan
+                        .grants
+                        .get(plugin)
+                        .is_some_and(|g| g.contains(&grant))
+            })
     }
 
     /// One batch for one Listener. Returns the number of Events delivered (0 when caught up).
@@ -348,7 +394,11 @@ impl Inner {
                     provide_data: Value::Null,
                 };
                 for rec in &records {
-                    for ev in rec.events.iter().filter(|e| pattern_matches(on, &e.kind)) {
+                    for ev in rec
+                        .events
+                        .iter()
+                        .filter(|e| self.may_hear(plugin, on, &e.kind))
+                    {
                         let d = Delivery {
                             seq: rec.seq,
                             at: rec.at,

@@ -574,9 +574,13 @@ pub struct HookDecl {
 #[serde(deny_unknown_fields)]
 pub struct ListenerDecl {
     pub id: String,
-    /// Event kinds, `ns.*` allowed.
+    /// Event kinds, `ns.*` allowed. Each kind of another plugin needs the grant `event:<plugin>:<kind>` (ADR 0222); a pattern hears the
+    /// kinds that were granted, and one an update adds is not heard until it is.
     pub on: Vec<String>,
     pub handler: String,
+    /// The plugin works when the kinds it names are not granted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
