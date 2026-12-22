@@ -101,12 +101,61 @@ pub fn tool_definitions(describe: &Value) -> Value {
             json!({
                 "name": name.replace('.', "_"),
                 "op": name,
-                "description": format!("{} {}", o["description"].as_str().unwrap_or(""), o["permission"].as_str().map(|p| format!(" (needs permission {p})")).unwrap_or_default()),
+                "description": format!("{} {}{}", o["description"].as_str().unwrap_or(""), o["permission"].as_str().map(|p| format!(" (needs permission {p})")).unwrap_or_default(), effect_words(o)),
                 "inputSchema": object_schema(&o["input"]),
-                "annotations": {"readOnlyHint": o["kind"] == "query"}
+                "annotations": tool_hints(o)
             })
         })
         .collect::<Vec<_>>())
+}
+
+/// What an agent is told about a tool's effects, from what the plugin declares. A hint is left out when the plugin does not say, and no
+/// hint is ever a permission.
+fn tool_hints(o: &Value) -> Value {
+    let mut h = json!({"readOnlyHint": o["kind"] == "query"});
+    let e = &o["effects"];
+    match e["recovery"].as_str() {
+        Some("reversible") => h["destructiveHint"] = json!(false),
+        Some("compensatable" | "irreversible") => h["destructiveHint"] = json!(true),
+        _ => {}
+    }
+    match e["retry"].as_str() {
+        Some("safe") => h["idempotentHint"] = json!(true),
+        Some("with_key" | "unsafe") => h["idempotentHint"] = json!(false),
+        _ => {}
+    }
+    if o["kind"] == "outbound" {
+        h["openWorldHint"] = json!(true);
+    }
+    h
+}
+
+/// The effects in a sentence for whoever decides whether to call it.
+fn effect_words(o: &Value) -> String {
+    let e = &o["effects"];
+    let mut out = String::new();
+    for (k, before) in [
+        ("changes", " Changes: "),
+        ("external", " Outside: "),
+        ("cost", " Cost: "),
+    ] {
+        if let Some(t) = e[k].as_str().filter(|t| !t.is_empty()) {
+            out += before;
+            out += t.trim_end_matches('.');
+            out.push('.');
+        }
+    }
+    let undo = e["undo"].as_str().unwrap_or("another action");
+    match e["recovery"].as_str() {
+        Some("reversible") => out += &format!(" Can be put back with {undo}."),
+        Some("compensatable") => out += &format!(" Cannot be put back; {undo} makes up for it."),
+        Some("irreversible") => out += " Cannot be undone.",
+        _ => {}
+    }
+    if e["confirm"] == true {
+        out += " Ask the person first.";
+    }
+    out
 }
 
 // ---------- TypeScript ----------

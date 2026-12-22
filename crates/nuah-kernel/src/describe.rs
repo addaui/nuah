@@ -54,6 +54,8 @@ impl Core {
                 "plugin": owner, "kind": d.kind, "description": d.description, "permission": d.permission,
                 "public": d.public, "resource": d.resource, "input": d.input, "output": d.output,
                 "reasons": reasons, "allowed": allowed,
+                // what the plugin declares, not what was observed; absent stays unknown
+                "effects": d.effects,
             }));
         }
         let mut events = Map::new();

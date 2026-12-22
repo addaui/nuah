@@ -884,6 +884,22 @@ fn resolve_declarations(
 
     // 4. references between declarations
     for (id, m) in &enabled {
+        if !(1..=crate::declaration::MANIFEST_VERSION).contains(&m.manifest_version) {
+            ps.push(problem(
+                "unknown_manifest_version",
+                &[id],
+                format!(
+                    "{id} is written for Manifest version {}, which this Nuah does not know",
+                    m.manifest_version
+                ),
+            ));
+        }
+        for (code, what) in crate::declaration::wrong_effects(m)
+            .into_iter()
+            .chain(crate::declaration::unsaid(m))
+        {
+            ps.push(problem(code, &[id], format!("{id}: {what}")));
+        }
         let mut schemas: Vec<(String, &Value)> = vec![("its settings".into(), &m.settings_schema)];
         for (n, d) in &m.operations {
             schemas.push((format!("the input of {n}"), &d.input));

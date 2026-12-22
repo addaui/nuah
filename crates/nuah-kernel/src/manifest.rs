@@ -163,12 +163,12 @@ pub struct Provide {
     pub extension_point: String,
     #[serde(default)]
     pub priority: i32,
-    /// When true, a Profile that does not enable the plugin defining the point is fine: this plugin
-    /// then simply offers nothing. Lets a plugin join something that may not be there (preferences).
     /// The plugin's own Operations it hands to whoever uses the point. A user of the point asks for them with
     /// `call:<point>`, and the operator grants each by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<String>,
+    /// When true, a Profile that does not enable the plugin defining the point is fine: this plugin
+    /// then simply offers nothing. Lets a plugin join something that may not be there (preferences).
     #[serde(default)]
     pub optional: bool,
     /// What the plugin declares to the point without running code (for the editor: its element kinds), checked against the
@@ -370,6 +370,9 @@ pub struct OperationDecl {
     pub permission: Option<String>,
     /// Callable without signing in (sign-in itself).
     pub public: bool,
+    /// Said on purpose: everyone with an account may use it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub signed_in: bool,
     pub resource: Option<ResourceRef>,
     pub affordances: Option<Affordances>,
     pub input: Value,
@@ -380,6 +383,9 @@ pub struct OperationDecl {
     pub hooks: BTreeMap<Stage, HookAccess>,
     /// Reason codes this Operation may fail with (code -> English text), all under the plugin's namespaces.
     pub reasons: BTreeMap<String, String>,
+    /// What it does to the world (ADR 0240). Absent means unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effects: Option<crate::declaration::Effects>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -594,7 +600,13 @@ pub struct EventDecl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    /// The version of the Manifest's own rules. From 2 on, a declaration must be complete ([`crate::declaration`]).
+    #[serde(rename = "manifest", default = "crate::declaration::first_version")]
+    pub manifest_version: u32,
     pub id: String,
+    /// Who publishes it. A claim until the Host has checked where the plugin came from (ADR 0220).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub publisher: String,
     pub version: String,
     #[serde(default)]
     pub name: String,
@@ -919,10 +931,14 @@ impl Manifest {
             .operations
             .iter()
             .map(|(n, o)| {
-                (n, json!({
+                let mut part = json!({
                     "kind": o.kind, "permission": o.permission, "public": o.public,
                     "input": o.input, "output": o.output, "reasons": o.reasons.keys().collect::<Vec<_>>(),
-                }))
+                });
+                if let Some(e) = &o.effects {
+                    part["effects"] = json!(e);
+                }
+                (n, part)
             })
             .collect();
         let hooks: Vec<Value> = self.hooks.iter().map(|h| json!({"stage": h.stage, "on": h.on, "reasons": h.reasons.keys().collect::<Vec<_>>()})).collect();
