@@ -269,6 +269,7 @@ pub fn catalog_info(dist: &Distribution) -> Value {
                 "provides": m.provides.iter().map(|p| &p.extension_point).collect::<Vec<_>>(),
                 "requires": {"plugins": m.requires.plugins, "ports": m.requires.ports, "extension_points": m.requires.extension_points, "capabilities": m.requires.capabilities},
                 "operations": m.operations.keys().collect::<Vec<_>>(),
+                "asks": crate::resolver::asks(&m, manifests.iter()),
                 "settings_schema": m.settings_schema,
                 // what a person is shown before switching it on: the fields of other plugins' data it reads (ADR 0091)
                 "reads": m.data.reads.iter().map(|(c, f)| json!({"owner": owner_of(c), "collection": c, "fields": f})).collect::<Vec<_>>(),

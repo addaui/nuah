@@ -20,7 +20,7 @@ impl Plugin for Notes {
     fn manifest(&self) -> Manifest {
         m(json!({
             "id": "@test/notes", "version": "1.0.0", "namespaces": ["notes"],
-            "requires": {"capabilities": ["emit", "call"], "extension_points": ["tell.channel"], "plugins": ["@test/tell"]},
+            "requires": {"capabilities": ["emit"], "extension_points": ["tell.channel"], "plugins": ["@test/tell"]},
             "data": {"schema": {"version": 2, "collections": {
                 "notes.books": {"type": "object", "properties": {"title": {"type": "string"}, "owner": {"type": "string"}, "readers": {"type": "array", "items": {"type": "string"}}}},
                 "notes.notes": {"type": "object", "properties": {"book": {"type": "string", "index": true}, "text": {"type": "string"}}}}}},
@@ -309,8 +309,7 @@ pub fn profile(enabled: &[&str]) -> Profile {
         enabled: enabled.iter().map(|s| s.to_string()).collect(),
         ..Default::default()
     };
-    p.grants
-        .insert("@test/notes".into(), vec!["emit".into(), "call".into()]);
+    p.grants.insert("@test/notes".into(), vec!["emit".into()]);
     if enabled.contains(&"@test/wrapper") {
         let hooks = Wrapper.manifest().hooks;
         let grants = hooks.iter().map(|h| h.grant("@test/notes", "notes.add"));

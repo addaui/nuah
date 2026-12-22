@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { Info, Plugin } from "./api"
 import { chooseAuth, draft, initial, risky, settingsPasswordSlot, stepError, toggle } from "./wizard"
 
-const plugin = (p: Partial<Plugin> & { id: string }): Plugin => ({ scope: "nuah", version: "1", name: p.id, description: "", role: "feature", powers: [], face: null, safe_reach: null, class: { class: "feature", reasons: [] }, fills: null, provides: [], requires: { plugins: [], ports: [], extension_points: [], capabilities: [] }, settings_schema: null, ...p })
+const plugin = (p: Partial<Plugin> & { id: string }): Plugin => ({ scope: "nuah", version: "1", name: p.id, description: "", role: "feature", powers: [], asks: [], face: null, safe_reach: null, class: { class: "feature", reasons: [] }, fills: null, provides: [], requires: { plugins: [], ports: [], extension_points: [], capabilities: [] }, settings_schema: null, ...p })
 const info = (plugins: Plugin[], enabled: string[] = []): Info => ({ distribution: "madar", profile: { name: "server", plugins: Object.fromEntries(enabled.map((id) => [id, { enabled: true }])) }, core_ports: [], plugins, problems: [], path: "nuah.json", file_exists: false })
 const accounts = plugin({ id: "@nuah/auth-password", role: "adapter", fills: "auth", settings_schema: { properties: { accounts: { "x-first-account": "password-hash" } } } })
 const open = plugin({ id: "@nuah/auth-open", role: "adapter", fills: "auth", safe_reach: "this-computer", settings_schema: { properties: { admin_password_hash: { "x-wizard-password": true } } } })
@@ -63,9 +63,12 @@ describe("the draft the Core judges", () => {
   })
 
   it("grants what an enabled plugin asks for and nothing for one that is off", () => {
-    const net = plugin({ id: "@x/fetchy", requires: { plugins: [], ports: [], extension_points: [], capabilities: ["net"] } })
-    const i = info([net], ["@x/fetchy"])
-    expect(((draft(i, initial(i)).plugins as Record<string, { grants?: string[] }>)["@x/fetchy"]).grants).toEqual(["net"])
+    const net = plugin({ id: "@x/fetchy", requires: { plugins: [], ports: [], extension_points: [], capabilities: ["net"] }, asks: [
+      { grant: "net", of: null, optional: false }, { grant: "call:@x/on:on.go", of: "@x/on", optional: false },
+      { grant: "call:@x/off:off.go", of: "@x/off", optional: false }, { grant: "hook:after:@x/on:on.go", of: "@x/on", optional: true }] })
+    const [there, gone] = [plugin({ id: "@x/on" }), plugin({ id: "@x/off" })]
+    const i = info([net, there, gone], ["@x/fetchy", "@x/on"])
+    expect(((draft(i, initial(i)).plugins as Record<string, { grants?: string[] }>)["@x/fetchy"]).grants).toEqual(["net", "call:@x/on:on.go"])
     const off = info([net], [])
     expect((draft(off, initial(off)).plugins as Record<string, unknown>)["@x/fetchy"]).toBeUndefined()
   })

@@ -14,7 +14,7 @@ impl Plugin for Pay {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({
         "id":"@test/pay","version":"1.0.0","namespaces":["pay"],
-        "requires":{"capabilities":["call"]},
+        "requires":{"capabilities":[]},
         "permissions":{"pay.use":{"default":["member"]}},
         "operations":{
             "pay.send":{"kind":"command","permission":"pay.use","input":{"type":"object"}},
@@ -105,14 +105,11 @@ fn dist(extra: Vec<Arc<dyn Plugin>>, signed_in: Arc<AtomicBool>) -> Distribution
         Arc::new(Pay { signed_in }),
     ];
     plugins.extend(extra);
-    let mut profile = Profile {
+    let profile = Profile {
         name: "audit".into(),
         enabled: plugins.iter().map(|p| p.manifest().id).collect(),
         ..Default::default()
     };
-    profile
-        .grants
-        .insert("@test/pay".into(), vec!["call".into()]);
     Distribution {
         name: "audit".into(),
         catalog: Catalog(plugins),

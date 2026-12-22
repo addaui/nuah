@@ -144,7 +144,7 @@ export function draft(info: Info, c: Choices): Record<string, unknown> {
     const settings = c.settings[p.id] ?? orig?.settings
     // switching a plugin on is the operator's yes to the capabilities it asks for
     const grants = new Set(orig?.grants ?? [])
-    if (on) for (const cap of p.requires.capabilities) grants.add(cap)
+    if (on) for (const a of p.asks) if (!a.optional && (!a.of || c.enabled[a.of])) grants.add(a.grant)
     const e: Entry = { enabled: on }
     if (grants.size) e.grants = [...grants]
     if (settings && Object.keys(settings).length) e.settings = settings

@@ -165,6 +165,10 @@ pub struct Provide {
     pub priority: i32,
     /// When true, a Profile that does not enable the plugin defining the point is fine: this plugin
     /// then simply offers nothing. Lets a plugin join something that may not be there (preferences).
+    /// The plugin's own Operations it hands to whoever uses the point. A user of the point asks for them with
+    /// `call:<point>`, and the operator grants each by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<String>,
     #[serde(default)]
     pub optional: bool,
     /// What the plugin declares to the point without running code (for the editor: its element kinds), checked against the
@@ -686,7 +690,7 @@ pub struct Manifest {
 /// Every other Capability, and any added later, is privileged by default ([ADR 0080]).
 ///
 /// [ADR 0080]: https://docs.addaui.com/nuah/adr/0080-two-kinds-of-plugin-platform-plugins-are-for-the-operator-feature-plugins-are-for-the-owner-and-the-line-is-what-the-plugin-provides/
-pub const FEATURE_SAFE_CAPABILITIES: [&str; 2] = ["emit", "call"];
+pub const FEATURE_SAFE_CAPABILITIES: [&str; 1] = ["emit"];
 
 /// Who a plugin is for ([ADR 0080]).
 ///
@@ -870,7 +874,7 @@ impl Manifest {
             reasons.push(format!("publishes the Face {face}"));
         }
         for c in &self.requires.capabilities {
-            if !FEATURE_SAFE_CAPABILITIES.contains(&c.as_str()) {
+            if !FEATURE_SAFE_CAPABILITIES.contains(&c.as_str()) && !c.starts_with("call:") {
                 reasons.push(format!("needs the capability {c}"));
             }
         }
@@ -969,7 +973,7 @@ mod class_tests {
 
     #[test]
     fn a_plugin_that_only_adds_operations_and_talks_through_emit_and_call_is_a_feature() {
-        let c = m(json!({"requires": {"capabilities": ["emit", "call"]}, "operations": {"t.go": {"kind": "command", "input": {}, "output": {}}}})).class();
+        let c = m(json!({"requires": {"capabilities": ["emit", "call:@t/other:other.go"]}, "operations": {"t.go": {"kind": "command", "input": {}, "output": {}}}})).class();
         assert_eq!(
             c,
             Class {
@@ -1062,7 +1066,8 @@ mod class_tests {
             vec!["changes settings"]
         );
         assert!(
-            may(json!({"requires": {"capabilities": ["emit", "call"]}})).is_empty(),
+            may(json!({"requires": {"capabilities": ["emit", "call:@t/other:other.go"]}}))
+                .is_empty(),
             "the safe capabilities are not a power worth a tag"
         );
     }

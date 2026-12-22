@@ -762,16 +762,13 @@ impl Inner {
     }
     /// A plugin grant authorizes dispatch only. The target still runs under the Subject’s own authority.
     pub(crate) fn check_call(&self, plugin: &str, operation: &str) -> Result<()> {
-        let specific = self
-            .plan
-            .ops
-            .get(operation)
-            .map(|owner| format!("call:{owner}:{operation}"));
-        if self.plan.grants.get(plugin).is_some_and(|grants| {
-            grants
-                .iter()
-                .any(|grant| grant == "call" || specific.as_ref() == Some(grant))
-        }) {
+        let Some(owner) = self.plan.ops.get(operation) else {
+            return Err(Error::denied("plugin operation dispatch"));
+        };
+        let grant = format!("call:{owner}:{operation}");
+        let granted = self.plan.grants.get(plugin);
+        // a plugin's own Operations are its own work; the person's rights are checked all the same
+        if owner == plugin || granted.is_some_and(|g| g.contains(&grant)) {
             return Ok(());
         }
         Err(Error::denied("plugin operation dispatch"))

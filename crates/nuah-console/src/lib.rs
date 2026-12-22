@@ -160,9 +160,21 @@ pub fn switch_auth(state: &Value, input: &Value) -> nuah_kernel::Result<(Value, 
             .or_insert_with(|| json!({}));
         e["enabled"] = json!(id == plugin);
     }
-    let caps = target["requires"]["capabilities"].clone();
-    if caps.as_array().is_some_and(|c| !c.is_empty()) {
-        profile["plugins"][plugin]["grants"] = caps;
+    let on = |id: &Value| {
+        id.is_null()
+            || id
+                .as_str()
+                .is_some_and(|id| profile["plugins"][id]["enabled"] == true)
+    };
+    let grants: Vec<Value> = target["asks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["optional"] != true && on(&a["of"]))
+        .map(|a| a["grant"].clone())
+        .collect();
+    if !grants.is_empty() {
+        profile["plugins"][plugin]["grants"] = json!(grants);
     }
     if let Some(b) = profile["bindings"].as_object_mut() {
         b.remove("auth");

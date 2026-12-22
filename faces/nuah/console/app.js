@@ -270,7 +270,8 @@ function draft() {
     const st = P[p.id], orig = entryOf(p.id) || {};
     const settings = st.form ? st.form.get() : st.settings;
     const grants = new Set(orig.grants || []);
-    if (st.enabled) for (const c of (p.requires.capabilities || [])) grants.add(c);
+    // the exact grants, once the plugin they touch is on too; what is optional stays the operator's own choice
+    if (st.enabled) for (const a of (p.asks || [])) if (!a.optional && (!a.of || (P[a.of] && P[a.of].enabled))) grants.add(a.grant);
     const e = { enabled: st.enabled };
     if (grants.size) e.grants = [...grants];
     if (settings && Object.keys(settings).length) e.settings = settings;
@@ -347,7 +348,7 @@ function markCard(el) {
 function card(p) {
   const st = P[p.id], needs = [
     ...(p.fills ? ["fills " + p.fills] : []), ...(p.provides || []).map((x) => "provides " + x), ...(p.defines || []).map((x) => "defines " + x.name),
-    ...(p.requires.plugins || []).map((x) => "needs " + x), ...(p.requires.capabilities || []).map((x) => "may " + x), ...(p.requires.ports || []).map((x) => "uses " + x)];
+    ...(p.requires.plugins || []).map((x) => "needs " + x), ...(p.asks || []).map((a) => "may " + a.grant), ...(p.requires.ports || []).map((x) => "uses " + x)];
   const sw = h("input", { type: "checkbox", id: "sw-" + p.id, "aria-label": "Switch " + p.id + " on" });
   sw.checked = st.enabled;
   sw.addEventListener("change", () => { st.enabled = sw.checked; if (st.enabled && schemaHasFields(p) && !st.form) st.form = SettingsForm.build(p.settings_schema, st.settings, touch); draw(); touch(true); });

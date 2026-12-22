@@ -448,9 +448,65 @@ pub struct Plan {
 }
 
 /// `serve`: the plugin runs a long-lived service (a Projection, for one). See ADR 0031. `net`: an outbound Operation may use the `net` Port (ADR 0040).
-const CAPABILITIES: [&str; 7] = [
-    "emit", "call", "serve", "net", "shell", "secrets", "inspect",
-];
+const CAPABILITIES: [&str; 6] = ["emit", "serve", "net", "shell", "secrets", "inspect"];
+
+/// One grant a plugin asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ask {
+    pub grant: String,
+    /// The plugin whose Operation it touches; none for a mechanism such as `emit`.
+    pub of: Option<String>,
+    /// The plugin works without it.
+    pub optional: bool,
+}
+
+/// The exact grants `m` asks for, given the plugins beside it. Every Face that lets an operator approve a plugin shows this list.
+pub fn asks<'a>(m: &Manifest, beside: impl Iterator<Item = &'a Manifest> + Clone) -> Vec<Ask> {
+    let mut out: Vec<Ask> = vec![];
+    let mut add = |grant: String, of: Option<&str>, optional: bool| {
+        if !out.iter().any(|a| a.grant == grant) {
+            out.push(Ask {
+                grant,
+                of: of.map(String::from),
+                optional,
+            });
+        }
+    };
+    for c in &m.requires.capabilities {
+        match c.strip_prefix("call:") {
+            None => add(c.clone(), None, false),
+            Some(target) if target.starts_with('@') => {
+                add(c.clone(), target.split_once(':').map(|t| t.0), false)
+            }
+            Some(point) => {
+                for other in beside.clone().filter(|o| o.id != m.id) {
+                    for p in other.provides.iter().filter(|p| p.extension_point == point) {
+                        for op in &p.operations {
+                            add(format!("call:{}:{op}", other.id), Some(&other.id), false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for h in &m.hooks {
+        for other in beside.clone().filter(|o| o.id != m.id) {
+            for (op, d) in other
+                .operations
+                .iter()
+                .filter(|(op, _)| hook_names(&h.on, op))
+            {
+                if d.hooks
+                    .get(&h.stage)
+                    .is_some_and(|offer| h.access.within(offer))
+                {
+                    add(h.grant(&other.id, op), Some(&other.id), h.optional);
+                }
+            }
+        }
+    }
+    out
+}
 
 /// The hash of the operation and schema set, so a Face can tell it was built for a different Core.
 pub const ENVELOPE_VERSION: u32 = 1;
@@ -905,16 +961,27 @@ fn resolve_declarations(
             }
         }
         for c in &m.requires.capabilities {
-            if let Some(target) = c.strip_prefix("call:") {
-                let permitted = target.split_once(':').is_some_and(|(provider, op)| {
-                    split_id(provider).is_some()
-                        && plan.ops.get(op).is_some_and(|owner| owner == provider)
-                });
-                if !permitted {
+            if c == "call" {
+                ps.push(problem("broad_call", &[id], format!("{id} asks to use every Operation; name each as call:@owner/plugin:operation, or ask for what a point's providers offer as call:<point>")));
+            } else if let Some(target) = c.strip_prefix("call:") {
+                let known = match target.split_once(':') {
+                    Some((provider, op)) => {
+                        split_id(provider).is_some()
+                            && plan.ops.get(op).is_some_and(|owner| owner == provider)
+                    }
+                    None => {
+                        m.defines.extension_points.contains_key(target)
+                            || m.requires.extension_points.iter().any(|r| {
+                                crate::manifest::point_requirement(r)
+                                    .is_ok_and(|(name, _)| name == target)
+                            })
+                    }
+                };
+                if !known {
                     ps.push(problem(
                         "unknown_call_target",
                         &[id],
-                        format!("{id} requests {c}; name the enabled provider and its operation"),
+                        format!("{id} requests {c}; name an enabled provider and its operation, or a point {id} defines or requires"),
                     ));
                 }
             } else if !CAPABILITIES.contains(&c.as_str()) {
@@ -924,17 +991,47 @@ fn resolve_declarations(
                     format!("{id} asks for the capability {c}, which does not exist"),
                 ));
             }
-            if !p.grants.get(id).is_some_and(|g| g.contains(c)) {
-                ps.push(problem(
+        }
+        let granted = p.grants.get(id).map(Vec::as_slice).unwrap_or_default();
+        let asked = asks(m, enabled.values());
+        for a in asked.iter().filter(|a| !a.grant.starts_with("hook:")) {
+            if !granted.contains(&a.grant) {
+                let mut problem = problem(
                     "capability_not_granted",
                     &[id],
-                    format!("{id} asks for the capability {c}; the profile does not grant it"),
-                ));
+                    format!(
+                        "{id} asks for the capability {}; the profile does not grant it",
+                        a.grant
+                    ),
+                );
+                problem.details = json!({ "grant": a.grant });
+                ps.push(problem);
             }
         }
-        for g in p.grants.get(id).into_iter().flatten() {
-            if !g.starts_with("hook:") && !m.requires.capabilities.contains(g) {
+        for g in granted.iter().filter(|g| !g.starts_with("hook:")) {
+            // a grant for a plugin that is switched off waits for it, like its settings do
+            let waits = g
+                .strip_prefix("call:")
+                .and_then(|t| t.split_once(':'))
+                .is_some_and(|(owner, _)| !enabled.contains_key(owner));
+            if !waits && !asked.iter().any(|a| &a.grant == g) {
                 ps.push(problem("capability_not_requested", &[id], format!("the profile grants {id} the capability {g}, which its manifest never asked for")));
+            }
+        }
+        for provide in &m.provides {
+            for op in provide
+                .operations
+                .iter()
+                .filter(|op| !m.operations.contains_key(*op))
+            {
+                ps.push(problem(
+                    "bad_operation",
+                    &[id],
+                    format!(
+                        "{id} offers {op} at {}, which is not one of its own operations",
+                        provide.extension_point
+                    ),
+                ));
             }
         }
         for req in &m.requires.extension_points {

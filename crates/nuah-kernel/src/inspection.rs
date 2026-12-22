@@ -270,7 +270,9 @@ impl Inner {
                 let face = graph.node(Face, face, None);
                 graph.edge(&owner, face, Projects, Declared, None);
             }
-            for capability in self.plan.grants.get(id).into_iter().flatten() {
+            // what a Hook was granted is told by its own Intercepts edges
+            let grants = self.plan.grants.get(id).into_iter().flatten();
+            for capability in grants.filter(|g| !g.starts_with("hook:")) {
                 if let Some(target) = capability
                     .strip_prefix("call:")
                     .and_then(|value| value.split_once(':'))
@@ -287,9 +289,8 @@ impl Inner {
                     }
                     continue;
                 }
-                let detail = (capability == "call").then_some("Legacy broad dispatch grant".into());
-                let node = graph.node(Capability, capability, detail.clone());
-                graph.edge(&owner, node, Grants, Resolved, detail);
+                let node = graph.node(Capability, capability, None);
+                graph.edge(&owner, node, Grants, Resolved, None);
             }
         }
         for hook in &self.plan.hooks {

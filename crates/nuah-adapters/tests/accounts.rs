@@ -430,7 +430,7 @@ fn a_key_stops_with_its_account_and_only_its_owner_revokes_it() {
 struct Keeper;
 impl Plugin for Keeper {
     fn manifest(&self) -> Manifest {
-        serde_json::from_value(json!({"id": "@test/keeper", "version": "1.0.0", "namespaces": ["keeper"], "requires": {"capabilities": ["call"]},
+        serde_json::from_value(json!({"id": "@test/keeper", "version": "1.0.0", "namespaces": ["keeper"], "requires": {"capabilities": []},
             "permissions": {"keeper.own": {"description": "This plugin's own calls only", "default": ["plugin:@test/keeper"]},
                 "keeper.use": {"description": "Ask the keeper", "default": ["admin"]}},
             "operations": {"keeper.secret": {"kind": "query", "permission": "keeper.own", "description": "What only the plugin may read"},
@@ -463,7 +463,6 @@ fn no_account_holds_a_plugins_own_role() {
     ]
     .map(String::from)
     .to_vec();
-    p.grants.insert("@test/keeper".into(), vec!["call".into()]);
     // the seed stands for an account an earlier release let through
     p.settings.insert("@nuah/auth-password".into(), json!({"accounts": [{"username": "Root", "password_hash": hash, "roles": ["admin", "plugin:@test/keeper"]}]}));
     let list: Vec<Arc<dyn Plugin>> = vec![

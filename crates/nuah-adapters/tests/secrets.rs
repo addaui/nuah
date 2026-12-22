@@ -16,7 +16,7 @@ impl Plugin for Vault {
         let ns = self.0;
         serde_json::from_value(json!({
             "id": format!("@test/{ns}"), "version": "1", "namespaces": [ns],
-            "requires": {"capabilities": ["secrets", "emit", "call"]},
+            "requires": {"capabilities": ["secrets", "emit"]},
             "events": {format!("{ns}.set"): {}},
             "permissions": {format!("{ns}.use"): {"default": ["member"]}},
             "operations": {
@@ -84,10 +84,8 @@ fn world() -> World {
         "@test/nocap",
     ]);
     for id in ["@test/vaulta", "@test/vaultb"] {
-        p.grants.insert(
-            id.into(),
-            vec!["secrets".into(), "emit".into(), "call".into()],
-        );
+        p.grants
+            .insert(id.into(), vec!["secrets".into(), "emit".into()]);
     }
     let dist = Distribution {
         name: "test".into(),

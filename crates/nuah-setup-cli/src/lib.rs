@@ -153,21 +153,29 @@ impl Bootstrap for SetupCli {
                 )?;
                 if on {
                     enabled.push(m.id.clone());
-                    // a plugin that asks for a capability gets it; the operator chose the plugin
-                    if !m.requires.capabilities.is_empty() {
-                        let g = p.grants.entry(m.id.clone()).or_default();
-                        for c in &m.requires.capabilities {
-                            if !g.contains(c) {
-                                g.push(c.clone());
-                            }
-                        }
-                    }
                 } else {
                     p.grants.remove(&m.id);
                     p.settings.remove(&m.id);
                 }
             }
             p.enabled = enabled;
+            // the operator chose the plugins, so each gets what it asks for among those chosen; optional access stays off
+            let chosen: Vec<_> = manifests
+                .iter()
+                .filter(|m| p.enabled.contains(&m.id))
+                .collect();
+            for m in &chosen {
+                let asks = nuah_kernel::asks(m, chosen.iter().copied());
+                let g = p.grants.entry(m.id.clone()).or_default();
+                for a in asks.into_iter().filter(|a| !a.optional) {
+                    if !g.contains(&a.grant) {
+                        g.push(a.grant);
+                    }
+                }
+                if g.is_empty() {
+                    p.grants.remove(&m.id);
+                }
+            }
         }
 
         // where the web server listens

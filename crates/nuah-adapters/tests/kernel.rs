@@ -844,9 +844,9 @@ struct Fetchy {
 impl Plugin for Fetchy {
     fn manifest(&self) -> Manifest {
         let caps = if self.wants_net {
-            json!(["call", "emit", "net"])
+            json!(["emit", "net"])
         } else {
-            json!(["call", "emit"])
+            json!(["emit"])
         };
         serde_json::from_value(json!({
             "id": "@test/fetchy", "version": "1", "namespaces": ["fetchy"],
@@ -905,9 +905,9 @@ fn outbound_world(
     p.grants.insert(
         "@test/fetchy".into(),
         if grant_net {
-            vec!["call".into(), "emit".into(), "net".into()]
+            vec!["emit".into(), "net".into()]
         } else {
-            vec!["call".into(), "emit".into()]
+            vec!["emit".into()]
         },
     );
     let list: Vec<std::sync::Arc<dyn Plugin>> = vec![
@@ -1679,7 +1679,7 @@ fn an_operation_a_handler_calls_does_not_see_the_entrys_data() {
     impl Plugin for Caller {
         fn manifest(&self) -> Manifest {
             serde_json::from_value(json!({"id": "@t/caller", "version": "1.0.0", "namespaces": ["caller"],
-                "requires": {"plugins": ["@t/steps"], "capabilities": ["call"]}, "provides": [entry("mine", 0)]}))
+                "requires": {"plugins": ["@t/steps"], "capabilities": ["call:@t/steps:st.peek"]}, "provides": [entry("mine", 0)]}))
             .unwrap()
         }
         fn bind(&self, b: &mut Bindings) {
@@ -1697,7 +1697,8 @@ fn an_operation_a_handler_calls_does_not_see_the_entrys_data() {
     let mut on: Vec<&str> = BASE.to_vec();
     on.extend_from_slice(&["@t/steps", "@t/caller"]);
     let mut p = profile(&on);
-    p.grants.insert("@t/caller".into(), vec!["call".into()]);
+    p.grants
+        .insert("@t/caller".into(), vec!["call:@t/steps:st.peek".into()]);
     let core = Core::start(&Distribution {
         name: "t".into(),
         catalog: cat,
@@ -1830,7 +1831,7 @@ impl Plugin for Looper {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({
             "id": "@test/looper", "version": "0.1.0", "name": "Looper", "namespaces": ["looper"],
-            "requires": {"capabilities": ["call"]},
+            "requires": {"capabilities": []},
             "permissions": {"looper.use": {"description": "loop", "default": ["member"]}},
             "operations": {"looper.go": {"kind": "outbound", "permission": "looper.use"}}
         }))
@@ -1861,7 +1862,6 @@ fn a_call_with_a_time_limit_counts_towards_how_deep_calls_may_go() {
     ]);
     p.settings.clear();
     p.grants.clear();
-    p.grants.insert("@test/looper".into(), vec!["call".into()]);
     let list: Vec<std::sync::Arc<dyn Plugin>> = vec![
         std::sync::Arc::new(AdapterMemory),
         std::sync::Arc::new(AuthLocal),
