@@ -42,6 +42,9 @@ pub(crate) struct Inner {
     pub(crate) probes: std::sync::Mutex<Vec<(String, crate::plugin::HealthProbe)>>,
     /// Operations a mandatory protection stops, settled once at start.
     pub(crate) suspended: std::sync::OnceLock<Vec<crate::protection::Suspended>>,
+    /// The mandatory protections that hold, settled with them.
+    pub(crate) protections: std::sync::OnceLock<crate::protection::Protections>,
+    pub(crate) evidence: crate::evidence::Recorder,
 }
 
 /// A running Core. Cheap to clone.
@@ -282,6 +285,7 @@ impl Core {
         let features = db.features();
         let browser = browser_files(&plan);
         static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let began = clock.now();
         let generation = format!(
             "{}-{}-{}",
             clock.now(),
@@ -311,6 +315,8 @@ impl Core {
             inflight: Default::default(),
             probes: Default::default(),
             suspended: Default::default(),
+            protections: Default::default(),
+            evidence: crate::evidence::Recorder::new(began),
         });
         let has_db = inner.plan.ports.contains_key("db");
         let storage = |e: Error| {
@@ -396,6 +402,7 @@ impl Core {
         let _ = inner
             .suspended
             .set(crate::protection::suspended(&inner.plan, &protections));
+        let _ = inner.protections.set(protections);
         let latest = {
             let mut l = 0;
             let _ = inner.db.read(&mut |r| {
@@ -413,18 +420,9 @@ impl Core {
         Ok(core)
     }
 
-    pub(crate) fn record_execution_stage(
-        inner: &Inner,
-        request: &str,
-        operation: &str,
-        stage: &str,
-        plugin: &str,
-    ) {
-        let telemetry = &inner.telemetry;
-        if telemetry.enabled(Level::Debug, "nuah.kernel") {
-            telemetry.log(crate::telemetry::record(inner.clock.now(), Level::Debug, "nuah.kernel", "operation.stage",
-                json!({"operation":operation,"stage":stage,"plugin":plugin,"generation":inner.generation}), None, Some(request)));
-        }
+    /// The id of this start, which everything that is read about the running composition names.
+    pub fn generation(&self) -> &str {
+        &self.inner.generation
     }
 
     /// Write a log record. The level is checked first, so a record nobody wants costs one comparison.

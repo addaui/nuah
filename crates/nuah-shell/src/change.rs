@@ -1091,6 +1091,42 @@ impl ShellServices for ProfileStore {
         v["adopts_owner"] = json!(adopts);
         Ok(v)
     }
+    fn preview(&self, change: &Value, who: &Identity) -> Result<Value> {
+        let (change, adopts) = self.change_from(change)?;
+        let mut v = ProfileStore::preview(self, &change, &who.into())?;
+        // nothing was kept, so there is nothing that could be approved
+        if let Some(o) = v.as_object_mut() {
+            o.remove("plan");
+            o.remove("expires");
+        }
+        v["state"] = json!("preview");
+        v["adopts_owner"] = json!(adopts);
+        Ok(v)
+    }
+    fn composition(&self, of: &Value) -> Result<nuah_kernel::ArchitectureSnapshot> {
+        let mut revision = None;
+        let profile = if let Some(n) = of["revision"].as_u64() {
+            revision = Some(n);
+            let r = self
+                .ledger
+                .revision(n)
+                .map_err(Error::internal)?
+                .ok_or_else(|| Error::not_found(&format!("revision {n}")))?;
+            profile_from_json(&r.profile).map_err(Error::internal)?
+        } else if of.as_object().is_none_or(|o| o.is_empty()) {
+            self.stored().map_err(Error::internal)?.unwrap_or_default()
+        } else {
+            let (change, _) = self.change_from(of)?;
+            let now_is = self.now(false, "file", &[]).map_err(Error::internal)?;
+            self.work_out(&change, &Actor::host(), &now_is)?.candidate
+        };
+        Ok(nuah_kernel::composition(
+            &self.catalog.descriptors(),
+            &self.dist(profile).profile,
+            revision,
+            now() as i64,
+        ))
+    }
     fn show(&self, plan: &str) -> Result<Value> {
         let _lock = self.lock_profile().map_err(Error::internal)?;
         Ok(self.open_plan(plan)?.0.view())

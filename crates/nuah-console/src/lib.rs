@@ -7,6 +7,8 @@
 //!   console.profile.check    the Problems of a draft
 //!   console.status           what was chosen, what it resolves to and what is seen running
 //!   console.history          the saved revisions and starts, or what differs between two
+//!   console.change.preview   what a change would do; nothing is kept and nothing is granted
+//!   console.compare          how two compositions differ: a revision, a change, or the choices saved now
 //!   console.change.plan      work out a change and what it would do; the configuration stays as it is
 //!   console.change.show      a plan that waits
 //!   console.change.approve   a signed-in person agrees to exactly that plan
@@ -25,7 +27,9 @@
 use nuah_kernel::{Bindings, Error, Manifest, Plugin};
 use serde_json::{json, Value};
 
+mod inspect;
 mod storage;
+pub use inspect::Inspect;
 pub use storage::Storage;
 
 pub struct Console;
@@ -61,8 +65,13 @@ impl Plugin for Console {
             }
             o
         };
+        let change = json!({"profile":{"type":"object"},"base":{"type":"string"},"without":{"type":"string"},"go_back":{"type":"integer"},"with_grants":{"type":"boolean"},"accept_release":{"type":"boolean"}});
+        let wanted = json!({"type":"object","properties":change,"additionalProperties":false});
+        let mut side = wanted.clone();
+        side["properties"]["revision"] = json!({"type":"integer"});
+        let sides = json!({"type":"object","properties":{"from":side,"to":side},"additionalProperties":false});
         serde_json::from_value(json!({
-            "id": "@nuah/console", "version": "0.4.0", "name": "Console", "namespaces": ["console"],
+            "id": "@nuah/console", "version": "0.5.0", "name": "Console", "namespaces": ["console"],
             "description": "A generic Face that shows the Core's Operations and health, and lets an administrator change the configuration",
             "requires": {"plugins": ["@nuah/http"], "capabilities": ["shell"]},
             "face": "console",
@@ -79,8 +88,10 @@ impl Plugin for Console {
                 "console.history": op("console.inspect", "The saved revisions and starts, newest first. With `from` and `to`, what differs between those two revisions.",
                     Some(&json!({"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"}},"additionalProperties":false})), &[], json!({})),
                 "console.change.plan": op("console.propose", "Work out a change and what it would do. Nothing changes until a person approves the plan and it is applied. Give one of: profile (with the base it was made from), without (a plugin), go_back (a revision), accept_release.",
-                    Some(&json!({"type":"object","properties":{"profile":{"type":"object"},"base":{"type":"string"},"without":{"type":"string"},"go_back":{"type":"integer"},"with_grants":{"type":"boolean"},"accept_release":{"type":"boolean"}},"additionalProperties":false})),
+                    Some(&wanted),
                     &["plan", "ready", "impact"], json!({"console.stale": stale})),
+                "console.change.preview": op("console.inspect", "What a change would do, as console.change.plan works it out. Nothing is kept, nothing is granted and there is nothing to approve.", Some(&wanted), &["state", "ready", "impact"], json!({"console.stale": stale})),
+                "console.compare": op("console.inspect", "How two compositions differ. Each side is a revision, a change as for console.change.preview, or nothing for the choices saved now.", Some(&sides), &["from", "to", "nodes", "edges", "unknown"], json!({"console.stale": stale})),
                 "console.change.show": op("console.inspect", "A plan that waits for approval or was approved, as it was worked out.", Some(&plan), &["plan", "ready", "impact"], json!({"console.stale": stale, "console.unknown_plan": unknown})),
                 "console.change.approve": op("console.approve", "Agree to exactly this plan. Only a person who is signed in can, never a key or a plugin.", Some(&plan), &["plan", "state"],
                     json!({"console.stale": stale, "console.unknown_plan": unknown, "console.problems": problems, "console.not_a_person": "Only a person who is signed in can approve", "console.same_person": "Somebody other than the one who asked has to approve"})),
@@ -113,6 +124,14 @@ impl Plugin for Console {
             let plan = shell(cx)?.plan(&i, cx.who()).map_err(ours)?;
             log(cx, "console.planned", &plan);
             Ok(plan)
+        });
+        b.outbound("console.change.preview", |cx, i| {
+            shell(cx)?.preview(&i, cx.who()).map_err(ours)
+        });
+        b.outbound("console.compare", |cx, i| {
+            let shell = shell(cx)?;
+            let from = shell.composition(&i["from"]).map_err(ours)?;
+            Ok(from.compare(&shell.composition(&i["to"]).map_err(ours)?))
         });
         b.outbound("console.change.show", |cx, i| {
             shell(cx)?

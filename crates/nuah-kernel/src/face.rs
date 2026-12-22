@@ -428,17 +428,23 @@ impl Inner {
     /// asks what the best answer of the resource would give.
     pub(crate) fn may_offer(&self, who: &Identity, d: &OperationDecl) -> bool {
         let Some(p) = &d.permission else { return true };
-        let key = who
-            .limits
-            .as_ref()
-            .and_then(|l| l["permissions"].as_array())
-            .is_none_or(|allowed| allowed.iter().any(|x| x.as_str() == Some(p)));
         let best = d.resource.as_ref().map(|r| Grant {
             resource_type: r.kind.clone(),
             resource_id: String::new(),
             permissions: vec![p.clone()],
         });
-        (d.public || key) && self.policy.allows(who, p, best.as_ref(), &self.plan.table)
+        (d.public && self.policy.allows(who, p, best.as_ref(), &self.plan.table))
+            || self.holds(who, p, best.as_ref())
+    }
+
+    /// Do the Roles give a permission, and the key they came in with not take it away?
+    pub(crate) fn holds(&self, who: &Identity, permission: &str, grant: Option<&Grant>) -> bool {
+        let key = who
+            .limits
+            .as_ref()
+            .and_then(|l| l["permissions"].as_array())
+            .is_none_or(|allowed| allowed.iter().any(|x| x.as_str() == Some(permission)));
+        key && self.policy.allows(who, permission, grant, &self.plan.table)
     }
 
     pub(crate) fn offered(&self, who: &Identity, op: &str) -> bool {

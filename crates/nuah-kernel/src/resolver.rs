@@ -765,6 +765,16 @@ pub fn resolve_inert(catalog: &DescriptorCatalog, profile: &Profile) -> Resoluti
     }
 }
 
+/// What declarations alone give: the plan, without anything that could run in it, and the manifests that would be active.
+pub(crate) fn plan_inert(
+    catalog: &DescriptorCatalog,
+    profile: &Profile,
+) -> (Plan, BTreeMap<String, Manifest>) {
+    let (_, plan, mut enabled) = resolve_declarations(&catalog.manifests, profile, true);
+    enabled.retain(|id, _| !plan.inactive.contains_key(id));
+    (plan, enabled)
+}
+
 fn contains_reference(value: &Value) -> bool {
     crate::setup::is_ref(value)
         || match value {

@@ -335,32 +335,6 @@ impl Inner {
         })
     }
 
-    /// A plugin hears its own Events, and another's when the grant names that plugin and the kind. Answers whether it hears this one and,
-    /// for a Listener on an import, the member it stands for.
-    fn may_hear(
-        &self,
-        plugin: &str,
-        l: &crate::manifest::ListenerDecl,
-        kind: &str,
-    ) -> Option<Option<String>> {
-        let owner = self.plan.events.get(kind)?;
-        let member = match &l.from {
-            None => pattern_matches(&l.on, kind).then_some(None)?,
-            Some(alias) => {
-                let bound = self.plan.imports.get(plugin)?.get(alias)?;
-                let from = bound.providers.iter().find(|p| p.plugin == *owner)?;
-                let found = from
-                    .events
-                    .iter()
-                    .find(|(m, k)| *k == kind && l.on.contains(m))?;
-                Some(found.0.clone())
-            }
-        };
-        let grant = format!("event:{owner}:{kind}");
-        let granted = self.plan.grants.get(plugin);
-        (owner == plugin || granted.is_some_and(|g| g.contains(&grant))).then_some(member)
-    }
-
     /// One batch for one Listener. Returns the number of Events delivered (0 when caught up).
     fn run_listener(
         &self,
@@ -378,12 +352,15 @@ impl Inner {
             acting_for: None,
         };
         let mut delivered = 0usize;
+        // request, operation and whether it was heard; told once it is settled
+        let mut heard: Vec<(String, String)> = vec![];
         let mut failure: Option<Error> = None;
         let mut committed: Option<u64> = None;
         let mut signals: Vec<Event> = vec![];
         let _whole = crate::budget::open(self.plan.limits.transaction);
         let write = self.db.write(&mut |w| {
             delivered = 0;
+            heard.clear();
             failure = None;
             committed = None;
             signals.clear();
@@ -414,7 +391,7 @@ impl Inner {
                 };
                 for rec in &records {
                     for ev in &rec.events {
-                        let Some(member) = self.may_hear(plugin, l, &ev.kind) else {
+                        let Some(member) = self.plan.may_hear(plugin, l, &ev.kind) else {
                             continue;
                         };
                         let d = Delivery {
@@ -425,6 +402,7 @@ impl Inner {
                             event: ev.clone(),
                             member,
                         };
+                        heard.push((rec.request.clone(), rec.operation.clone()));
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             f(&mut tx, &d).and_then(|_| crate::budget::check())
                         }));
@@ -472,10 +450,19 @@ impl Inner {
             }
             Ok(())
         });
+        let saw = |(request, op): &(String, String), stage| {
+            self.saw(request, op, stage, plugin, &l.id, &who.subject)
+        };
         if let Some(e) = failure {
+            // the batch is undone; only the one that failed is known to have been tried
+            heard
+                .last()
+                .into_iter()
+                .for_each(|h| saw(h, "listener_failed"));
             return Err(e);
         }
         write?;
+        heard.iter().for_each(|h| saw(h, "listener_delivered"));
         if !signals.is_empty() {
             self.send_signals(&who.subject, signals);
         }
@@ -493,5 +480,33 @@ impl Inner {
             Ok(())
         })?;
         Ok(delivered.max(more))
+    }
+}
+
+impl crate::resolver::Plan {
+    /// A plugin hears its own Events, and another's when the grant names that plugin and the kind. Answers whether it hears this one and,
+    /// for a Listener on an import, the member it stands for.
+    pub(crate) fn may_hear(
+        &self,
+        plugin: &str,
+        l: &crate::manifest::ListenerDecl,
+        kind: &str,
+    ) -> Option<Option<String>> {
+        let owner = self.events.get(kind)?;
+        let member = match &l.from {
+            None => pattern_matches(&l.on, kind).then_some(None)?,
+            Some(alias) => {
+                let bound = self.imports.get(plugin)?.get(alias)?;
+                let from = bound.providers.iter().find(|p| p.plugin == *owner)?;
+                let found = from
+                    .events
+                    .iter()
+                    .find(|(m, k)| *k == kind && l.on.contains(m))?;
+                Some(found.0.clone())
+            }
+        };
+        let grant = format!("event:{owner}:{kind}");
+        let granted = self.grants.get(plugin);
+        (owner == plugin || granted.is_some_and(|g| g.contains(&grant))).then_some(member)
     }
 }

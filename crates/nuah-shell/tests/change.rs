@@ -700,3 +700,48 @@ fn looking_at_an_instance_nobody_started_yet_writes_nothing() {
         .unwrap();
     assert!(files(&d.0) == before);
 }
+
+#[test]
+fn a_change_can_be_looked_at_and_compared_without_leaving_anything_behind() {
+    let d = dir("look");
+    let s = store(&d, V1);
+    start(&s);
+    let before = files(&d.0);
+    let ana = Identity::new("ana", "Ana", &["admin"]);
+    let without = json!({"without": "@t/notes"});
+    let seen = ShellServices::preview(&s, &without, &ana).unwrap();
+    assert_eq!(
+        (&seen["state"], &seen["plan"]),
+        (&json!("preview"), &Value::Null),
+        "there is nothing to approve"
+    );
+    assert_eq!(seen["impact"]["switched_off"], json!(["@t/notes"]));
+    let (now, then) = (
+        s.composition(&json!({})).unwrap(),
+        s.composition(&without).unwrap(),
+    );
+    let diff = now.compare(&then);
+    assert_eq!(
+        (&diff["from"]["basis"], &diff["to"]["basis"]),
+        (&json!("simulated"), &json!("simulated"))
+    );
+    assert_eq!(diff["to"]["generation"], "", "it does not run");
+    assert!(diff["nodes"]["removed"]["first"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == "plugin:@t/notes"));
+    assert_eq!(diff["nodes"]["added"]["count"], 0);
+    let old = s.composition(&json!({"revision": 1})).unwrap();
+    assert_eq!((old.basis, old.revision), (Basis::Historical, Some(1)));
+    assert!(old.unknown.contains(&"declarations_of_that_time"));
+    assert_eq!(old.compare(&now)["nodes"]["removed"]["count"], 0);
+    assert_eq!(
+        s.composition(&json!({"revision": 99}))
+            .unwrap_err()
+            .category,
+        Category::NotFound
+    );
+    assert!(!format!("{:?}{diff}{seen}", now).contains("s3cret"));
+    assert_eq!(files(&d.0), before);
+}

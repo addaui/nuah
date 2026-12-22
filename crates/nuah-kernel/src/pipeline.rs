@@ -216,6 +216,7 @@ impl Core {
             _ => whole.transaction,
         });
         let started = std::time::Instant::now();
+        let first = self.inner.evidence.next();
         let start_ms = self.inner.clock.now();
         let mut request = String::new();
         let mut res =
@@ -234,7 +235,8 @@ impl Core {
         }
         if res.is_err() && !request.is_empty() {
             if let Some(owner) = self.inner.plan.ops.get(op) {
-                Self::record_execution_stage(&self.inner, &request, op, "refused", owner);
+                self.inner
+                    .saw(&request, op, "refused", owner, op, &who.subject);
             }
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -245,6 +247,20 @@ impl Core {
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_else(|| "error".into()),
         };
+        if let Some(owner) = self.inner.plan.ops.get(op).filter(|_| !request.is_empty()) {
+            self.inner.evidence.add(crate::evidence::Step {
+                n: 0,
+                at: self.inner.clock.now(),
+                request: request.clone(),
+                operation: op.into(),
+                stage: "finished",
+                plugin: owner.clone(),
+                handler: op.into(),
+                subject: who.subject.clone(),
+                outcome: Some(outcome.clone()),
+                from: Some(first),
+            });
+        }
         let m = &self.inner.telemetry.metrics;
         m.inc(
             "nuah_operations_total",
@@ -408,7 +424,8 @@ impl Core {
                     return Err(Error::internal("operations call each other too deeply"));
                 }
                 DEPTH.with(|d| d.set(d.get() + 1));
-                Self::record_execution_stage(inner, &request, op, "handler_attempt", &owner);
+                let saw = |stage| inner.saw(&request, op, stage, &owner, op, &who.subject);
+                saw("handler_attempt");
                 let _own = crate::budget::open(decl.limits.budget());
                 let out = guarded(|| {
                     f(
@@ -424,6 +441,10 @@ impl Core {
                     )
                 });
                 DEPTH.with(|d| d.set(d.get() - 1));
+                saw(match &out {
+                    Ok(_) => "handler_completed",
+                    Err(_) => "handler_failed",
+                });
                 let out = out?;
                 if !decl.output.is_null() {
                     schema::validate(&decl.output, &out).map_err(|e| {
@@ -489,7 +510,7 @@ impl Core {
                                 if let Some(a) = &decl.affordances {
                                     inner.add_can(&probe, a, &mut output)?;
                                 }
-                                inner.execution_stage(&probe, op, "replayed", &inner.plan.ops[op]);
+                                inner.execution_stage(&probe, op, "replayed", &inner.plan.ops[op], op);
                                 res = Some(CallResponse { output, replayed: true });
                                 return Ok(());
                             }
@@ -635,8 +656,38 @@ impl Inner {
         Ok(())
     }
 
-    fn execution_stage(&self, tx: &Tx, op: &str, stage: &str, plugin: &str) {
-        crate::core::Core::record_execution_stage(self, tx.request, op, stage, plugin);
+    fn execution_stage(&self, tx: &Tx, op: &str, stage: &'static str, plugin: &str, handler: &str) {
+        self.saw(tx.request, op, stage, plugin, handler, &tx.who.subject);
+    }
+
+    /// Keep that a stage of a call was reached, and who reached it. Nothing of what was said is kept.
+    pub(crate) fn saw(
+        &self,
+        request: &str,
+        operation: &str,
+        stage: &'static str,
+        plugin: &str,
+        handler: &str,
+        subject: &str,
+    ) {
+        use crate::telemetry::{record, Level};
+        let at = self.clock.now();
+        self.evidence.add(crate::evidence::Step {
+            n: 0,
+            at,
+            request: request.into(),
+            operation: operation.into(),
+            stage,
+            plugin: plugin.into(),
+            handler: handler.into(),
+            subject: subject.into(),
+            outcome: None,
+            from: None,
+        });
+        if self.telemetry.enabled(Level::Debug, "nuah.kernel") {
+            self.telemetry.log(record(at, Level::Debug, "nuah.kernel", "operation.stage",
+                json!({"operation": operation, "stage": stage, "plugin": plugin, "generation": self.generation}), None, Some(request)));
+        }
     }
 
     fn validate_effective(
@@ -663,7 +714,7 @@ impl Inner {
         evidence: &mut EffectiveCall,
     ) -> Result<()> {
         self.validate_effective(tx, decl, input, evidence)?;
-        self.execution_stage(tx, op, "requested", &self.plan.ops[op]);
+        self.execution_stage(tx, op, "requested", &self.plan.ops[op], op);
         let stopped = self.suspended.get().into_iter().flatten();
         if let Some(s) = stopped.into_iter().find(|s| s.operation == op) {
             return Err(Error::new(
@@ -692,16 +743,19 @@ impl Inner {
                         Err(e) if access.veto => Err(e),
                         Err(_) => {
                             tx.plugin = saved;
-                            self.execution_stage(tx, op, "hook_failed", &h.plugin);
+                            self.execution_stage(tx, op, "before_failed", &h.plugin, &h.handler);
                             continue;
                         }
                     }
                 }
             };
             tx.plugin = saved;
+            if r.is_err() {
+                self.execution_stage(tx, op, "before_refused", &h.plugin, &h.handler);
+            }
             r?;
             self.validate_effective(tx, decl, input, evidence)?;
-            self.execution_stage(tx, op, "before", &h.plugin);
+            self.execution_stage(tx, op, "before", &h.plugin, &h.handler);
         }
         Ok(())
     }
@@ -725,7 +779,7 @@ impl Inner {
             Ok(()) => "rules_passed",
             Err(_) => "rules_refused",
         };
-        self.execution_stage(tx, op, stage, owner);
+        self.execution_stage(tx, op, stage, owner, op);
         said
     }
 
@@ -772,6 +826,7 @@ impl Inner {
             .map(|h| {
                 (
                     h.plugin.as_str(),
+                    h.handler.as_str(),
                     &self.plan.active[&h.plugin].bindings.around[&h.handler],
                     h.targets[op].as_ref(),
                 )
@@ -802,7 +857,7 @@ impl Inner {
                         match tx.with_savepoint(|tx| f(tx, op, &input, &output)) {
                             Err(_) if !access.veto => {
                                 tx.plugin = saved;
-                                self.execution_stage(tx, op, "hook_failed", &h.plugin);
+                                self.execution_stage(tx, op, "after_failed", &h.plugin, &h.handler);
                                 continue;
                             }
                             other => other,
@@ -810,11 +865,14 @@ impl Inner {
                     }
                 };
                 tx.plugin = saved;
+                if result.is_err() {
+                    self.execution_stage(tx, op, "after_refused", &h.plugin, &h.handler);
+                }
                 result?;
-                self.execution_stage(tx, op, "after", &h.plugin);
+                self.execution_stage(tx, op, "after", &h.plugin, &h.handler);
             }
         } else {
-            self.execution_stage(tx, op, "short_circuit", owner);
+            self.execution_stage(tx, op, "short_circuit", owner, op);
         }
         if let Some(a) = &decl.affordances {
             self.add_can(tx, a, &mut output)?;
@@ -892,26 +950,31 @@ impl OperationChain<'_> {
     fn run(
         &self,
         tx: &mut Tx,
-        arounds: &[(&str, &AroundFn, Option<&HookAccess>)],
+        arounds: &[(&str, &str, &AroundFn, Option<&HookAccess>)],
         input: Value,
         evidence: &mut EffectiveCall,
     ) -> Result<Value> {
-        let Some(((plugin, hook, access), rest)) = arounds.split_first() else {
+        let Some(((plugin, name, hook, access), rest)) = arounds.split_first() else {
             if let Err(e) = self.inner.judge(tx, self.op, &input) {
                 evidence.refusal = Some(e.clone());
                 return Err(e);
             }
             let saved = std::mem::replace(&mut tx.plugin, self.owner.into());
             self.inner
-                .execution_stage(tx, self.op, "handler_attempt", self.owner);
+                .execution_stage(tx, self.op, "handler_attempt", self.owner, self.op);
             let ran_input = input.clone();
             let result = (self.handler)(tx, input);
             tx.plugin = saved;
             match &result {
                 Ok(_) => {
                     evidence.handler_input = Some(ran_input);
-                    self.inner
-                        .execution_stage(tx, self.op, "handler_completed", self.owner);
+                    self.inner.execution_stage(
+                        tx,
+                        self.op,
+                        "handler_completed",
+                        self.owner,
+                        self.op,
+                    );
                 }
                 Err(error) => {
                     if matches!(
@@ -921,7 +984,7 @@ impl OperationChain<'_> {
                         evidence.refusal = Some(error.clone());
                     }
                     self.inner
-                        .execution_stage(tx, self.op, "handler_failed", self.owner);
+                        .execution_stage(tx, self.op, "handler_failed", self.owner, self.op);
                 }
             }
             return result;
@@ -951,10 +1014,11 @@ impl OperationChain<'_> {
                 {
                     evidence.refusal = Some(error.clone());
                     self.inner
-                        .execution_stage(tx, self.op, "continuation_refused", plugin);
+                        .execution_stage(tx, self.op, "continuation_refused", plugin, name);
                     return Err(error);
                 }
-                self.inner.execution_stage(tx, self.op, "continued", plugin);
+                self.inner
+                    .execution_stage(tx, self.op, "continued", plugin, name);
                 let output = tx.with_savepoint(|tx| self.run(tx, rest, input, evidence))?;
                 Ok(match access {
                     None => output,
@@ -966,6 +1030,14 @@ impl OperationChain<'_> {
                 })
             };
             let output = hook(tx, self.op, given.clone(), &mut next);
+            if !used {
+                let stage = if output.is_ok() {
+                    "answered"
+                } else {
+                    "around_refused"
+                };
+                self.inner.execution_stage(tx, self.op, stage, plugin, name);
+            }
             // A Hook can recover from an ordinary handler failure. It cannot override a mandatory refusal.
             match &evidence.refusal {
                 Some(error) => Err(error.clone()),

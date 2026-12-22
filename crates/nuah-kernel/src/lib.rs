@@ -14,6 +14,7 @@ pub mod declaration;
 pub mod delegation;
 pub mod describe;
 pub mod error;
+mod evidence;
 pub mod face;
 pub mod inspection;
 pub mod lock;
@@ -57,8 +58,13 @@ pub use crate::declaration::{
 };
 pub use crate::delegation::{Delegation, NewDelegation};
 pub use crate::error::{Category, Error, Result};
+pub use crate::evidence::Contribution;
 pub use crate::face::{
     Area, Destination, FaceGap, FaceOffers, Opener, OpenerChoice, Opening, ResourceRef, SlotOffer,
+};
+pub use crate::inspection::{
+    composition, ArchitectureSnapshot, Basis, Direction, Evidence, Inspection, NodeKind, Relation,
+    Sight,
 };
 pub use crate::lock::{Installed, Lock, LockedPlugin, LockedProgram, Origin, Releases};
 pub use crate::manifest::*;

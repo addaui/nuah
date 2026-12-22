@@ -283,10 +283,29 @@ impl<'a> Tx<'a> {
     pub fn request_id(&self) -> &str {
         self.request
     }
-    /// Inspect the current composition for this Subject. The projection also needs its own permission.
-    pub fn architecture(&self) -> Result<crate::inspection::ArchitectureSnapshot> {
+    /// Look into the running composition for this person. The plugin decides who may see everything and asks that first
+    /// ([`Tx::holds`]); everybody else is shown `Sight::Own`.
+    pub fn inspection(
+        &self,
+        sight: crate::inspection::Sight,
+    ) -> Result<crate::inspection::Inspection<'_>> {
         self.inner.check_capability(&self.plugin, "inspect")?;
-        Ok(self.inner.architecture(self.who))
+        Ok(crate::inspection::Inspection {
+            inner: self.inner,
+            who: self.who,
+            sight,
+        })
+    }
+    /// Does this person hold a permission of this plugin, by their Roles and within the key they came in with?
+    pub fn holds(&self, permission: &str) -> Result<bool> {
+        let own = self.inner.plan.active.get(&self.plugin);
+        if !own.is_some_and(|a| a.manifest.permissions.contains_key(permission)) {
+            return Err(Error::internal(format!(
+                "{permission} is no permission of {}",
+                self.plugin
+            )));
+        }
+        Ok(self.inner.holds(self.who, permission, None))
     }
 
     /// The data of the `provides` entry this Provider is being called for ([ADR 0167]): a plugin that declares several entries for
@@ -1161,6 +1180,15 @@ pub trait ShellServices: Send + Sync {
     fn status(&self) -> Result<Value>;
     /// The saved revisions and the times one was started; with `from` and `to`, what differs between two revisions.
     fn history(&self, input: &Value) -> Result<Value>;
+    /// Work out a change like `plan`, and keep nothing: there is no plan to approve afterwards.
+    fn preview(&self, _change: &Value, _who: &crate::ports::Identity) -> Result<Value> {
+        Err(Error::unsupported("a preview of a change", "this program"))
+    }
+    /// How the composition of a revision (`{"revision": n}`), of a change (as for `plan`) or of the choices saved now (`{}`) is put
+    /// together, worked out from declarations.
+    fn composition(&self, _of: &Value) -> Result<crate::inspection::ArchitectureSnapshot> {
+        Err(Error::unsupported("a map of saved choices", "this program"))
+    }
     /// Stop the services, read the identity file again and start a new Core. Returns at once.
     fn restart(&self);
 }

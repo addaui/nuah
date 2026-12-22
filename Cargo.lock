@@ -1198,6 +1198,7 @@ version = "0.23.0"
 dependencies = [
  "nuah-adapters",
  "nuah-kernel",
+ "serde",
  "serde_json",
 ]
 
