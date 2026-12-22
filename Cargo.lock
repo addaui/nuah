@@ -1287,6 +1287,8 @@ dependencies = [
  "nuah-http",
  "nuah-kernel",
  "nuah-personal",
+ "nuah-verify",
+ "nuah-worker",
  "serde",
  "serde_json",
  "tokio",

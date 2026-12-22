@@ -105,7 +105,15 @@ impl Core {
         dist: &Distribution,
         copy: Arc<dyn Db>,
     ) -> std::result::Result<Core, Vec<Problem>> {
-        Core::start_with(dist, None, Some(copy))
+        Core::start_on(dist, BTreeMap::from([("db", PortImpl::Db(copy))]))
+    }
+    /// Start with something else in the place of the Adapters the Profile chose for these Ports, for a trial (TEST-02, ADR 0356). Those
+    /// Adapters are never asked for anything. Nothing is reported to telemetry and no service is started.
+    pub fn start_on(
+        dist: &Distribution,
+        stand_ins: BTreeMap<&'static str, PortImpl>,
+    ) -> std::result::Result<Core, Vec<Problem>> {
+        Core::start_with(dist, None, Some(stand_ins))
     }
     /// Whether the secrets people stored open with the key this instance has.
     pub fn stored_secrets(&self) -> Result<crate::rehearsal::Finding> {
@@ -143,8 +151,10 @@ impl Core {
     fn start_with(
         dist: &Distribution,
         watch: Option<crate::upgrade::OnUpgrade>,
-        copy: Option<Arc<dyn Db>>,
+        stand_ins: Option<BTreeMap<&'static str, PortImpl>>,
     ) -> std::result::Result<Core, Vec<Problem>> {
+        let trial = stand_ins.is_some();
+        let mut stand_ins = stand_ins.unwrap_or_default();
         let (mut problems, plan) = resolve(dist);
         if !problems.is_empty() {
             return Err(problems);
@@ -174,8 +184,8 @@ impl Core {
         }
         let mut ports: BTreeMap<&str, PortImpl> = BTreeMap::new();
         for (port, adapter) in &plan.ports {
-            if let (Some(db), "db") = (&copy, port.as_str()) {
-                ports.insert("db", PortImpl::Db(db.clone()));
+            if let Some(instead) = stand_ins.remove(port.as_str()) {
+                ports.insert(port.as_str(), instead);
                 continue;
             }
             let ap = &plan.active[adapter];
@@ -209,7 +219,7 @@ impl Core {
             Vec<Arc<dyn MetricAdapter>>,
             Vec<Arc<dyn HeartbeatAdapter>>,
         ) = (vec![], vec![], vec![], vec![]);
-        for (port, adapters) in plan.many.iter().filter(|_| copy.is_none()) {
+        for (port, adapters) in plan.many.iter().filter(|_| !trial) {
             for adapter in adapters {
                 let ap = &plan.active[adapter];
                 let settings = plan

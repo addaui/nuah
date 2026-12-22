@@ -20,7 +20,7 @@
 //! | Host | `{"type":"answer","n":m,"ok":..}` or `{"type":"answer","n":m,"error":{"category","reason","message"}}` |
 //! | guest | `{"type":"result","id":n,"output":..}` or `{"type":"failed","id":n,"error":{..}}` |
 
-mod boundary;
+pub mod boundary;
 mod package;
 mod process;
 mod runtimes;

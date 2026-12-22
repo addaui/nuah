@@ -64,6 +64,18 @@ pub enum Admin {
         #[command(flatten)]
         at: At,
     },
+    /// Try a change out on made-up data in a process that reaches nothing, beside the same cases on the configuration as it is.
+    Simulate {
+        #[command(flatten)]
+        wanted: Wanted,
+        /// The cases: who calls what, and what must come of it.
+        #[arg(long)]
+        cases: PathBuf,
+        #[arg(long, value_enum, default_value_t)]
+        level: crate::simulate::Level,
+        #[command(flatten)]
+        at: At,
+    },
     /// Keep a plan for a person to approve.
     Propose {
         #[command(flatten)]
@@ -142,6 +154,7 @@ impl Admin {
     pub fn at(&self) -> &At {
         match self {
             Admin::Plan { at, .. }
+            | Admin::Simulate { at, .. }
             | Admin::Propose { at, .. }
             | Admin::Approve { at, .. }
             | Admin::Apply { at, .. }
@@ -205,6 +218,17 @@ pub fn run(store: &ProfileStore, cmd: Admin) -> (Value, i32) {
         Admin::Plan { wanted, .. } => change(store, &wanted)
             .and_then(|c| store.preview(&c, &who))
             .map(planned),
+        Admin::Simulate {
+            wanted,
+            cases,
+            level,
+            ..
+        } => change(store, &wanted)
+            .and_then(|c| store.simulate(&c, &cases, level, &who))
+            .map(|v| {
+                let code = if v["passed"] == true { 0 } else { PROBLEMS };
+                (v, code)
+            }),
         Admin::Propose { wanted, .. } => change(store, &wanted)
             .and_then(|c| store.propose(&c, &who))
             .map(planned),

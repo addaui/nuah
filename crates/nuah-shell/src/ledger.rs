@@ -326,6 +326,16 @@ impl Ledger {
             &serde_json::to_string(r).unwrap_or_default(),
         )
     }
+    pub fn simulation(&self) -> Result<Option<crate::simulate::Simulation>, String> {
+        read(&self.dir.join("simulation.json"))
+    }
+    pub fn keep_simulation(&self, s: &crate::simulate::Simulation) -> Result<(), String> {
+        self.make()?;
+        write_private(
+            &self.dir.join("simulation.json"),
+            &serde_json::to_string(s).unwrap_or_default(),
+        )
+    }
     /// A new folder only the owner can open, for a copy of the database.
     pub fn place_for_a_copy(&self) -> Result<PathBuf, String> {
         self.make()?;

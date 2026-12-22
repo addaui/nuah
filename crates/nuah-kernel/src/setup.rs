@@ -152,6 +152,37 @@ pub fn redact(value: &Value, schema: &Value) -> Value {
     }
 }
 
+/// Settings for a trial: no secret and nothing a reference points at goes along. A text gets a made-up one, anything else is left out.
+pub fn without_secrets(value: &Value, schema: &Value) -> Value {
+    let hidden = |v: &Value, s: &Value| is_ref(v) || is_secret(s) && !v.is_null();
+    match value {
+        Value::Object(o) if !is_ref(value) => {
+            let props = schema.get("properties");
+            let of = |k: &str| props.and_then(|p| p.get(k)).unwrap_or(&Value::Null);
+            Value::Object(
+                o.iter()
+                    .filter(|(k, v)| !hidden(v, of(k)) || v.is_string() || is_ref(v))
+                    .map(|(k, v)| match hidden(v, of(k)) {
+                        true => (k.clone(), json!("made-up")),
+                        false => (k.clone(), without_secrets(v, of(k))),
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(a) => {
+            let items = schema.get("items").unwrap_or(&Value::Null);
+            Value::Array(
+                a.iter()
+                    .filter(|v| !hidden(v, items))
+                    .map(|v| without_secrets(v, items))
+                    .collect(),
+            )
+        }
+        v if hidden(v, schema) => json!("made-up"),
+        v => v.clone(),
+    }
+}
+
 /// Put the stored value back wherever a draft still holds the marker. A secret that the draft
 /// replaces is taken as typed. Arrays are matched by position.
 pub fn restore(draft: &Value, stored: &Value, schema: &Value) -> Value {
@@ -308,6 +339,17 @@ mod tests {
                 .unwrap()
                 .enabled,
             vec!["@a/x"]
+        );
+    }
+
+    #[test]
+    fn a_trial_gets_no_secret() {
+        let schema = json!({"properties": {"key": {"x-secret": true}, "accounts": {"x-secret": true, "type": "array"},
+            "to": {"type": "string"}, "deep": {"items": {"properties": {"pin": {"x-secret": true}}}}}});
+        let stored = json!({"key": "s3cret", "accounts": [{"hash": "s3cret"}], "to": {"$env": "TO"}, "deep": [{"pin": "s3cret", "n": 1}], "n": 2});
+        assert_eq!(
+            without_secrets(&stored, &schema),
+            json!({"key": "made-up", "to": "made-up", "deep": [{"pin": "made-up", "n": 1}], "n": 2})
         );
     }
 

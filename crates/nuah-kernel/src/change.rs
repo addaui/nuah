@@ -27,6 +27,10 @@ pub struct ChangePolicy {
     /// a change only shows what is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rehearsed_within_days: Option<u32>,
+    /// The digest of the cases somebody reviewed. A change needs a simulation that ran exactly those on it, and held. Left out: a simulation
+    /// is shown when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simulated_with: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +51,7 @@ impl Default for ChangePolicy {
             ready_within_secs: 30,
             releases: Default::default(),
             rehearsed_within_days: None,
+            simulated_with: None,
         }
     }
 }

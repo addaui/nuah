@@ -170,6 +170,7 @@ fn scenario(suite: &Suite, s: &Scenario, host: &dyn Host, about: &About) -> (Sta
             .map(|p| suite.dir.join(&suite.packages[p]))
             .collect(),
         people: &people,
+        outside: &suite.outside,
     });
     let up = match (started, &s.refused_start) {
         (Err(NoStart::Unavailable(why)), _) => return (Status::Unavailable, why),

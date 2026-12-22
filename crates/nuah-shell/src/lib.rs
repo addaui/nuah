@@ -12,6 +12,7 @@
 //!   <product> setup --profile profile.json         change a Profile with the product's bootstrap
 //!   <product> status | history                     what was chosen, what it resolves to, what is seen; the saved revisions
 //!   <product> plan | propose | approve | apply     change the configuration ([`admin`])
+//!   <product> simulate --cases <file>             try a change out on made-up data before it is approved ([`simulate`])
 //!   <product> backup | rehearse | restore <file>    copy the database out, try the copy out, put it into an empty database ([`restore`])
 //!   <product> recover --yes                        go back to the last revision that worked
 //!
@@ -23,6 +24,7 @@ pub mod edit;
 pub mod ledger;
 pub mod restore;
 pub mod setup;
+pub mod simulate;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use nuah_adapters::AuthPassword;
@@ -146,6 +148,9 @@ enum Cmd {
     #[command(flatten)]
     Admin(admin::Admin),
     HashPassword,
+    /// The process a simulation runs in; this program starts it itself.
+    #[command(name = simulate::INSIDE, hide = true)]
+    SimulateInside,
     /// Create or change a Profile with the product's bootstrap.
     Setup {
         /// The Profile file to edit (created if missing).
@@ -236,6 +241,10 @@ pub fn run(product: impl Product) -> ! {
             println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             std::process::exit(code);
         }
+        Cmd::SimulateInside => match simulate::inside(&product) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => die(&e),
+        },
         Cmd::HashPassword => {
             let mut s = String::new();
             std::io::stdin().read_to_string(&mut s).expect("read stdin");

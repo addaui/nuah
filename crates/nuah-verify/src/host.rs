@@ -30,6 +30,18 @@ pub struct Setup<'a> {
     pub composition: &'a Composition,
     pub packages: Vec<PathBuf>,
     pub people: &'a BTreeMap<String, Person>,
+    /// Only a simulation gives these answers; any other Host says that it cannot.
+    pub outside: &'a [crate::suite::Answer],
+}
+impl Setup<'_> {
+    fn no_outside(&self) -> Result<(), NoStart> {
+        match self.outside.is_empty() {
+            true => Ok(()),
+            false => Err(NoStart::Unavailable(
+                "answers from outside are given in a simulation only".into(),
+            )),
+        }
+    }
 }
 
 pub enum NoStart {
@@ -99,6 +111,10 @@ impl LetsIn {
         Some(Identity::new(name, name, &roles))
     }
 }
+/// Their sign-in, for a Host that puts it in the place of the one a Profile chose.
+pub fn made_up_auth(people: &BTreeMap<String, Person>) -> Arc<dyn Auth> {
+    Arc::new(LetsIn(people.clone()))
+}
 impl Auth for LetsIn {
     fn name(&self) -> &str {
         MADE_UP
@@ -118,6 +134,7 @@ impl Auth for LetsIn {
 }
 
 fn distribution(s: &Setup) -> Result<Distribution, NoStart> {
+    s.no_outside()?;
     Boundary::check().map_err(NoStart::Unavailable)?;
     let mut plugins: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(AdapterMemory),
@@ -301,6 +318,7 @@ impl Host for NodeHost {
         }
     }
     fn start(&self, s: &Setup) -> Result<Box<dyn Running>, NoStart> {
+        s.no_outside()?;
         let gone = |e: String| NoStart::Unavailable(format!("the Host on node: {e}"));
         let mut child = Ended(
             Command::new("node")

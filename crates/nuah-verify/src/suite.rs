@@ -3,7 +3,7 @@
 //! and which result is expected; `forbidden` holds what must not have happened. Nothing in it is read by the runtime.
 
 use nuah_kernel::Category;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,11 +23,38 @@ pub struct Suite {
     pub people: BTreeMap<String, Vec<String>>,
     pub compositions: BTreeMap<String, Composition>,
     pub scenarios: Vec<Scenario>,
+    /// What services outside answer in a simulation. Nothing else is answered.
+    #[serde(default)]
+    pub outside: Vec<Answer>,
     /// The digest of the file, and where its relative paths start.
     #[serde(skip)]
     pub digest: String,
     #[serde(skip)]
     pub dir: PathBuf,
+}
+
+/// One answer of a service outside, instead of the service.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub method: String,
+    pub url: String,
+    pub is: Origin,
+    /// Who looked at it and when, or what it was cleaned of. It is part of the evidence.
+    pub reviewed: String,
+    pub status: u16,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body: Value,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Somebody wrote what the service would say.
+    Fake,
+    /// The service said it once, and what was private was taken out.
+    Replay,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -149,6 +176,9 @@ impl Suite {
         }
         if self.scenarios.is_empty() {
             return Some("there is no scenario".into());
+        }
+        if let Some(a) = self.outside.iter().find(|a| a.reviewed.trim().is_empty()) {
+            return Some(format!("nobody reviewed what {} answers", a.url));
         }
         let missing = self
             .compositions

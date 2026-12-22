@@ -83,6 +83,8 @@ impl Base {
     }
 }
 
+const NOT_SIMULATED: &str = "simulation_missing";
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Plan {
     plan: String,
@@ -103,6 +105,9 @@ struct Plan {
     /// The last tried backup, when there is one.
     #[serde(default)]
     rehearsal: Value,
+    /// The last simulation, when it was of this plan.
+    #[serde(default)]
+    simulation: Value,
     widens_authority: bool,
     rule: Approval,
     approved: Option<Approved>,
@@ -115,7 +120,7 @@ impl Plan {
             "format": 1, "plan": self.plan, "state": if self.approved.is_some() { "approved" } else { "proposed" }, "ready": self.problems.is_empty(),
             "change": self.change, "why": self.why, "base": self.base, "at": self.at, "expires": self.at + PLAN_LASTS, "initiator": self.initiator,
             "approval": {"rule": self.rule, "by": self.approved}, "recovered_from": self.recovered_from, "problems": self.problems, "accepts": self.accepts,
-            "impact": self.impact, "rehearsal": self.rehearsal, "widens_authority": self.widens_authority,
+            "impact": self.impact, "rehearsal": self.rehearsal, "simulation": self.simulation, "widens_authority": self.widens_authority,
             "activation": {"mode": "restart", "availability": "The instance stops answering while it restarts. Work under way is stopped."},
         })
     }
@@ -476,8 +481,19 @@ impl ProfileStore {
             &candidate,
             &lock,
         ));
+        let plan = id.trim_start_matches("sha256:")[..32].to_string();
+        // like a rehearsal: a way out of trouble does not wait for one
+        let (simulation, held) = self.simulation(&plan, policy.simulated_with.as_deref());
+        if let (Some(cases), false, None) = (&policy.simulated_with, held, recovered_from) {
+            problems.push(Problem {
+                code: NOT_SIMULATED.into(),
+                plugins: vec![],
+                message: format!("This instance asks for a simulation of every change with the reviewed cases {cases}, and there is none of this change that held. Make one with `simulate`."),
+                details: Value::Null,
+            });
+        }
         Ok(Plan {
-            plan: id.trim_start_matches("sha256:")[..32].into(),
+            plan,
             at: now(),
             change: kind.into(),
             why,
@@ -485,6 +501,7 @@ impl ProfileStore {
             widens_authority: impact.widens_authority() || !accepts.is_empty(),
             impact: json!(impact),
             rehearsal: rehearsal.map_or(Value::Null, |r| json!({"at": r.at, "taken_at": r.backup.taken_at, "passed": r.passed, "still_holds": proved, "results": r.results})),
+            simulation: simulation.map_or(Value::Null, |s| json!({"at": s.at, "passed": s.passed, "cases": s.cases, "scenarios": s.report["scenarios"]})),
             candidate,
             lock,
             initiator: who.clone(),
@@ -495,6 +512,14 @@ impl ProfileStore {
             rule: policy.approval,
             approved: None,
         })
+    }
+
+    /// A plan as anybody may see it, with the choices before and after it.
+    pub(crate) fn both(&self, change: &Change, who: &Actor) -> Result<(Value, Profile, Profile)> {
+        let now_is = self.now(false, "file", &[]).map_err(Error::internal)?;
+        let plan = self.work_out(change, who, &now_is)?;
+        let view = plan.view();
+        Ok((view, now_is.profile.unwrap_or_default(), plan.candidate))
     }
 
     /// Work out a change without keeping or writing anything.
