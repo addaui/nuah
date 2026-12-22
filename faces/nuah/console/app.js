@@ -45,7 +45,7 @@ function ask(title, fields, okLabel) {
 }
 function review(title, node, okLabel) {
   return new Promise((resolve) => {
-    const dlg = $("dlg"); $("dlg-title").textContent = title; $("dlg-ok").textContent = okLabel; $("dlg-body").replaceChildren(node);
+    const dlg = $("dlg"); $("dlg-title").textContent = title; $("dlg-ok").textContent = okLabel; $("dlg-cancel").hidden = okLabel === "Close"; $("dlg-body").replaceChildren(node);
     const done = (v) => { dlg.close(); resolve(v); };
     $("dlg-form").onsubmit = (e) => { e.preventDefault(); done(true); };
     $("dlg-cancel").onclick = () => done(false);
@@ -57,22 +57,46 @@ function review(title, node, okLabel) {
 // ---- tabs ----
 let TAB = null;
 function tabs() {
-  const list = [["overview", "Overview", true], ["config", "Plugins and settings", allowed("console.profile.get")], ["history", "History", allowed("console.history")], ["auth", "Sign-in", allowed("console.auth.switch")], ["accounts", "Accounts", allowed("auth.account.list")], ["ops", "Operations", true], ["live", "Live", true]].filter((t) => t[2]);
-  $("tabs").replaceChildren(...list.map(([id, label]) => h("button", { role: "tab", "aria-selected": String(TAB === id), "data-tab": id, onclick: () => go(id) }, label)));
-  for (const [id] of [["overview"], ["config"], ["history"], ["auth"], ["accounts"], ["ops"], ["live"]]) $("tab-" + id).hidden = id !== TAB;
+  const TABS = [["overview", "Overview", true], ["config", "Plugins and settings", allowed("console.profile.get")], ["history", "History", allowed("console.history")], ["auth", "Sign-in", allowed("console.auth.switch")], ["accounts", "Accounts", allowed("auth.account.list")], ["places", "From plugins", places().length + deeds().length > 0], ["personal", "Added by you", allowed("personal.list")], ["inspect", "Inspection", allowed("inspect.overview")], ["ops", "Operations", true], ["live", "Live", true]];
+  const list = TABS.filter((t) => t[2]);
+  $("tabs").replaceChildren(...list.map(([id, label]) => h("button", { role: "tab", "aria-selected": String(TAB === id), "data-tab": id, id: "t-" + id, "aria-controls": "tab-" + id, tabindex: TAB === id ? "0" : "-1", onclick: () => go(id) }, label)));
+  for (const [id] of TABS) { $("tab-" + id).hidden = id !== TAB; $("tab-" + id).setAttribute("aria-labelledby", "t-" + id); }
+  return list.map((t) => t[0]);
 }
 function go(id) {
   if (TAB === "config" && id !== "config" && dirty()) { if (!confirm("You have unsaved changes on Plugins and settings. Leave anyway?")) return; }
   TAB = id; try { history.replaceState(null, "", "#" + id); } catch {}
-  tabs();
-  if (id === "config") config(); if (id === "accounts") accounts(); if (id === "auth") authTab(); if (id === "history") historyTab();
+  tabs(); fillTab();
 }
+function fillTab() {
+  const fill = { config, accounts, auth: authTab, history: historyTab, places: placesTab, personal: personalTab, inspect: inspectTab }[TAB];
+  if (fill) fill();
+}
+// the arrow keys move between tabs, as in any tab list
+$("tabs").addEventListener("keydown", (e) => {
+  const way = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!way) return;
+  const all = [...$("tabs").children], n = all.indexOf(document.activeElement); if (n < 0) return;
+  const rtl = getComputedStyle($("tabs")).direction === "rtl" ? -1 : 1;
+  go(all[(n + way * rtl + all.length) % all.length].dataset.tab);
+  const now = $("t-" + TAB); if (now) now.focus();
+});
 
+// Take away what was shown: the next person, or nobody, has no business with it.
+function wipe() {
+  C = null; P = {}; problems = [];
+  for (const id of ["config", "bindings", "more", "accounts", "auth", "history-now", "plans", "revisions", "plugins", "points", "summary", "events", "ops", "pulse", "config-path"]) $(id).replaceChildren();
+  $("notice").hidden = $("config-notice").hidden = $("savebar").hidden = true;
+  if ($("dlg").open) $("dlg").close();
+  forget();
+}
 async function load() {
-  D = await (await fetch("/link/describe", { credentials: "same-origin" })).json();
+  const was = D && D.who && D.who.subject;
+  try { D = await (await fetch("/link/describe", { credentials: "same-origin" })).json(); } catch { $("offline").hidden = false; setTimeout(load, 3000); return; }
+  $("offline").hidden = true;
   const signedIn = !!D.who;
-  // An instance whose app has no sign-in lets everyone in as the Owner; the console is for the administrator, who proves it with the admin password.
-  const needAdmin = signedIn && !allowed("console.profile.get") && !!(D.operations["auth.sign_in"] && D.operations["auth.sign_in"].allowed !== false);
+  if (was !== (D.who && D.who.subject)) wipe();
+  // An instance whose app has no sign-in lets everyone in as the Owner; the administrator proves it with the admin password. Somebody who signed in sees what their own rights reach.
+  const needAdmin = signedIn && D.who.subject === "owner" && !allowed("console.profile.get") && !!(D.operations["auth.sign_in"] && D.operations["auth.sign_in"].allowed !== false);
   $("signin").hidden = signedIn && !needAdmin; $("app").hidden = !signedIn || needAdmin; $("out").hidden = !signedIn;
   $("signin-note").textContent = needAdmin ? "The app on this instance has no sign-in, so you are the Owner. The console is for the administrator: enter the administrator password." : "";
   if (needAdmin) { $("err").textContent = ""; stop(); return; }
@@ -80,9 +104,9 @@ async function load() {
   if (!signedIn) { $("err").textContent = D.operations["auth.sign_in"] ? "" : "This core has no sign-in."; stop(); return; }
   overview(); renderOps(); connect();
   const want = location.hash.slice(1);
-  TAB = ["overview", "config", "auth", "accounts", "ops", "live"].includes(want) ? want : "overview";
-  tabs();
-  if (TAB === "config") config(); if (TAB === "accounts") accounts(); if (TAB === "auth") authTab(); if (TAB === "history") historyTab();
+  TAB = want;
+  if (!tabs().includes(want)) { TAB = "overview"; tabs(); }
+  fillTab();
   notice();
 }
 
@@ -153,8 +177,9 @@ function renderOps() {
 function connect() {
   stop();
   es = new EventSource("/pulse");
-  es.addEventListener("ready", () => ($("live").dataset.s = "live"));
-  es.onerror = () => ($("live").dataset.s = "down");
+  es.addEventListener("ready", () => { $("live").dataset.s = "live"; $("offline").hidden = true; });
+  es.onerror = () => { $("live").dataset.s = "down"; $("offline").hidden = false; };
+  es.addEventListener("personal.changed", () => { if (TAB === "personal") personalTab(); });
   es.addEventListener("closed", () => load());
   for (const kind of [...Object.keys(D.events || {}), "reset"]) es.addEventListener(kind, (ev) => {
     const line = new Date().toLocaleTimeString() + "  " + kind + "  " + (ev.data.length > 160 ? ev.data.slice(0, 160) + "…" : ev.data) + "\n";
@@ -242,7 +267,8 @@ async function historyTab() {
     p.out_of_date.length ? null : h("button", { onclick: () => act(async () => carryOut((await call("console.change.show", { plan: p.plan })).output, "Save this change?")) }, "Look at it"))));
   $("revisions").replaceChildren(...past.revisions.map((r) => h("div", { class: "plugin" }, h("div", { class: "head" }, h("span", { class: "name" }, "Version " + r.revision), h("span", { class: "chip" }, r.revision === 1 && r.source === "file" ? "As first found" : SOURCE[r.source] || r.source), r.revision === s.chosen.revision ? h("span", { class: "chip" }, "chosen now") : null),
     h("div", { class: "desc" }, when(r.at) + ", " + (r.initiator.display || r.initiator.subject) + (r.approved && r.approved.by.subject !== r.initiator.subject ? ", approved by " + (r.approved.by.display || r.approved.by.subject) : "") + (r.why.length ? ". " + r.why.join(". ") : "")),
-    r.revision === s.chosen.revision || !allowed("console.change.plan") ? null : h("button", { onclick: () => act(async () => carryOut((await call("console.change.plan", { go_back: r.revision })).output, "Go back to version " + r.revision + "?")) }, "Go back to this"))));
+    r.revision === s.chosen.revision || !allowed("console.change.plan") ? null : h("button", { onclick: () => act(async () => carryOut((await call("console.change.plan", { go_back: r.revision })).output, "Go back to version " + r.revision + "?")) }, "Go back to this"),
+    r.revision === s.chosen.revision || !allowed("console.compare") ? null : h("button", { onclick: () => differs(r.revision).catch((e) => (err.textContent = say(e))) }, "What differs from now"))));
 }
 
 // ---- sign-in (ADR 0085): how people sign in, with every option and what each means ----
@@ -297,6 +323,7 @@ async function config() {
   if (!allowed("console.profile.get")) return;
   $("restartbar").hidden = true;
   try { C = (await call("console.profile.get", {})).output; } catch (e) { $("config").textContent = say(e); return; }
+  C.saved = structuredClone(C.profile);
   $("config-notice").hidden = !C.notice; $("config-notice").textContent = C.notice || "";
   $("config-path").textContent = "Saved in " + C.path + (C.load_error ? " (it could not be read: " + C.load_error + ")" : "") + ". Changes take effect after a restart.";
   P = {};
@@ -333,7 +360,8 @@ function changes() {
     if (wasOn !== nowOn) list.push({ id: p.id, what: nowOn ? "switched on" : "switched off", before: was, after: now });
     else if (!same(was && was.settings, now && now.settings)) list.push({ id: p.id, what: "settings changed", before: was && was.settings, after: now && now.settings });
   }
-  if (!same(C.profile.bindings || {}, d.bindings || {})) list.push({ id: "(choices)", what: "which plugin fills a Port changed", before: C.profile.bindings, after: d.bindings });
+  for (const [k, what] of [["bindings", "which plugin fills a Port"], ["imports", "which plugin serves another"], ["limits", "limits"], ["points", "what happens at extension points"], ["hook_order", "the order of Hooks"]])
+    if (!same(C.saved[k] || {}, d[k] || {})) list.push({ id: "(choices)", what: what + " changed", before: C.saved[k], after: d[k] });
   return list;
 }
 const dirty = () => changes().length > 0;
@@ -349,6 +377,53 @@ function choices() {
   return out;
 }
 
+// ---- choices that belong to no single plugin ----
+const FAIL = { stop: "Stop the work and say why", report: "Go on, and tell who asked", skip: "Go on, and only log it" };
+function put(k, name, value) {
+  const all = { ...(C.profile[k] || {}) };
+  if (value == null || (typeof value === "object" && !Object.keys(value).length)) delete all[name]; else all[name] = value;
+  if (Object.keys(all).length || C.saved[k]) C.profile[k] = all; else delete C.profile[k];
+  touch();
+}
+function moreChoices(d) {
+  const out = [], on = C.plugins.filter((p) => P[p.id].enabled), running = new Set(on.map((p) => p.id));
+  const line = (id, text, input, help) => h("div", { class: "field" }, h("label", { for: id }, text), Object.assign(input, { id }), help ? h("div", { class: "help", dir: "auto" }, help) : null);
+  const usual = C.limits, l = { ...usual, ...(d.limits || {}), transaction: { ...usual.transaction, ...((d.limits || {}).transaction || {}) } };
+  const limit = (group, unit, text, help) => {
+    const now = (l[group] || {})[unit];
+    const input = h("input", { type: "number", min: "1", step: "1", value: now ?? "", placeholder: "no end" });
+    input.addEventListener("change", () => put("limits", group, { ...((C.profile.limits || {})[group] || {}), [unit]: input.value === "" ? null : Number(input.value) }));
+    return line(`limit-${group}-${unit}`, text, input, help);
+  };
+  const size = h("input", { type: "number", min: "1", step: "1", value: l.output_bytes ?? "", placeholder: String(usual.output_bytes) });
+  size.addEventListener("change", () => put("limits", "output_bytes", size.value === "" ? null : Number(size.value)));
+  out.push(h("h3", {}, "The most one call may take"), h("div", { class: "settings" }, limit("transaction", "ms", "Work inside the instance, in milliseconds"), limit("transaction", "calls", "Calls made inside it"), limit("outbound", "ms", "Work that reaches outside, in milliseconds", "Empty means no end."), limit("outbound", "calls", "Calls made inside that"), line("limit-size", "Size of an answer, in bytes", size)));
+  const imports = on.flatMap((p) => Object.entries(p.imports || {}).map(([alias, i]) => ({ p, alias, i, fits: i.fits.filter((id) => running.has(id)), now: ((d.imports || {})[p.id] || {})[alias] || [] }))).filter((x) => x.fits.length > 1 || x.now.length);
+  if (imports.length) out.push(h("h3", {}, "Which plugin serves another"), h("div", { class: "settings" }, imports.map(({ p, alias, i, fits, now }) => {
+    const all = [...new Set([...now, ...fits])];
+    const sel = h("select", {}, h("option", { value: "" }, fits.length > 1 ? "(choose)" : "(the only one that fits)"), all.map((id) => h("option", { value: id, selected: now[0] === id }, id + (fits.includes(id) ? "" : " (not running)"))));
+    // what already belongs to the other one stays with it: it is kept behind the new first choice
+    sel.addEventListener("change", () => put("imports", p.id, Object.fromEntries(Object.entries({ ...((C.profile.imports || {})[p.id] || {}), [alias]: sel.value ? [sel.value, ...now.filter((x) => x !== sel.value)] : null }).filter(([, v]) => v))));
+    return line(`import-${p.id}-${alias}`, `${nameOf(p.id)} gets ${alias} from`, sel, "New work goes there. What already belongs to another stays with it." + (i.optional ? " It also works without." : ""));
+  })));
+  const points = on.flatMap((p) => (p.defines || []).map((x) => ({ ...x, from: on.filter((q) => (q.provides || []).includes(x.name)).map((q) => q.id), now: (d.points || {})[x.name] || {} }))).filter((x) => (x.may || []).length || x.from.length || (x.now.needs || []).length);
+  if (points.length) out.push(h("h3", {}, "Where plugins ask others"), h("div", { class: "settings" }, points.map((x) => {
+    const set = (more) => { const v = { ...((C.profile.points || {})[x.name] || {}), ...more }; for (const k of Object.keys(v)) if (v[k] == null || !v[k].length) delete v[k]; put("points", x.name, v); };
+    const modes = [...new Set([...(x.may || []), x.on_failure])], sel = h("select", {}, h("option", { value: "" }, "As its owner says: " + FAIL[x.on_failure].toLowerCase()), modes.map((m) => h("option", { value: m, selected: x.now.on_failure === m }, FAIL[m] || m)));
+    sel.addEventListener("change", () => set({ on_failure: sel.value || null }));
+    const needs = new Set(x.now.needs || []);
+    return h("div", {}, line("point-" + x.name, x.name + ": when one that is asked fails", sel, x.description), [...new Set([...x.from, ...needs])].map((id) => h("label", { class: "inline" }, h("input", { type: "checkbox", checked: needs.has(id), onchange: (e) => { if (e.target.checked) needs.add(id); else needs.delete(id); set({ needs: [...needs] }); } }), ` Must not work without ${id}`)));
+  })));
+  const order = { ...(d.hook_order || {}) };
+  for (const x of problems) if (x.code === "hook_conflict") order[x.details.operation] = [...new Set([...(order[x.details.operation] || []), ...x.plugins])];
+  if (Object.keys(order).length) out.push(h("h3", {}, "Who comes first"), ...Object.entries(order).map(([op, list]) => {
+    const move = (n, by) => { const next = [...list]; next.splice(n + by, 0, ...next.splice(n, 1)); put("hook_order", op, next); $("more").replaceChildren(...moreChoices(draft())); const b = document.querySelector(`[data-order="${CSS.escape(op)} ${n + by}"]`); if (b) b.focus(); };
+    const chosen = !!(d.hook_order || {})[op];
+    return h("div", { class: "settings" }, h("div", {}, h("code", {}, op), chosen ? "" : " needs an order"), h("ol", {}, list.map((id, n) => h("li", {}, id + " ", n ? h("button", { "data-order": `${op} ${n}`, "aria-label": `Move ${id} up`, onclick: () => move(n, -1) }, "Up") : h("button", { "data-order": `${op} 0`, "aria-label": `Move ${id} down`, onclick: () => move(0, 1) }, "Down")))), chosen ? null : h("button", { onclick: () => { put("hook_order", op, list); drawConfig(); } }, "Use this order"));
+  }));
+  return out;
+}
+
 function drawConfig() {
   const q = $("config-find").value.trim().toLowerCase(), onlyOn = $("config-active").checked, kind = $("config-class").value;
   // Never rebuild the cards under someone who is typing in one of them.
@@ -359,6 +434,7 @@ function drawConfig() {
     sel.addEventListener("change", () => { C.profile.bindings = { ...(C.profile.bindings || {}) }; if (sel.value) C.profile.bindings[port] = sel.value; else delete C.profile.bindings[port]; touch(); });
     return h("div", { class: "toolbar" }, h("code", {}, port), sel);
   }));
+  if (!$("more").contains(document.activeElement)) $("more").replaceChildren(...moreChoices(d));
   if (!keepFocus) {
     const groups = new Map();
     for (const p of C.plugins) {
@@ -399,7 +475,8 @@ function card(p) {
   const draw = () => { body.replaceChildren(); if (st.enabled && (schemaHasFields(p) || st.settings)) { if (!st.form) st.form = SettingsForm.build(p.settings_schema || {}, st.settings, touch); body.append(st.form.el); } };
   body = h("div", {});
   const el = h("div", { class: "plugin", "data-id": p.id },
-    h("div", { class: "head" }, h("label", { class: "switch" }, sw, h("i", {})), h("span", { class: "name" }, nameOf(p.id)), h("span", { class: "chip " + classOf(p), title: (p.class && p.class.reasons || []).join("; ") || "Only adds what people see and do" }, classOf(p)), h("span", { class: "chip" }, p.kind + " " + p.version), p.quality && p.quality !== "reference" ? h("span", { class: "chip" }, p.quality) : null),
+    h("div", { class: "head" }, h("label", { class: "switch" }, sw, h("i", {})), h("span", { class: "name" }, nameOf(p.id)), h("span", { class: "chip " + classOf(p), title: (p.class && p.class.reasons || []).join("; ") || "Only adds what people see and do" }, classOf(p)), h("span", { class: "chip" }, p.kind + " " + p.version), p.quality && p.quality !== "reference" ? h("span", { class: "chip" }, p.quality) : null,
+      (entryOf(p.id) || {}).enabled && allowed("console.change.preview") ? h("button", { class: "link small", onclick: async () => { try { await review("Without " + p.id, whatItDoes((await call("console.change.preview", { without: p.id })).output), "Close"); } catch (e) { await review("Without " + p.id, h("p", { class: "err" }, say(e)), "Close"); } } }, "What if it were off?") : null),
     p.description ? h("div", { class: "desc" }, p.description) : null, needs.length ? h("div", { class: "needs" }, needs.join(" · ")) : null,
     h("div", { class: "msgs" }), body);
   draw(); markCard(el);
@@ -408,7 +485,7 @@ function card(p) {
 function bar() {
   const list = changes(), errs = formErrors(), bad = problems.length || errs.length;
   $("savebar").hidden = !list.length;
-  $("save-count").textContent = list.length + (list.length === 1 ? " unsaved change" : " unsaved changes") + ": " + list.map((c) => c.id).join(", ");
+  $("save-count").textContent = list.length + (list.length === 1 ? " unsaved change" : " unsaved changes") + ": " + list.map((c) => c.id === "(choices)" ? c.what : c.id).join(", ");
   $("save-problems").textContent = bad ? "  " + (errs[0] || problems[0].message) : "";
   $("config-save").disabled = !!bad;
 }
@@ -454,4 +531,3 @@ $("config-restart").addEventListener("click", async () => {
   btn.disabled = false;
 });
 window.addEventListener("beforeunload", (e) => { if (C && TAB === "config" && dirty()) { e.preventDefault(); e.returnValue = ""; } });
-load();

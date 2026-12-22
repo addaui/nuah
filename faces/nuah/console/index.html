@@ -9,6 +9,7 @@
 <body>
 <header class="top"><strong class="brand">Nuah console</strong><span id="who" class="muted"></span><span class="grow"></span><button id="out" hidden>Sign out</button></header>
 <main>
+  <div id="offline" class="banner warn" role="status" hidden>The connection was lost. What you see may be out of date. Trying again…</div>
   <section id="signin" hidden><h1>Sign in</h1><p id="signin-note" class="muted"></p><form id="form"><label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false"></label><label>Password<input name="password" type="password" autocomplete="current-password"></label><button class="primary">Sign in</button><span id="err" class="err" role="alert"></span></form></section>
   <section id="app" hidden>
     <nav id="tabs" role="tablist" aria-label="Console sections"></nav>
@@ -26,6 +27,7 @@
       <p class="muted" id="config-path"></p>
       <div class="toolbar"><input id="config-find" type="search" placeholder="Find a plugin" aria-label="Find a plugin"><label class="inline"><input id="config-active" type="checkbox"> Only plugins that are on</label><select id="config-class" aria-label="Show"><option value="all">All plugins</option><option value="platform">Platform</option><option value="feature">Features</option></select></div>
       <div id="bindings"></div>
+      <details id="more-box"><summary>Limits, order and other choices</summary><div id="more"></div></details>
       <div id="config"></div>
       <div id="savebar" class="savebar" hidden>
         <div><strong id="save-count"></strong><span id="save-problems" class="err"></span></div>
@@ -52,6 +54,24 @@
       <div id="accounts"></div><div id="acct-err" class="err" role="alert"></div>
     </div>
 
+    <div id="tab-places" class="tab" role="tabpanel" hidden>
+      <div class="split"><div><h2 class="flush">From plugins</h2><div id="place-list"></div><div id="place-actions"></div></div><div id="place-view"></div></div>
+    </div>
+
+    <div id="tab-personal" class="tab" role="tabpanel" hidden>
+      <h2 class="flush">Added by you</h2><p class="muted">Only you see these. Each can do only what you agreed to, with your own rights.</p>
+      <div id="personal"></div><div id="personal-result"></div>
+      <h2>Add something</h2><label>Paste its text (personal/1)<textarea id="personal-new" rows="6" spellcheck="false"></textarea></label>
+      <div class="bar"><button id="personal-add" class="primary">Look at it</button><span id="personal-err" class="err" role="alert"></span></div>
+    </div>
+
+    <div id="tab-inspect" class="tab" role="tabpanel" hidden>
+      <div id="inspect-over"></div>
+      <div class="toolbar"><input id="inspect-find" type="search" placeholder="Find a part" aria-label="Find a part"><select id="inspect-kind" aria-label="Kind"><option value="">Everything</option></select><button id="inspect-again">Read again</button></div>
+      <div class="split"><div id="inspect-list"></div><div id="inspect-part"></div></div>
+      <h2>Recent requests</h2><div class="split"><div id="inspect-recent"></div><div id="inspect-trace"></div></div>
+    </div>
+
     <div id="tab-ops" class="tab" role="tabpanel" hidden>
       <div class="toolbar"><input id="find" type="search" placeholder="Filter operations" aria-label="Filter operations"></div>
       <div id="ops"></div>
@@ -65,5 +85,6 @@
 <dialog id="dlg"><form method="dialog" id="dlg-form"><h2 id="dlg-title" class="flush"></h2><div id="dlg-body"></div><div class="bar end"><button value="cancel" id="dlg-cancel" type="button">Cancel</button><button value="ok" id="dlg-ok" class="primary">OK</button></div></form></dialog>
 <script src="form.js"></script>
 <script src="app.js"></script>
+<script src="look.js"></script>
 </body>
 </html>

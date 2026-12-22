@@ -246,10 +246,13 @@ pub fn compare_profiles(
             });
         }
     }
-    let (b, a) = (
-        serde_json::to_value(base).unwrap_or_default(),
-        serde_json::to_value(candidate).unwrap_or_default(),
-    );
+    let whole = |p: &Profile| {
+        let mut v = serde_json::to_value(p).unwrap_or_default();
+        // left out of the file while they are as delivered: that is not a difference
+        v["limits"] = json!(p.limits);
+        v
+    };
+    let (b, a) = (whole(base), whole(candidate));
     for choice in [
         "bindings",
         "imports",

@@ -75,6 +75,11 @@ impl Plugin for Console {
             "description": "A generic Face that shows the Core's Operations and health, and lets an administrator change the configuration",
             "requires": {"plugins": ["@nuah/http"], "capabilities": ["shell"]},
             "face": "console",
+            "offers": {
+                "areas": ["administration"], "openers": true,
+                "views": ["nuah/value@1", "nuah/list@1", "nuah/checks@1", "nuah/metrics@1"],
+                "slots": {"administration.actions": {"results": ["none"]}}
+            },
             "permissions": {
                 "console.inspect": {"description": "See the configuration, its history and what runs, without secrets", "default": ["admin"]},
                 "console.propose": {"description": "Plan a change of plugins, grants or settings, for somebody to approve", "default": ["admin"]},

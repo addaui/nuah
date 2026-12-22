@@ -33,11 +33,20 @@ pub struct Budget {
 #[serde(default, deny_unknown_fields)]
 pub struct WorkLimits {
     /// A Query, a Command or a batch of a Listener: each holds a transaction open.
+    #[serde(deserialize_with = "transaction")]
     pub transaction: Budget,
     /// An outbound Operation holds none and may work for long, so by default it has no end.
     pub outbound: Budget,
     /// The size of an answer, in bytes of JSON.
     pub output_bytes: u64,
+}
+/// A number that is not mentioned keeps what is delivered; only `null` takes a limit away.
+fn transaction<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Budget, D::Error> {
+    use serde::de::Error as _;
+    let mut whole = json!(WorkLimits::default().transaction);
+    let said = serde_json::Map::<String, Value>::deserialize(d)?;
+    whole.as_object_mut().expect("a budget").extend(said);
+    serde_json::from_value(whole).map_err(D::Error::custom)
 }
 impl Default for WorkLimits {
     fn default() -> Self {

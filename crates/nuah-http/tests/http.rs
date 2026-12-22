@@ -13,8 +13,9 @@ impl Plugin for Echo {
         serde_json::from_value(json!({"id":"@test/echo","version":"1","namespaces":["echo"],"resources":["echo.item"],
             "openers":[{"id":"echo.open","label":{"en":"Say it"},"resource":"echo.item","operation":"echo.say","args":{"text":"$ref.id"}}],
             "requires":{"capabilities":["emit"]},
-            "events":{"echo.noted":{}},
+            "events":{"echo.noted":{}}, "permissions":{"echo.keep":{"default":["admin"]}},
             "operations":{"echo.say":{"kind":"query","input":{"type":"object","properties":{"text":{"type":"string"}}}},
+                "echo.kept":{"kind":"query","permission":"echo.keep"},
                 "echo.note":{"kind":"command","input":{"type":"object"}},
                 "echo.wave":{"kind":"command","input":{"type":"object"}}}})).unwrap()
     }
@@ -23,6 +24,7 @@ impl Plugin for Echo {
         b.op("echo.say", |tx, i| {
             Ok(json!({"text": i["text"], "who": tx.who().subject}))
         });
+        b.op("echo.kept", |_, _| Ok(json!({})));
         b.op("echo.note", |tx, _| {
             let me = tx.who().subject.clone();
             tx.emit("echo.noted", Audience::subject(&me), json!({}))?;
@@ -1533,5 +1535,41 @@ fn a_face_named_without_its_trailing_slash_is_sent_to_it() {
         get_text(&format!("http://127.0.0.1:{port}/faces/console/")).1,
         "CONSOLE"
     );
+    services.stop();
+}
+
+#[test]
+fn a_face_and_a_direct_client_are_refused_alike() {
+    let port = free_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let (core, services) = start(port);
+    let login = json!({"username": "alice", "password": "pw"});
+    let signed = post(&base, "auth.sign_in", login, None, None).1;
+    let token = signed["output"]["token"].as_str().unwrap();
+    let ask = |face: Option<&str>| {
+        let mut r = agent()
+            .post(&format!("{base}/link/call/echo.kept"))
+            .header("Content-Type", "application/json")
+            .header("Authorization", &format!("Bearer {token}"));
+        if let Some(f) = face {
+            r = r.header("X-Nuah-Face", f);
+        }
+        let mut res = r.send("{}").unwrap();
+        let v: Value = res.body_mut().read_json().unwrap();
+        (res.status().as_u16(), v["error"].clone())
+    };
+    assert_eq!(ask(None).0, 400, "every client says what it is");
+    let direct = ask(Some("a-script"));
+    assert_eq!((direct.0, &direct.1["category"]), (403, &json!("denied")));
+    assert_eq!(ask(Some("console")), direct);
+    let inside = core
+        .call_as(
+            &Identity::new("alice", "alice", &["member"]),
+            "echo.kept",
+            json!({}),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(json!(inside.message), direct.1["message"]);
     services.stop();
 }

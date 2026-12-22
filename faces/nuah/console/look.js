@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+"use strict";
+// What plugins bring to the console, what a person added for themselves, and a look into the instance. Every word a plugin wrote is put in as
+// text, never as markup, and every answer comes from an Operation that asks again whether this person may.
+
+const LANGS = [...(navigator.languages || []), "en"].map((l) => l.split("-")[0]);
+const label = (l) => { const of = LANGS.find((x) => l && l[x]); return h("span", { dir: "auto", lang: of || null }, (l && l[of]) || ""); };
+const plain = (v) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
+const isRef = (v) => v && typeof v === "object" && !Array.isArray(v) && typeof v.kind === "string" && typeof v.id === "string" && Object.keys(v).every((k) => ["kind", "id", "scope", "version"].includes(k));
+
+// Fill a place with what comes back. A later question for the same place wins; a refusal or a lost connection is said where the answer would be.
+const asked = new WeakMap();
+async function into(place, work) {
+  const mine = {}; asked.set(place, mine);
+  place.setAttribute("aria-busy", "true");
+  const slow = setTimeout(() => asked.get(place) === mine && place.replaceChildren(h("p", { class: "muted", role: "status" }, "Loading…")), 200);
+  let made;
+  try { made = await work(); } catch (e) { made = trouble(e, () => into(place, work)); }
+  clearTimeout(slow);
+  if (asked.get(place) !== mine) return;
+  place.removeAttribute("aria-busy"); place.replaceChildren(...[made].flat());
+}
+function trouble(e, again) {
+  const text = e instanceof TypeError ? "The instance cannot be reached." : e.category === "denied" || e.category === "unauthenticated" ? "You may not see this. " + say(e) : e.reason === "inspect.stale" ? "The instance was started again since. Read it from the beginning." : say(e);
+  return h("div", { class: "banner bad", role: "alert" }, h("span", { dir: "auto" }, text), " ", h("button", { onclick: again }, "Try again"));
+}
+
+// ---- how an answer is shown, by the view its owner named ----
+const listOf = (out, ...names) => { for (const n of names) if (Array.isArray(out && out[n])) return out[n]; return Array.isArray(out) ? out : null; };
+function cell(v, place) {
+  if (isRef(v)) return h("button", { class: "link", onclick: () => openRef(v, place) }, "Open");
+  if (Array.isArray(v) && v.every((x) => typeof x !== "object")) return h("span", { dir: "auto" }, v.join(", "));
+  return h("span", { dir: "auto" }, plain(v));
+}
+const nothing = () => h("p", { class: "muted" }, "Nothing here yet.");
+const VIEWS = {
+  "nuah/value@1": (out, place) => {
+    const rows = Object.entries(out && typeof out === "object" ? out : { value: out });
+    return rows.length ? h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("th", { scope: "row" }, k), h("td", {}, cell(v, place)))))) : nothing();
+  },
+  "nuah/list@1": (out, place) => {
+    const rows = listOf(out, "items", "nodes") || Object.values(out || {}).find(Array.isArray) || [];
+    if (!rows.length) return nothing();
+    const keys = [...new Set(rows.flatMap((r) => (r && typeof r === "object" ? Object.keys(r).filter((k) => r[k] != null) : ["value"])))].slice(0, 6);
+    return h("table", {}, h("thead", {}, h("tr", {}, keys.map((k) => h("th", { scope: "col" }, k)))),
+      h("tbody", {}, rows.map((r) => h("tr", {}, keys.map((k) => h("td", {}, cell(r && typeof r === "object" ? r[k] : r, place)))))));
+  },
+  "nuah/checks@1": (out) => {
+    const rows = listOf(out, "checks") || [];
+    const good = (s) => ["pass", "ok", "healthy", true].includes(s);
+    return rows.length ? rows.map((c) => { const s = c.status ?? c.state ?? c.ok; return h("div", { class: "check" }, h("span", { class: "chip " + (good(s) ? "good" : "warn") }, s === true ? "ok" : s === false ? "failed" : plain(s) || "unknown"), " ", h("strong", { dir: "auto" }, plain(c.name || c.id)), c.message ? h("span", { class: "muted", dir: "auto" }, " " + c.message) : null); }) : nothing();
+  },
+  "nuah/metrics@1": (out) => {
+    const rows = listOf(out, "metrics") || [];
+    return rows.length ? h("div", { class: "cards" }, rows.map((m) => h("div", { class: "stat" }, h("b", {}, plain(m.value) + (m.unit ? " " + m.unit : "")), h("span", { dir: "auto" }, plain(m.name || m.id))))) : nothing();
+  },
+};
+function shown(view, out, place) {
+  if (view && !VIEWS[view]) return [h("p", { class: "banner warn" }, "This console has no view called " + view + ", so these are the plain values."), VIEWS["nuah/value@1"](out, place)];
+  return VIEWS[view || "nuah/value@1"](out, place);
+}
+
+// Open a reference: the instance says what can open it for this person. It never becomes an address.
+function openRef(ref, place, preferred) {
+  const back = [...place.childNodes];
+  const home = h("button", { class: "link", onclick: () => place.replaceChildren(...back) }, "Back");
+  into(place, async () => {
+    const res = await fetch("/link/open", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Nuah-Face": "console" }, body: JSON.stringify({ ref, preferred }) });
+    const o = await res.json();
+    if (!res.ok) throw o.error || o;
+    if (o.state === "choose") return [home, h("p", {}, "Open with:"), o.openers.map((x) => h("button", { onclick: () => { place.replaceChildren(...back); openRef(ref, place, x.id); } }, label(x.label)))].flat();
+    if (o.state !== "open") return [home, h("p", { class: "muted" }, "Nothing here opens this. It is " + ref.kind + " " + ref.id + ".")];
+    const made = shown(o.view, (await call(o.operation, o.input || {})).output, place);
+    return [home, made].flat();
+  }).then(() => home.isConnected && home.focus());
+}
+
+// ---- places and actions of plugins ----
+const places = () => ((D && D.destinations) || []).filter((d) => d.area === "administration");
+const deeds = () => ((D && D.slots) || []).filter((s) => s.slot === "administration.actions");
+let PLACE = null;
+function placesTab() {
+  const all = places(), at = $("place-view");
+  $("place-list").replaceChildren(...(all.length ? all.map((d) => h("button", { class: "row", "aria-current": PLACE === d.id ? "true" : null, onclick: () => { PLACE = d.id; placesTab(); } }, label(d.label), h("span", { class: "muted" }, nameOf(d.plugin)))) : [h("p", { class: "muted" }, "No plugin brings a place here.")]));
+  $("place-actions").replaceChildren(...(deeds().length ? [h("h2", {}, "Actions"), ...deeds().map((s) => h("button", { onclick: () => act(s) }, label(s.label)))] : []));
+  const d = all.find((x) => x.id === PLACE);
+  if (!d) { PLACE = null; at.replaceChildren(all.length ? h("p", { class: "muted" }, "Choose a place.") : ""); return; }
+  into(at, async () => {
+    const o = D.operations[d.operation], missing = ((o.input && o.input.required) || []).filter((r) => !(d.args && r in d.args));
+    const head = h("h2", { class: "flush" }, label(d.label));
+    if (missing.length) return [head, opCard(d.operation, o)];
+    return [head, shown(d.view, (await call(d.operation, d.args || {})).output, at)].flat();
+  });
+}
+const effectText = (e) => e ? h("div", { class: "impact" }, e.changes ? h("div", { dir: "auto" }, h("strong", {}, "Changes: "), e.changes) : null, e.external ? h("div", { dir: "auto" }, h("strong", {}, "Outside: "), e.external) : null, e.recovery ? h("div", { class: "muted" }, "It " + (RECOVERY[e.recovery] || "is not known whether it can be taken back") + ".") : null) : h("p", { class: "muted" }, "Its plugin does not say what it changes.");
+async function act(s) {
+  const o = D.operations[s.operation], missing = ((o.input && o.input.required) || []).filter((r) => !(s.args && r in s.args));
+  if (missing.length) { $("place-view").replaceChildren(h("h2", { class: "flush" }, label(s.label)), opCard(s.operation, o)); return; }
+  if (!(await review((s.label && s.label.en) || s.operation, effectText(o.effects), "Do it"))) return;
+  into($("place-view"), async () => { await call(s.operation, s.args || {}); return h("p", { class: "banner ok", role: "status" }, "Done."); });
+}
+
+// ---- what this person added ----
+const STATE = { ready: "ready", paused: "stopped by safe mode", revoked: "taken back by you", unavailable: "not available any more" };
+function personalTab() {
+  const err = (e) => ($("personal-err").textContent = e ? say(e) : "");
+  const change = (op, input) => async () => { err(); try { await call(op, input); } catch (e) { err(e); } personalTab(); };
+  $("personal-result").replaceChildren();
+  into($("personal"), async () => {
+    const [mine, offer] = await Promise.all([call("personal.list", {}), call("personal.offered", {})]).then((all) => all.map((x) => x.output));
+    return [
+      h("label", { class: "inline" }, h("input", { type: "checkbox", checked: mine.safe, onchange: (e) => change("personal.safe", { on: e.target.checked })() }), " Safe mode: nothing added here runs"),
+      ...(mine.extensions.length ? mine.extensions.map((x) => h("div", { class: "plugin" }, h("div", { class: "head" }, h("span", { class: "name" }, label(x.label)), h("span", { class: "grow" }), h("button", { onclick: change("personal.remove", { id: x.id }) }, "Remove")),
+        x.items.map((i) => h("div", { class: "toolbar" }, h("button", { disabled: i.state !== "ready", onclick: () => runItem(x, i) }, label(i.label)), h("span", { class: "chip" + (i.state === "ready" ? "" : " warn") }, STATE[i.state] || i.state), h("code", {}, i.operation),
+          i.state === "revoked" ? h("button", { class: "link", onclick: change("personal.agree", { id: x.id, operation: i.operation }) }, "Allow again") : i.state === "unavailable" ? null : h("button", { class: "link", onclick: change("personal.revoke", { id: x.id, operation: i.operation }) }, "Take back"))))) : [h("p", { class: "muted" }, "You have added nothing.")]),
+      h("h2", {}, "What you can use"),
+      ...(offer.operations.length ? offer.operations.map((o) => h("div", {}, h("code", {}, o.operation), " ", h("span", { class: "muted", dir: "auto" }, o.description || ""))) : [h("p", { class: "muted" }, "No plugin offers anything that you may use and the operator allows.")]),
+    ];
+  });
+}
+async function runItem(x, i) {
+  const schema = (i.input && i.input.properties) || {}, fields = i.asks.map((n) => field(n, schema[n] || { type: "string" }, true));
+  if (i.kind === "action" || fields.length) {
+    const body = h("div", {}, i.kind === "action" ? effectText(i.effects) : null, fields.map((f) => h("div", { class: "field" }, f.el)));
+    if (!(await review((i.label && i.label.en) || i.id, body, i.kind === "action" ? "Do it" : "Show"))) return;
+  }
+  into($("personal-result"), async () => {
+    const input = Object.fromEntries(fields.map((f) => [f.name, f.read()]).filter(([, v]) => v !== undefined));
+    const out = (await call("personal.run", { extension: x.id, item: i.id, input })).output;
+    return [h("h2", {}, label(i.label)), shown(i.view, out.output, $("personal-result"))].flat();
+  });
+}
+async function addPersonal() {
+  const err = $("personal-err"); err.textContent = "";
+  let extension; try { extension = JSON.parse($("personal-new").value); } catch { err.textContent = "This is not JSON."; return; }
+  try {
+    let agree = [];
+    try { await call("personal.install", { extension, agree }); }
+    catch (e) {
+      if (e.reason !== "personal.needs_agreement") throw e;
+      agree = e.params.needs;
+      const uses = h("div", {}, h("p", {}, "It will be able to do this, as you:"), agree.map((op) => h("div", { class: "impact" }, h("code", {}, op), " ", h("span", { dir: "auto" }, (D.operations[op] || {}).description || ""), D.operations[op] && D.operations[op].kind !== "query" ? effectText(D.operations[op].effects) : null)));
+      if (!(await review("Add this?", uses, "Add"))) return;
+      await call("personal.install", { extension, agree });
+    }
+    $("personal-new").value = "";
+  } catch (e) { err.textContent = say(e); }
+  personalTab();
+}
+$("personal-add").addEventListener("click", addPersonal);
+
+// ---- a look into the instance ----
+const KIND = { plugin: "Plugins", operation: "Operations", event: "Events", hook: "Hooks", listener: "Listeners", extension_point: "Extension points", permission: "Permissions", capability: "Capabilities", resource_type: "Kinds of resource", collection: "Collections", port: "Ports", face: "Faces", destination: "Places", opener: "Openers" };
+const one = (kind) => ({ resource_type: "kind of resource", destination: "place" })[kind] || kind.replace("_", " ");
+const WAY = { depends_on: "depends on", owns: "owns", requires: "requires", grants: "was granted", may_dispatch: "may call", targets: "works on", listens_to: "listens to", intercepts: "takes part in", provides: "provides for", fills: "fills", uses: "uses", projects: "publishes", shows: "shows", bound_to: "is connected to" };
+const UNKNOWN = { durable_resource_references: "what stored things point at", external_artifact_verification: "whether the program files are what was published", unrecorded_execution: "calls that were not kept", outside_your_access: "there may be more that you may not see", handler_bindings: "whether every handler is there", declarations_of_that_time: "what the plugins said at that time", calls_made_inside_a_handler: "calls a handler makes itself" };
+const unknown = (list) => list && list.length ? h("p", { class: "muted" }, "Not known here: " + list.map((u) => UNKNOWN[u] || u).join("; ") + ".") : null;
+let GEN = null;
+function inspectTab() {
+  into($("inspect-over"), async () => {
+    const o = (await call("inspect.overview", {})).output; GEN = o.generation;
+    const pick = $("inspect-kind"), was = pick.value;
+    pick.replaceChildren(h("option", { value: "" }, "Everything"), ...Object.keys(o.kinds).map((k) => h("option", { value: k }, KIND[k] || k))); pick.value = was;
+    search();
+    return [h("div", { class: "cards" }, Object.entries(o.kinds).map(([k, n]) => h("button", { class: "stat", onclick: () => { pick.value = k; search(); $("inspect-find").focus(); } }, h("b", {}, n), h("span", {}, KIND[k] || k)))),
+      h("p", { class: "muted" }, "Read from the running instance, start " + o.generation + (o.reach === "own" ? ". You see what your own work reaches." : ".")), unknown(o.unknown)];
+  });
+  recent();
+}
+const row = (n) => h("button", { class: "row", onclick: () => part(n.id) }, h("span", { dir: "auto" }, n.name), h("span", { class: "muted" }, one(n.kind) + (n.steps ? ", " + n.steps + (n.steps === 1 ? " step" : " steps") : "")));
+function search(after, before = []) {
+  const text = $("inspect-find").value.trim(), kind = $("inspect-kind").value;
+  into($("inspect-list"), async () => {
+    const o = (await call("inspect.list", { text, limit: 50, ...(kind ? { kind } : {}), ...(after ? { after } : {}), ...(GEN ? { generation: GEN } : {}) })).output;
+    const all = [...before, ...o.nodes];
+    if (!all.length) return h("p", { class: "muted" }, "Nothing you can see has that name.");
+    return [...all.map(row), o.next ? h("button", { onclick: () => search(o.next, all) }, "Show more") : null].filter(Boolean);
+  });
+}
+function part(id) {
+  const at = $("inspect-part");
+  const lead = (direction) => into($("inspect-more"), async () => {
+    const o = (await call("inspect.reach", { id, direction, generation: GEN })).output;
+    return [h("h2", {}, direction === "in" ? "What leads to it" : "What it leads to"), o.cycle ? h("p", { class: "banner warn" }, "It leads back to itself.") : null, ...(o.nodes.length ? o.nodes.map(row) : [h("p", { class: "muted" }, "Nothing.")]), o.more ? h("p", { class: "muted" }, "There is more than is shown.") : null].filter(Boolean);
+  });
+  const who = () => into($("inspect-more"), async () => {
+    const [kind, name] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+    const o = (await call("inspect.influence", { [kind]: name })).output;
+    return [h("h2", {}, kind === "operation" ? "Who takes part, in order" : "Where it takes part in others' work"), influence(o.contributions, kind === "plugin"), o.withheld ? h("p", { class: "muted" }, "Others may take part that you may not see.") : null, unknown(o.unknown)].filter(Boolean);
+  });
+  into(at, async () => {
+    const o = (await call("inspect.about", { id, generation: GEN })).output, n = o.node;
+    const other = (e) => { const to = e.from === id ? e.to : e.from; return h("li", {}, e.from === id ? WAY[e.relation] || e.relation : "", " ", h("button", { class: "link", onclick: () => part(to) }, h("span", { dir: "auto" }, to.slice(to.indexOf(":") + 1))), e.from === id ? "" : " " + (WAY[e.relation] || e.relation) + " this", e.detail ? h("span", { class: "muted", dir: "auto" }, " (" + e.detail + ")") : null, " ", h("span", { class: "chip" }, e.evidence === "declared" ? "declared" : "settled at start")); };
+    return [h("h2", { class: "flush", tabindex: "-1", id: "inspect-head" }, h("span", { dir: "auto" }, n.name)), h("p", { class: "muted" }, one(n.kind) + (n.detail ? ", " + n.detail : "")),
+      h("div", { class: "toolbar" }, h("button", { onclick: () => lead("in") }, "What leads to it"), h("button", { onclick: () => lead("out") }, "What it leads to"), ["operation", "plugin"].includes(n.kind) ? h("button", { onclick: who }, "Who takes part") : null),
+      o.edges.length ? h("ul", { class: "edges" }, o.edges.map(other)) : h("p", { class: "muted" }, "Nothing is connected to it."), o.next ? h("p", { class: "muted" }, "There is more than is shown.") : null, h("div", { id: "inspect-more" })].filter(Boolean);
+  }).then(() => { const x = $("inspect-head"); if (x) { x.focus(); x.scrollIntoView({ block: "nearest" }); } });
+}
+const WITHOUT = { goes_on: "the work goes on", stops: "the work stops", gone: "there is no work" };
+const RAN = { ran: "ran", answered: "answered in its place", refused: "refused", failed: "failed", started: "started, no end seen", did_not_run: "did not run", unknown: "unknown" };
+const influence = (list, ops) => list.length ? h("table", {}, h("thead", {}, h("tr", {}, [ops ? "Operation" : null, "When", "Plugin", "It can", "Without it"].filter(Boolean).map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, list.map((c) => h("tr", {}, ops ? h("td", {}, c.operation) : null, h("td", {}, c.stage + (c.event ? " to " + c.event : "")), h("td", {}, c.plugin),
+  h("td", {}, c.stage === "handler" ? "do the work" : [c.may_refuse ? "refuse" : null, c.may_answer ? "answer" : null, c.access && c.access.writes.length ? "change " + c.access.writes.join(", ") : null].filter(Boolean).join(", ") || "look"), h("td", {}, WITHOUT[c.without], c.mandatory ? h("span", { class: "chip warn" }, "required by the operator") : null))))) : h("p", { class: "muted" }, "Nowhere.");
+function recent() {
+  into($("inspect-recent"), async () => {
+    const o = (await call("inspect.recent", { limit: 30 })).output;
+    const rows = o.requests.filter((r) => !r.operation.startsWith("inspect."));
+    return [h("p", { class: "muted" }, "Seen since " + when(o.since) + (o.lost ? ". Older ones were dropped" : "") + ". What is not here is unknown, not proof that nothing ran."),
+      ...(rows.length ? rows.map((r) => h("button", { class: "row", onclick: () => trace(r) }, h("span", {}, r.operation), h("span", { class: "muted" }, r.outcome + ", " + r.subject + ", " + new Date(r.at).toLocaleTimeString()))) : [h("p", { class: "muted" }, "No other request was seen.")])];
+  });
+}
+function trace(r) {
+  into($("inspect-trace"), async () => {
+    const o = (await call("inspect.trace", { request: r.request })).output;
+    if (!o.known) return h("p", { class: "muted" }, o.note);
+    return [h("h2", {}, r.operation), o.complete ? null : h("p", { class: "banner warn" }, "Part of this was not kept."), ...o.operations.map((x) => h("table", {}, h("caption", {}, x.operation), h("tbody", {}, x.contributions.map((c) => h("tr", {}, h("td", {}, c.stage + (c.event ? " to " + c.event : "")), h("td", {}, c.plugin), h("td", {}, h("span", { class: "chip" + (["ran", "answered"].includes(c.state) ? " good" : "") }, RAN[c.state] || c.state))))))), o.withheld ? h("p", { class: "muted" }, "Others may have taken part that you may not see.") : null].filter(Boolean);
+  });
+}
+let findTimer = 0;
+$("inspect-find").addEventListener("input", () => { clearTimeout(findTimer); findTimer = setTimeout(() => search(), 200); });
+$("inspect-kind").addEventListener("change", () => search());
+$("inspect-again").addEventListener("click", () => { $("inspect-part").replaceChildren(); $("inspect-trace").replaceChildren(); inspectTab(); });
+
+// ---- how an earlier version differs from the choices saved now ----
+async function differs(revision) {
+  const o = (await call("console.compare", { from: { revision }, to: {} })).output;
+  const some = (title, p, f) => p.count ? h("div", {}, h("strong", {}, title + " (" + p.count + ")"), h("ul", { class: "edges" }, p.first.slice(0, 40).map((x) => h("li", { dir: "auto" }, f(x)))), p.count > 40 ? h("p", { class: "muted" }, "and more") : null) : null;
+  const edge = (e) => e.from + " " + (WAY[e.relation] || e.relation) + " " + e.to;
+  const parts = [some("New since", o.nodes.added, (n) => n.id), some("Gone since", o.nodes.removed, (n) => n.id), some("Changed", o.nodes.changed, (n) => `${n.id}: ${n.from || "nothing"} → ${n.to || "nothing"}`), some("New connections", o.edges.added, edge), some("Connections gone", o.edges.removed, edge)].filter(Boolean);
+  await review("Version " + revision + " beside the choices saved now", h("div", { class: "impact scroll" }, parts.length ? parts : h("p", {}, "They are put together the same way. Settings can still differ."), unknown(o.unknown)), "Close");
+}
+// Nothing one person was shown stays for the next one, or after access ends.
+function forget() {
+  PLACE = GEN = null;
+  for (const id of ["place-list", "place-actions", "place-view", "personal", "personal-result", "personal-err", "inspect-over", "inspect-list", "inspect-part", "inspect-recent", "inspect-trace"]) { asked.delete($(id)); $(id).replaceChildren(); }
+  $("personal-new").value = $("inspect-find").value = "";
+}
+
+load();

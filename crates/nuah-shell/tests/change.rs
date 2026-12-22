@@ -732,6 +732,19 @@ fn a_change_can_be_looked_at_and_compared_without_leaving_anything_behind() {
         .iter()
         .any(|n| n["id"] == "plugin:@t/notes"));
     assert_eq!(diff["nodes"]["added"]["count"], 0);
+    // of limits that were as delivered, only the one that changes is listed
+    let mut p = serde_json::to_value(profile()).unwrap();
+    p["limits"] = json!({"transaction": {"ms": 5000}});
+    let seen = ShellServices::preview(&s, &json!({"profile": p, "base": s.base().unwrap()}), &ana)
+        .unwrap();
+    let keys: Vec<&Value> = seen["impact"]["differences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["choice"] == "limits")
+        .map(|x| &x["key"])
+        .collect();
+    assert_eq!(keys, [&json!("transaction")]);
     let old = s.composition(&json!({"revision": 1})).unwrap();
     assert_eq!((old.basis, old.revision), (Basis::Historical, Some(1)));
     assert!(old.unknown.contains(&"declarations_of_that_time"));

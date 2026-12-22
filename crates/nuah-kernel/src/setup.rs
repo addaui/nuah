@@ -8,32 +8,10 @@ use crate::ports::PORTS;
 use crate::resolver::{Distribution, Profile};
 use serde_json::{json, Map, Value};
 
-const PROFILE_KEYS: [&str; 11] = [
-    "name",
-    "contract",
-    "plugins",
-    "bindings",
-    "imports",
-    "permissions",
-    "telemetry",
-    "reach",
-    "accepted_risks",
-    "protections",
-    "changes",
-];
-
 /// Read a Profile strictly: an unknown key or a wrong shape is an error, so a typo does not
 /// silently switch a plugin off.
 pub fn profile_from_json(v: &Value) -> Result<Profile, String> {
     let obj = v.as_object().ok_or("a profile must be a JSON object")?;
-    for k in obj.keys() {
-        if !PROFILE_KEYS.contains(&k.as_str()) {
-            return Err(format!(
-                "profile has an unknown key `{k}` (known: {})",
-                PROFILE_KEYS.join(", ")
-            ));
-        }
-    }
     if obj
         .get("name")
         .and_then(|n| n.as_str())
@@ -257,9 +235,14 @@ pub fn catalog_info(dist: &Distribution) -> Value {
                 "id": m.id, "scope": m.scope(), "version": m.version, "name": m.name, "description": m.description,
                 "kind": m.kind(), "role": m.role(), "powers": m.powers(), "face": m.face, "safe_reach": m.safe_reach, "class": m.class(), "quality": m.quality, "runtime": m.runtime,
                 "fills": m.fills,
-                "defines": m.defines.extension_points.iter().map(|(n, d)| json!({"name": n, "policy": d.policy})).collect::<Vec<_>>(),
+                "defines": m.defines.extension_points.iter().map(|(n, d)| json!({"name": n, "policy": d.policy, "purpose": d.purpose, "on_failure": d.failure(), "may": d.may, "description": d.description})).collect::<Vec<_>>(),
                 "provides": m.provides.iter().map(|p| &p.extension_point).collect::<Vec<_>>(),
                 "requires": {"plugins": m.requires.plugins, "ports": m.requires.ports, "extension_points": m.requires.extension_points, "capabilities": m.requires.capabilities},
+                // the imports, and which plugins of the catalog could serve each
+                "imports": m.imports.iter().map(|(alias, i)| {
+                    let fits: Vec<&String> = manifests.iter().filter(|o| o.id != m.id && crate::agreement::fits(o, i)).map(|o| &o.id).collect();
+                    (alias.clone(), json!({"of": i.contract.as_ref().or(i.plugin.as_ref()), "version": i.version, "optional": i.optional, "fits": fits}))
+                }).collect::<serde_json::Map<_, _>>(),
                 "operations": m.operations.keys().collect::<Vec<_>>(),
                 "asks": crate::resolver::asks(&m, manifests.iter()),
                 "settings_schema": m.settings_schema,
@@ -269,12 +252,46 @@ pub fn catalog_info(dist: &Distribution) -> Value {
         })
         .collect();
     plugins.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    json!({"distribution": dist.name, "profile": redact_profile(dist), "core_ports": PORTS, "plugins": plugins})
+    json!({"distribution": dist.name, "profile": redact_profile(dist), "core_ports": PORTS, "plugins": plugins, "limits": crate::budget::WorkLimits::default()})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever a Profile can hold can be written down and read again.
+    #[test]
+    fn every_choice_can_be_saved() {
+        let v = json!({"name": "a", "contract": "x", "plugins": {}, "bindings": {"db": "@a/db"}, "imports": {"@a/x": {"y": ["@a/z"]}},
+            "permissions": {"a.b": ["admin"]}, "reach": "network", "accepted_risks": ["@a/x"], "protections": {}, "changes": {}, "telemetry": {},
+            "limits": {"transaction": {"ms": 5}}, "points": {"a.b": {"needs": ["@a/x"]}}, "hook_order": {"a.b": ["@a/x", "@a/y"]}});
+        let p = profile_from_json(&v).unwrap();
+        let again = serde_json::to_value(&p).unwrap();
+        for k in v
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| !["protections", "changes", "telemetry"].contains(&k.as_str()))
+        {
+            assert!(!again[k].is_null(), "{k} was lost");
+        }
+        assert_eq!(profile_from_json(&again).unwrap().limits, p.limits);
+        // one number changed is not the others lifted
+        let whole = crate::budget::WorkLimits::default();
+        assert_eq!(
+            (p.limits.transaction.ms, p.limits.transaction.calls),
+            (Some(5), whole.transaction.calls)
+        );
+        let none = json!({"name": "a", "limits": {"transaction": {"ms": null}}});
+        assert_eq!(
+            profile_from_json(&none).unwrap().limits.transaction.ms,
+            None
+        );
+        assert!(
+            profile_from_json(&json!({"name": "a", "limits": {"transaction": {"mss": 1}}}))
+                .is_err()
+        );
+    }
 
     #[test]
     fn strict_profiles() {

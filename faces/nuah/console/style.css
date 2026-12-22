@@ -43,3 +43,12 @@ button.link.small { font-size:12px; }
 .chip.platform{background:#e9ecf2;color:#34405a}
 .chip.feature{background:#dff3e8;color:#1f6b45}
 form.grid { display:flex; flex-direction:column; gap:8px; max-width:340px; margin-top:10px; } form.grid label { display:flex; flex-direction:column; gap:3px; font-weight:600; font-size:13px; }
+
+.split { display:grid; grid-template-columns:minmax(240px,1fr) minmax(0,2fr); gap:16px; align-items:start; } @media (max-width:760px) { .split { grid-template-columns:minmax(0,1fr); } }
+button.row { display:flex; justify-content:space-between; gap:12px; width:100%; text-align:start; margin-bottom:4px; min-height:36px; align-items:center; } button.row > span { min-width:0; overflow-wrap:anywhere; } button.row[aria-current=true] { border-color:var(--accent); font-weight:600; }
+button.stat { text-align:start; } .edges { padding-inline-start:18px; } .edges li { margin:4px 0; overflow-wrap:anywhere; } .scroll { max-height:60vh; overflow:auto; } .chip.good { color:var(--ok); border-color:var(--ok); }
+th { text-align:start; padding:6px 10px; border-bottom:1px solid var(--line); font-weight:600; } td { overflow-wrap:anywhere; } caption { text-align:start; font-weight:600; padding:6px 0; } .check { margin:6px 0; } #place-view, #inspect-part, #inspect-trace, #personal-result { overflow-x:auto; }
+#more-box { margin:10px 0; } #more h3 { margin:14px 0 4px; font-size:14px; }
+@media (prefers-color-scheme: dark) { .chip.platform{background:#2a3142;color:#c6d0e8} .chip.feature{background:#1c3a2b;color:#9fdcbb} }
+h2 span[dir] { text-transform:none; letter-spacing:normal; }
+#dlg-title { text-transform:none; letter-spacing:normal; }
