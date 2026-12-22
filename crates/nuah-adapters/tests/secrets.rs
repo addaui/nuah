@@ -66,13 +66,27 @@ impl Plugin for NoCap {
     }
 }
 
+/// A key file of this test alone.
+fn key_file(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("nuah-secrets-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("key")
+}
+
 fn world() -> World {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let key = key_file(
+        &N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .to_string(),
+    );
     let clock = FixedClock::at(1_000_000);
     let seen = Arc::new(parking_lot::Mutex::new(vec![]));
     let mut cat = catalog(&clock, &seen);
     cat.0.push(Arc::new(Vault("vaulta")));
     cat.0.push(Arc::new(Vault("vaultb")));
     cat.0.push(Arc::new(NoCap));
+    cat.0.push(Arc::new(SecretsFile));
     let mut p = profile(&[
         "@nuah/db-memory",
         "@nuah/auth-local",
@@ -82,7 +96,10 @@ fn world() -> World {
         "@test/vaulta",
         "@test/vaultb",
         "@test/nocap",
+        "@nuah/secrets-file",
     ]);
+    p.settings
+        .insert("@nuah/secrets-file".into(), json!({ "key_file": key }));
     for id in ["@test/vaulta", "@test/vaultb"] {
         p.grants
             .insert(id.into(), vec!["secrets".into(), "emit".into()]);
@@ -175,4 +192,150 @@ fn a_secret_never_reaches_an_event_even_when_the_plugin_puts_it_there() {
 fn a_plugin_without_the_capability_cannot_keep_a_secret() {
     let w = world();
     assert!(call(&w, &person("alice", &["member"]), "nocap.try", json!({})).is_err());
+}
+
+/// Two starts over the same files, as an instance would.
+fn on_disk(key: &std::path::Path) -> std::result::Result<Core, Vec<Problem>> {
+    let plugins: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(AdapterSqlite),
+        Arc::new(AuthLocal),
+        Arc::new(PolicyRoles),
+        Arc::new(StdClock),
+        Arc::new(StdIds),
+        Arc::new(SecretsFile),
+        Arc::new(Vault("vaulta")),
+    ];
+    let mut p = Profile {
+        name: "t".into(),
+        enabled: plugins.iter().map(|p| p.manifest().id).collect(),
+        ..Default::default()
+    };
+    p.grants
+        .insert("@test/vaulta".into(), vec!["secrets".into(), "emit".into()]);
+    p.settings.insert(
+        "@nuah/db-sqlite".into(),
+        json!({"path": key.with_file_name("data.db")}),
+    );
+    p.settings
+        .insert("@nuah/secrets-file".into(), json!({ "key_file": key }));
+    Core::start(&Distribution {
+        name: "t".into(),
+        catalog: Catalog(plugins),
+        profile: p,
+    })
+}
+fn use_key(core: &Core, who: &Identity) -> Value {
+    core.call_as(who, "vaulta.use", json!({}), None)
+        .unwrap()
+        .output["key"]
+        .clone()
+}
+fn files_hold(key: &std::path::Path, text: &str) -> bool {
+    std::fs::read_dir(key.parent().unwrap()).unwrap().any(|f| {
+        let bytes = std::fs::read(f.unwrap().path()).unwrap();
+        bytes.windows(text.len()).any(|w| w == text.as_bytes())
+    })
+}
+
+#[test]
+fn a_stored_secret_is_sealed_and_opens_only_with_its_own_key() {
+    let key = key_file("sealed");
+    let a = person("alice", &["member"]);
+    let core = on_disk(&key).unwrap();
+    assert!(!key.exists(), "no key until there is something to keep");
+    core.call_as(&a, "vaulta.set", json!({"value": "sk-alice-1234"}), None)
+        .unwrap();
+    drop(core);
+    assert!(!files_hold(&key, "sk-alice-1234"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(use_key(&on_disk(&key).unwrap(), &a), "sk-alice-1234");
+
+    let kept = std::fs::read(&key).unwrap();
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(on_disk(&key).err().unwrap()[0].code, "secrets_unreadable");
+    assert!(!key.exists(), "no new key hides that the old one is gone");
+    std::fs::write(&key, &kept).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(&key, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o644);
+        assert_eq!(
+            on_disk(&key).err().unwrap()[0].code,
+            "adapter_failed",
+            "others can read the key"
+        );
+        mode(0o600);
+    }
+    assert_eq!(use_key(&on_disk(&key).unwrap(), &a), "sk-alice-1234");
+}
+
+#[test]
+fn a_secret_an_earlier_release_stored_readable_is_sealed_at_the_next_start() {
+    let key = key_file("earlier");
+    let a = person("alice", &["member"]);
+    drop(on_disk(&key).unwrap());
+    let id = "@test/vaulta\u{1f}alice\u{1f}api_key";
+    let db = SqliteDb::open(key.with_file_name("data.db").to_str().unwrap()).unwrap();
+    db.write(&mut |w| {
+        w.put("_secrets", id, "@test/vaulta", json!({"plugin": "@test/vaulta", "subject": "alice", "name": "api_key", "value": "sk-old-readable", "hint": "able"}), Expect::Any, 1)?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    assert!(files_hold(&key, "sk-old-readable"));
+    let core = on_disk(&key).unwrap();
+    assert_eq!(use_key(&core, &a), "sk-old-readable");
+    drop(core);
+    assert!(!files_hold(&key, "sk-old-readable"));
+}
+
+#[test]
+fn a_sealed_secret_moved_to_another_person_does_not_open() {
+    let key = key_file("moved");
+    let core = on_disk(&key).unwrap();
+    core.call_as(
+        &person("alice", &["member"]),
+        "vaulta.set",
+        json!({"value": "sk-alice-1234"}),
+        None,
+    )
+    .unwrap();
+    drop(core);
+    let db = SqliteDb::open(key.with_file_name("data.db").to_str().unwrap()).unwrap();
+    db.write(&mut |w| {
+        let d = w
+            .get("_secrets", "@test/vaulta\u{1f}alice\u{1f}api_key")?
+            .unwrap();
+        w.put(
+            "_secrets",
+            "@test/vaulta\u{1f}bob\u{1f}api_key",
+            "@test/vaulta",
+            d.body,
+            Expect::Any,
+            1,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let core = on_disk(&key).unwrap();
+    assert!(core
+        .call_as(&person("bob", &["member"]), "vaulta.use", json!({}), None)
+        .is_err());
+}
+
+#[test]
+fn a_short_secret_shows_no_hint() {
+    let w = world();
+    let a = person("alice", &["member"]);
+    call(&w, &a, "vaulta.set", json!({"value": "1234"})).unwrap();
+    assert_eq!(call(&w, &a, "vaulta.hint", json!({})).unwrap()["hint"], "");
 }

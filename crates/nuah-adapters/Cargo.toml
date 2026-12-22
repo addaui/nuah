@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 argon2 = "0.5"
+chacha20poly1305 = { version = "0.10", features = ["std"] }
 nuah-kernel = { path = "../nuah-kernel" }
 parking_lot = "0.13.0"
 postgres = "0.19"

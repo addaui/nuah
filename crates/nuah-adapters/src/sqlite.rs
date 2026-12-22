@@ -99,6 +99,9 @@ impl SqliteDb {
             conn.pragma_update(None, "cache_size", -32_000)
                 .map_err(db_err)?;
         }
+        // what is replaced or deleted is overwritten, so an old secret does not stay readable in the file
+        conn.pragma_update(None, "secure_delete", "ON")
+            .map_err(db_err)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(db_err)?;
         // the layout version this Adapter writes; a database from a newer Adapter is refused, not guessed at

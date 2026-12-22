@@ -22,6 +22,7 @@ pub(crate) struct Inner {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) ids: Arc<dyn Ids>,
     pub(crate) net: Arc<dyn Net>,
+    pub(crate) vault: Arc<dyn Secrets>,
     pub(crate) plan: Plan,
     pub(crate) settings: BTreeMap<String, Value>,
     pub(crate) wake: watch::Sender<u64>,
@@ -214,6 +215,12 @@ impl Core {
         } else {
             Arc::new(crate::standins::NoNet)
         };
+        let vault: Arc<dyn Secrets> = if plan.ports.contains_key("secrets") {
+            take!("secrets", Secrets)
+        } else {
+            Arc::new(crate::standins::NoSecrets)
+        };
+        let has_vault = plan.ports.contains_key("secrets");
         let (wake, _) = watch::channel(0u64);
         let settings = plan.settings.clone();
         let features = db.features();
@@ -234,6 +241,7 @@ impl Core {
             clock,
             ids,
             net,
+            vault,
             plan,
             settings,
             wake,
@@ -301,6 +309,25 @@ impl Core {
                     code: "storage".into(),
                     plugins: vec![],
                     message: e.message,
+                    details: Default::default(),
+                }]);
+            }
+        }
+        if has_db && has_vault {
+            if let Err(e) = inner.seal_stored_secrets() {
+                return Err(vec![Problem {
+                    code: "secrets_unreadable".into(),
+                    plugins: inner
+                        .plan
+                        .ports
+                        .get("secrets")
+                        .cloned()
+                        .into_iter()
+                        .collect(),
+                    message: format!(
+                        "{}. Put the right key back, or remove the stored secrets",
+                        e.message
+                    ),
                     details: Default::default(),
                 }]);
             }
@@ -865,6 +892,69 @@ impl Inner {
                     .map(|f| (id.to_string(), f, e.data.clone().unwrap_or(Value::Null)))
             })
             .collect()
+    }
+
+    /// Seal what an earlier release stored readable, and see that the key opens what is there: a start with the wrong key would
+    /// otherwise lose every person's secrets one failed call at a time.
+    fn seal_stored_secrets(&self) -> Result<()> {
+        use crate::plugin::SECRETS;
+        let mut all = vec![];
+        self.db.read(&mut |r| {
+            all.clear();
+            loop {
+                let q = Query {
+                    offset: all.len(),
+                    ..Query::new()
+                };
+                let page = r.query(SECRETS, &q)?;
+                all.extend(page.items);
+                if page.next.is_none() {
+                    return Ok(());
+                }
+            }
+        })?;
+        let (open, sealed): (Vec<Doc>, Vec<Doc>) =
+            all.into_iter().partition(|d| d.body["value"].is_string());
+        let mut problem = None;
+        for d in &sealed {
+            match self
+                .vault
+                .open(&d.id, d.body["sealed"].as_str().unwrap_or(""))
+            {
+                Ok(_) => {
+                    problem = None;
+                    break;
+                }
+                Err(e) => problem = Some(e),
+            }
+        }
+        if let Some(e) = problem {
+            return Err(e);
+        }
+        if open.is_empty() {
+            return Ok(());
+        }
+        self.db
+            .write(&mut |w| {
+                for d in &open {
+                    let mut body = d.body.clone();
+                    let value = body["value"].as_str().unwrap_or("").to_string();
+                    body["sealed"] = json!(self.vault.seal(&d.id, &value)?);
+                    if let Some(o) = body.as_object_mut() {
+                        o.remove("value");
+                    }
+                    w.put(
+                        SECRETS,
+                        &d.id,
+                        &d.owner,
+                        body,
+                        Expect::Any,
+                        self.clock.now(),
+                    )?;
+                }
+                Ok(())
+            })
+            .map(|_| ())
     }
 
     /// Record collection ownership, make indexes, and bring each plugin's data to its declared version.

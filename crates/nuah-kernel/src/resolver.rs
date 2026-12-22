@@ -1690,6 +1690,9 @@ pub(crate) fn implied_ports(m: &Manifest) -> BTreeSet<&'static str> {
     if m.requires.capabilities.iter().any(|c| c == "net") {
         out.insert("net");
     }
+    if m.requires.capabilities.iter().any(|c| c == "secrets") {
+        out.extend(["db", "secrets"]);
+    }
     if m.operations.values().any(|d| !d.public) {
         out.insert("auth");
         out.insert("policy");

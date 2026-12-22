@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The fixed Ports: db, auth, policy, clock, ids, net (one Adapter each) and the telemetry Ports log, trace, metric,
+//! The fixed Ports: db, auth, policy, clock, ids, net, secrets (one Adapter each) and the telemetry Ports log, trace, metric,
 //! heartbeat (every enabled Adapter). A Port needs an Adapter only when an enabled plugin needs the Port
 //! ([ADR 0039]); the kernel fills an unneeded one with an inert stand-in.
 //!
@@ -194,6 +194,14 @@ pub trait Net: Send + Sync {
     }
 }
 
+/// Keeps what people's secrets are sealed with (doctrine PLAN-01). The Core stores only what `seal` returns; the key never reaches it.
+/// `context` says whose secret it is: a sealed value moved to another person or plugin must not open.
+pub trait Secrets: Send + Sync {
+    fn name(&self) -> &str;
+    fn seal(&self, context: &str, value: &str) -> Result<String>;
+    fn open(&self, context: &str, sealed: &str) -> Result<String>;
+}
+
 /// How many Adapters fill one Port ([ADR 0031]). Whether a Port may have several is a property of the
 /// Port, not a choice of the Profile.
 ///
@@ -223,26 +231,28 @@ const fn spec(name: &'static str, cardinality: Cardinality) -> PortSpec {
     PortSpec { name, cardinality }
 }
 
-pub const PORT_SPECS: [PortSpec; 10] = [
+pub const PORT_SPECS: [PortSpec; 11] = [
     spec("db", Cardinality::Single),
     spec("auth", Cardinality::Single),
     spec("policy", Cardinality::Single),
     spec("clock", Cardinality::Single),
     spec("ids", Cardinality::Single),
     spec("net", Cardinality::Single),
+    spec("secrets", Cardinality::Single),
     spec("log", Cardinality::Many(Routing::Broadcast)),
     spec("trace", Cardinality::Many(Routing::Broadcast)),
     spec("metric", Cardinality::Many(Routing::Broadcast)),
     spec("heartbeat", Cardinality::Many(Routing::Broadcast)),
 ];
 
-pub const PORTS: [&str; 10] = [
+pub const PORTS: [&str; 11] = [
     "db",
     "auth",
     "policy",
     "clock",
     "ids",
     "net",
+    "secrets",
     "log",
     "trace",
     "metric",

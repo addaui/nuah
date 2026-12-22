@@ -70,6 +70,20 @@ impl Net for NoNet {
     }
 }
 
+/// Nothing can be kept secret, so nothing is kept.
+pub struct NoSecrets;
+impl Secrets for NoSecrets {
+    fn name(&self) -> &str {
+        "none"
+    }
+    fn seal(&self, _: &str, _: &str) -> Result<String> {
+        Err(Error::unsupported("secrets", "none"))
+    }
+    fn open(&self, _: &str, _: &str) -> Result<String> {
+        Err(Error::unsupported("secrets", "none"))
+    }
+}
+
 /// Nobody is ever signed in.
 pub struct NoAuth;
 impl Auth for NoAuth {

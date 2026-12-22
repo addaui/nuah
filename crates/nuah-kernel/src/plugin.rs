@@ -45,6 +45,7 @@ pub enum PortImpl {
     Clock(Arc<dyn Clock>),
     Ids(Arc<dyn Ids>),
     Net(Arc<dyn Net>),
+    Secrets(Arc<dyn crate::ports::Secrets>),
     Log(Arc<dyn crate::telemetry::LogAdapter>),
     Trace(Arc<dyn crate::telemetry::TraceAdapter>),
     Metric(Arc<dyn crate::telemetry::MetricAdapter>),
@@ -413,15 +414,14 @@ impl<'a> Tx<'a> {
     pub fn set_secret(&mut self, name: &str, value: &str) -> Result<()> {
         let id = self.secret_id(name)?;
         let (now, plugin, subject) = (self.now(), self.plugin.clone(), self.who().subject.clone());
-        let hint: String = value
-            .chars()
-            .rev()
-            .take(4)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        self.wr()?.put(SECRETS, &id, &plugin, json!({"plugin": plugin, "subject": subject, "name": name, "value": value, "hint": hint}), Expect::Any, now)?;
+        // of a short secret the last four characters would tell too much
+        let length = value.chars().count();
+        let hint: String = match length >= 8 {
+            true => value.chars().skip(length - 4).collect(),
+            false => String::new(),
+        };
+        let sealed = self.inner.vault.seal(&id, value)?;
+        self.wr()?.put(SECRETS, &id, &plugin, json!({"plugin": plugin, "subject": subject, "name": name, "sealed": sealed, "hint": hint}), Expect::Any, now)?;
         let mut seen = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
         if !value.is_empty() && !seen.iter().any(|x| x == value) {
             seen.push(value.to_string());
@@ -964,7 +964,7 @@ impl<'a> Tx<'a> {
 ///
 /// [ADR 0040]: https://docs.addaui.com/nuah/adr/0040-outbound-operations-run-outside-the-transaction-and-reach-the-network-through-a-net-port/
 /// The collection of the Core's own where people's secrets are kept (ADR 0138).
-const SECRETS: &str = "_secrets";
+pub(crate) const SECRETS: &str = "_secrets";
 
 pub struct Outbound<'a> {
     pub(crate) core: &'a crate::core::Core,
@@ -1094,10 +1094,12 @@ impl<'a> Outbound<'a> {
             found = r
                 .get(SECRETS, &id)?
                 .filter(|d| !d.deleted)
-                .and_then(|d| d.body["value"].as_str().map(String::from));
+                .and_then(|d| d.body["sealed"].as_str().map(String::from));
             Ok(())
         })?;
-        Ok(found)
+        found
+            .map(|sealed| self.core.inner.vault.open(&id, &sealed))
+            .transpose()
     }
     /// Call an Operation as the same Subject, with the same checks as from outside, in a transaction of its own.
     pub fn call(&self, op: &str, input: Value) -> Result<Value> {
