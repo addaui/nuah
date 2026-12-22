@@ -73,6 +73,20 @@ impl Plugin for Ear {
     }
 }
 
+/// Works with the notes behind the scenes: a member may use both, and is not told that they are connected.
+struct Pad;
+impl Plugin for Pad {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": "@t/pad", "version": "1.0.0", "namespaces": ["pad"],
+            "imports": {"notes": {"plugin": "@t/notes", "version": "^1", "operations": ["note.list"]}},
+            "permissions": {"pad.use": {"default": ["member", "admin"]}},
+            "operations": {"pad.show": {"kind": "query", "permission": "pad.use"}}})).unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.op("pad.show", |_, _| Ok(json!({})));
+    }
+}
+
 fn start_with(protections: Value) -> Core {
     let plugins: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(AdapterMemory),
@@ -83,6 +97,7 @@ fn start_with(protections: Value) -> Core {
         Arc::new(Notes),
         Arc::new(Guard),
         Arc::new(Ear),
+        Arc::new(Pad),
         Arc::new(Inspect),
     ];
     let mut p = Profile {
@@ -94,6 +109,8 @@ fn start_with(protections: Value) -> Core {
     p.grants
         .insert("@nuah/inspect".into(), vec!["inspect".into()]);
     p.grants.insert("@t/notes".into(), vec!["emit".into()]);
+    p.grants
+        .insert("@t/pad".into(), vec!["call:@t/notes:note.list".into()]);
     p.grants
         .insert("@t/ear".into(), vec!["event:@t/notes:note.added".into()]);
     let hooks = Guard.manifest().hooks;
@@ -252,6 +269,23 @@ fn a_restricted_viewer_meets_nothing_hidden_by_any_way_in() {
             .unwrap_err()
             .category,
         Category::Denied
+    );
+    // two parts they may see, and a connection between them that is not theirs to know
+    let pad = |role: &str| {
+        let v = look(&c, role, "inspect.about", json!({"id": "plugin:@t/pad"}));
+        let to: Vec<String> = v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["to"].as_str().unwrap().into())
+            .collect();
+        to
+    };
+    assert_eq!(pad("member"), ["operation:pad.show"]);
+    assert!(
+        pad("admin").iter().any(|t| t.contains("note")),
+        "{:?}",
+        pad("admin")
     );
     // a key that holds less sees less
     let mut key = who("admin");
