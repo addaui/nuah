@@ -217,3 +217,93 @@ fn worth_trying(t: &Type, named: Vec<&Value>, schema: &Value) -> Vec<(Val, Strin
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever the check says must be what trying every value says.
+    #[test]
+    fn gaps_and_overlaps_are_found_exactly_where_they_are() {
+        let mut seed = 7u64;
+        let mut any = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut seen = [0; 3];
+        for _ in 0..4000 {
+            let cases: Vec<Case> = (0..1 + any(4))
+                .map(|_| {
+                    let (a, b) = (any(12), any(12));
+                    let end = |v: u64, on: bool| on.then(|| json!(v));
+                    let test = match any(4) {
+                        0 => Test::OneOf(vec![json!(a), json!(b)]),
+                        _ => {
+                            let (low, high, open) = (a.min(b), a.max(b), any(2) == 0);
+                            let (from, to) = (any(3) > 0, any(3) > 0);
+                            Test::Within {
+                                gte: end(low, from && !open),
+                                gt: end(low, from && open),
+                                lt: end(high, to && open),
+                                lte: end(high, to && !open),
+                            }
+                        }
+                    };
+                    let mut when = BTreeMap::from([("n".to_string(), test)]);
+                    if any(2) == 0 {
+                        when.insert("b".into(), Test::OneOf(vec![json!(any(2) == 0)]));
+                    }
+                    Case {
+                        when,
+                        then: Expr::Is(json!(true), Type::Bool),
+                    }
+                })
+                .collect();
+            let t = Table {
+                given: [
+                    ("n".to_string(), Type::Whole),
+                    ("b".to_string(), Type::Bool),
+                ]
+                .into(),
+                shapes: [
+                    (
+                        "n".to_string(),
+                        json!({"type": "integer", "minimum": 1, "maximum": 10}),
+                    ),
+                    ("b".to_string(), json!({"type": "boolean"})),
+                ]
+                .into(),
+                out: json!({"type": "boolean"}),
+                out_type: Type::Bool,
+                first: false,
+                cases,
+                otherwise: None,
+            };
+            let mut worst = 0;
+            let mut used = vec![false; t.cases.len()];
+            for n in 1..=10 {
+                for b in [true, false] {
+                    let given = [
+                        ("n".to_string(), Val::Num(Num::whole(n))),
+                        ("b".to_string(), Val::Bool(b)),
+                    ]
+                    .into();
+                    let fit = t.fitting(&given);
+                    fit.iter().for_each(|f| used[*f] = true);
+                    if fit.len() != 1 {
+                        worst = 1;
+                    }
+                }
+            }
+            if used.contains(&false) {
+                worst = worst.max(2);
+            }
+            let ok = t.gaps().is_ok();
+            assert_eq!(ok, worst == 0, "{:?}\n{:?}", t.gaps(), t.cases);
+            seen[if ok { 0 } else { worst }] += 1;
+        }
+        assert!(seen.iter().all(|n| *n > 20), "{seen:?}");
+    }
+}

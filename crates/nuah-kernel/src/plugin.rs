@@ -1033,7 +1033,17 @@ impl<'a> Tx<'a> {
         let caller = std::mem::replace(&mut self.plugin, String::new());
         let data = std::mem::take(&mut self.provide_data);
         self.depth += 1;
-        let out = self.with_savepoint(|tx| tx.inner.execute(tx, op, input));
+        // a Query only reads, also when a Command asks it
+        let out = match decl.kind {
+            OpKind::Query => self.reading(
+                crate::budget::Budget {
+                    ms: None,
+                    calls: None,
+                },
+                |tx| tx.inner.execute(tx, op, input),
+            ),
+            _ => self.with_savepoint(|tx| tx.inner.execute(tx, op, input)),
+        };
         self.depth -= 1;
         self.plugin = caller;
         self.provide_data = data;

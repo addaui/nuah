@@ -296,3 +296,21 @@ fn a_limit_of_nothing_stops_the_start() {
         assert!(ps.iter().any(|p| p.code == "bad_limit"), "{ps:#?}");
     }
 }
+
+#[test]
+fn a_query_only_reads_also_when_a_command_asks_it() {
+    let (core, _) = start(json!({}), json!({}));
+    let r = go(
+        &core,
+        "work.do",
+        json!({"op": "work.look", "then": {"write": "sneaked"}}),
+    );
+    assert!(r.unwrap_err().message.contains("may not write"));
+    assert_eq!(ids(&core), json!([]));
+    go(
+        &core,
+        "work.do",
+        json!({"write": "mine", "op": "work.look", "then": {}}),
+    )
+    .unwrap();
+}

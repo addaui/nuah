@@ -690,3 +690,98 @@ fn mistakes_are_found_while_writing() {
     .unwrap_err()
     .contains("more than"));
 }
+
+#[test]
+fn advice_that_cannot_be_worked_out_is_left_out_and_said_so() {
+    let b = with(
+        "reject: Your plan holds no more loans",
+        "warn: Your plan holds no more loans",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let w = World::of(b, json!({}));
+    let i = json!({"what": "x", "days": 1, "price": "1"});
+    let r = w.call("bob", "loans.lend.check", i.clone()).unwrap();
+    assert_eq!(
+        (&r["allowed"], &r["skipped"], &r["missing"]),
+        (&json!(true), &json!(["loans.too_many"]), &json!([]))
+    );
+    assert_eq!(
+        r["facts"],
+        json!([{"fact": "plan", "from": "loans.plan", "known": false}])
+    );
+    w.call("bob", "loans.lend", i).unwrap();
+}
+
+/// Knows how people stand, in another plugin.
+struct People;
+impl Plugin for People {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": "@test/people", "version": "1.0.0", "namespaces": ["people"],
+            "operations": {"people.standing": {"kind": "query", "input": {"type": "object", "additionalProperties": false, "required": ["days"], "properties": {"days": {"type": "integer", "format": "int32"}}},
+                "output": {"type": "object", "required": ["good"], "properties": {"good": {"type": "boolean"}}}}}})).unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.op("people.standing", |tx, i| {
+            Ok(match tx.who().subject.as_str() {
+                "ann" => json!({"good": i["days"] == 3}),
+                _ => json!({"good": "perhaps"}),
+            })
+        });
+    }
+}
+#[test]
+fn a_fact_can_come_through_an_import_and_must_have_the_shape_that_was_agreed() {
+    let s = source()
+        .replacen("operations:\n", "imports:\n  people: { plugin: \"@test/people\", version: ^1.0, operations: [people.standing] }\noperations:\n", 1)
+        .replacen("  facts:\n", "  facts:\n    standing: { from: { import: people, member: people.standing }, input: { days: $input.days }, gives: { good: bool } }\n", 1)
+        .replacen("  rules:\n", "  rules:\n    - id: loans.standing\n      on: [loans.lend]\n      when: { facts.standing.good: false }\n      reject: Not in good standing\n", 1);
+    let b = build(&s).unwrap_or_else(|e| panic!("{e}"));
+    let clock = FixedClock::at(1_000_000);
+    let db: Arc<dyn Db> = Arc::new(SqliteDb::open(":memory:").unwrap());
+    let plugins: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(Shared(db.clone())),
+        Arc::new(PolicyRoles),
+        Arc::new(TestIds),
+        Arc::new(TestClock(clock.clone())),
+        Arc::new(AuthLocal),
+        Arc::new(People),
+        Arc::new(Loans {
+            manifest: b.manifest,
+            rules: b.rules,
+        }),
+    ];
+    let mut profile = Profile {
+        name: "i".into(),
+        enabled: plugins.iter().map(|p| p.manifest().id).collect(),
+        ..Default::default()
+    };
+    profile.grants.insert(
+        "@test/loans".into(),
+        vec!["call:@test/people:people.standing".into()],
+    );
+    profile.imports =
+        serde_json::from_value(json!({"@test/loans": {"people": ["@test/people"]}})).unwrap();
+    let core = Core::start(&Distribution {
+        name: "i".into(),
+        catalog: Catalog(plugins),
+        profile,
+    })
+    .unwrap_or_else(|p| panic!("{p:#?}"));
+    let w = World { core, clock, db };
+    for who in ["ann", "bob"] {
+        w.plan(who, json!({"tier": "team", "as_of": 1_000_000}));
+    }
+    w.lend(json!({})).unwrap();
+    assert_eq!(why(w.lend(json!({"days": 4}))), "loans.standing");
+    let e = w
+        .call(
+            "bob",
+            "loans.lend",
+            json!({"what": "x", "days": 3, "price": "1"}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        (e.reason.as_deref(), &e.params["missing"]),
+        (Some("rules.unknown"), &json!(["facts.standing"]))
+    );
+}
