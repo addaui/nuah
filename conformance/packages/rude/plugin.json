@@ -12,6 +12,9 @@
   "requires": {
     "ports": [
       "db"
+    ],
+    "guarantees": [
+      "isolation@1"
     ]
   },
   "data": {
@@ -152,7 +155,8 @@
         ],
         "properties": {
           "n": {
-            "type": "integer", "format": "int32"
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false

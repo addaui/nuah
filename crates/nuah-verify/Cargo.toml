@@ -1,0 +1,16 @@
+[package]
+name = "nuah-verify"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Checks a composition against results written down beforehand, on any Host that speaks the Link, and keeps the evidence."
+
+[dependencies]
+nuah-adapters = { path = "../nuah-adapters" }
+nuah-author = { path = "../nuah-author" }
+nuah-http = { path = "../nuah-http" }
+nuah-kernel = { path = "../nuah-kernel" }
+nuah-worker = { path = "../nuah-worker" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"

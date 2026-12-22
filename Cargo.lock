@@ -1294,6 +1294,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuah-verify"
+version = "0.23.0"
+dependencies = [
+ "nuah-adapters",
+ "nuah-author",
+ "nuah-http",
+ "nuah-kernel",
+ "nuah-worker",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nuah-worker"
 version = "0.23.0"
 dependencies = [

@@ -1,0 +1,207 @@
+# What a Host has to keep, whatever it is written in. The expected results are written here by hand, never taken from a Host.
+verify: 1
+name: portability
+packages:
+  shelf: packages/shelf
+  greeter: packages/greeter
+  faulty: packages/faulty
+  tally: packages/tally
+  rude: packages/rude
+people:
+  ada: [member]
+  bob: [member]
+  eve: [guest]
+compositions:
+  shelf:
+    packages: [shelf]
+    grants: {"@proof/shelf": [emit]}
+  together:
+    packages: [shelf, greeter, faulty]
+    grants:
+      "@proof/shelf": [emit]
+      "@proof/greeter": ["call:@proof/shelf:shelf.list"]
+  revoked:
+    packages: [shelf, greeter]
+    grants: {"@proof/shelf": [emit]}
+  too-much:
+    packages: [shelf]
+    grants: {"@proof/shelf": [emit, net]}
+  alone:
+    packages: [greeter]
+    grants: {"@proof/greeter": ["call:@proof/shelf:shelf.list"]}
+  reactions:
+    packages: [tally]
+    grants: {"@proof/tally": [emit]}
+  hostile:
+    packages: [rude]
+scenarios:
+  - id: allowed
+    rule: RUNTIME-01
+    promise: A person with the permission gets what they asked for, and only their own
+    in: shelf
+    steps:
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 400}, expect: {has: {title: Emma}}, keep: {book: /id}}
+      - {as: ada, call: shelf.list, expect: {output: {titles: [Emma]}}}
+      - {as: ada, call: shelf.get, input: {id: {$kept: book}}, expect: {output: {title: Emma, pages: 400}}}
+    forbidden:
+      - {as: bob, call: shelf.list, expect: {output: {titles: []}}}
+      - {as: bob, call: shelf.get, input: {id: {$kept: book}}, expect: {refused: not_found}}
+      - {as: bob, call: shelf.remove, input: {id: {$kept: book}}, expect: {output: {removed: false}}}
+      - {as: ada, call: shelf.list, expect: {output: {titles: [Emma]}}}
+
+  - id: denied
+    rule: RUNTIME-01
+    promise: Without the permission, or without signing in, nothing happens
+    in: shelf
+    steps:
+      - {as: eve, call: shelf.add, input: {title: Emma, pages: 400}, expect: {refused: denied}}
+      - {call: shelf.add, input: {title: Emma, pages: 400}, expect: {refused: unauthenticated}}
+      - {as: ada, call: shelf.nothing, expect: {refused: not_found}}
+
+  - id: types
+    rule: RUNTIME-04
+    promise: What does not have the declared shape is refused before the handler
+    in: shelf
+    steps:
+      - {as: ada, call: shelf.add, input: {title: Emma}, expect: {refused: invalid}}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: null}, expect: {refused: invalid}}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: "400"}, expect: {refused: invalid}}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 4.5}, expect: {refused: invalid}}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 400.0}, expect: {refused: invalid}}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 0}, expect: {refused: invalid}}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 2147483648}, expect: {refused: invalid}}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 1, more: 1}, expect: {refused: invalid}}
+      # a hundred characters are allowed, however many bytes or code units they take
+      - {as: ada, call: shelf.add, input: {title: "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", pages: 1}, expect: {has: {}}}
+    forbidden:
+      - {as: ada, call: shelf.list, expect: {output: {titles: ["😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"]}}}
+
+  - id: exact-values
+    rule: RUNTIME-04
+    promise: Large whole numbers and decimals come back digit by digit; left out, null and empty stay different
+    in: together
+    steps:
+      - {call: greeter.exact, input: {big: "18446744073709551615", price: "0.1"}, expect: {output: {big: "18446744073709551615", price: "0.1", note_given: false}}}
+      - {call: greeter.exact, input: {big: "0", price: "-12345678901234567890.123456789", note: null}, expect: {output: {big: "0", price: "-12345678901234567890.123456789", note: null, note_given: true}}}
+      - {call: greeter.exact, input: {big: "0", price: "0", note: ""}, expect: {output: {big: "0", price: "0", note: "", note_given: true}}}
+      - {call: greeter.exact, input: {big: "18446744073709551616", price: "0"}, expect: {refused: invalid}}
+      - {call: greeter.exact, input: {big: "007", price: "0"}, expect: {refused: invalid}}
+      - {call: greeter.exact, input: {big: "0", price: "1.50"}, expect: {refused: invalid}}
+      - {call: greeter.exact, input: {big: 5, price: "0"}, expect: {refused: invalid}}
+
+  - id: failure
+    rule: BUILD-05
+    promise: A Command that fails after it wrote leaves nothing behind
+    in: shelf
+    steps:
+      - {as: ada, call: shelf.add, input: {title: Lost, pages: 1, then_fail: true}, expect: {refused: conflict, reason: shelf.asked_to_fail}}
+    forbidden:
+      - {as: ada, call: shelf.list, expect: {output: {titles: []}}}
+
+  - id: replay
+    rule: BUILD-05
+    promise: The same request sent twice is done once; the key belongs to the person and the input
+    in: shelf
+    steps:
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 400}, key: one, expect: {has: {title: Emma}, replayed: false}, keep: {book: /id}}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 400}, key: one, expect: {output: {id: {$kept: book}, title: Emma}, replayed: true}}
+      - {as: ada, call: shelf.add, input: {title: Persuasion, pages: 300}, key: one, expect: {refused: conflict, reason: kernel.idempotency_key_reused}}
+      - {as: bob, call: shelf.add, input: {title: Emma, pages: 400}, key: one, expect: {has: {title: Emma}, replayed: false}}
+    forbidden:
+      - {as: ada, call: shelf.list, expect: {output: {titles: [Emma]}}}
+
+  - id: failed-is-not-replayed
+    rule: BUILD-05
+    promise: A refusal is not remembered as the result
+    in: shelf
+    steps:
+      - {as: ada, call: shelf.add, input: {title: Lost, pages: 1, then_fail: true}, key: two, expect: {refused: conflict, reason: shelf.asked_to_fail}}
+      - {as: ada, call: shelf.add, input: {title: Lost, pages: 1}, key: two, expect: {has: {title: Lost}, replayed: false}}
+
+  - id: another-language
+    rule: RUNTIME-01
+    promise: A plugin uses another one through a contract, for the same person, whatever each is written in
+    in: together
+    steps:
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 400}, expect: {has: {title: Emma}}}
+      - {as: ada, call: greeter.hello, input: {name: Ada}, expect: {output: {text: "Hello, Ada! You keep 1 books.", who: ada}}}
+      - {as: bob, call: greeter.hello, input: {name: Bob}, expect: {output: {text: "Hello, Bob! You keep 0 books.", who: bob}}}
+    forbidden:
+      # eve may greet, but the books behind it need a permission eve does not have
+      - {as: eve, call: greeter.hello, input: {name: Eve}, expect: {refused: denied}}
+
+  - id: cancelled
+    rule: RUNTIME-05
+    promise: A handler that never answers is stopped, and the plugin goes on
+    in: together
+    steps:
+      - {as: ada, call: faulty.spin, expect: {refused: internal}, at_most_ms: 5000}
+      - {as: ada, call: faulty.fine, expect: {output: {ok: true}}}
+
+  - id: crash
+    rule: RUNTIME-05
+    promise: A process that ends takes nothing else with it
+    in: together
+    steps:
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 400}, expect: {has: {}}}
+      - {as: ada, call: faulty.die, expect: {refused: internal}}
+      - {as: ada, call: faulty.fine, expect: {output: {ok: true}}}
+      - {as: ada, call: shelf.list, expect: {output: {titles: [Emma]}}}
+
+  - id: not-believed
+    rule: RUNTIME-01
+    promise: An answer or a refusal that was not declared does not reach the caller as one
+    in: together
+    steps:
+      - {as: ada, call: faulty.wrong_shape, expect: {refused: internal}}
+      - {as: ada, call: faulty.lie, expect: {refused: internal}}
+
+  - id: not-granted
+    rule: BIND-01
+    promise: A plugin that calls what it was never granted gets nothing
+    in: together
+    steps:
+      - {as: ada, call: faulty.stubborn, expect: {output: {told: denied}}}
+
+  - id: contract
+    rule: RUNTIME-03
+    promise: A caller made for another contract is told so
+    in: shelf
+    steps:
+      - {as: ada, call: shelf.list, contract: "0000000000000000", expect: {refused: incompatible}}
+
+  - id: grant-taken-back
+    rule: RUNTIME-05
+    promise: Without its grant the composition does not start
+    in: revoked
+    refused_start: {code: capability_not_granted, plugin: "@proof/greeter"}
+
+  - id: grant-not-asked-for
+    rule: BIND-01
+    promise: A grant nobody asked for is a mistake, not a gift
+    in: too-much
+    refused_start: {code: capability_not_requested, plugin: "@proof/shelf"}
+
+  - id: provider-missing
+    rule: BIND-01
+    promise: An import nobody provides stops the start
+    in: alone
+    refused_start: {plugin: "@proof/greeter"}
+
+  - id: reaction
+    rule: BUILD-05
+    promise: What was committed reaches the Listener, once its Host promises durable delivery
+    in: reactions
+    needs: [durable_delivery@1]
+    steps:
+      - {as: ada, call: tally.add, input: {by: 2}, expect: {output: {}}}
+      - {as: ada, call: tally.add, input: {by: 3}, expect: {output: {}}}
+      - {as: ada, call: tally.total, expect: {output: {n: 5}}, within_ms: 5000}
+
+  - id: isolation
+    rule: RUNTIME-05
+    promise: Code that must be isolated is, or it does not run
+    in: hostile
+    needs: [isolation@1]
+    steps:
+      - {as: ada, call: rude.look_around, expect: {has: {shell: ENOENT, internet: "refused: ENETUNREACH"}}}

@@ -1,0 +1,117 @@
+{
+  "manifest": 2,
+  "id": "@proof/tally",
+  "publisher": "proof",
+  "version": "1.0.0",
+  "name": "Tally",
+  "description": "Counts in a reaction to what was committed",
+  "runtime": "worker",
+  "namespaces": [
+    "tally"
+  ],
+  "requires": {
+    "ports": [
+      "db"
+    ],
+    "capabilities": [
+      "emit"
+    ]
+  },
+  "data": {
+    "schema": {
+      "version": 1,
+      "collections": {
+        "tally.totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "n"
+          ],
+          "properties": {
+            "n": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        }
+      }
+    }
+  },
+  "events": {
+    "tally.added": {
+      "description": "Something was added",
+      "data": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "by"
+        ],
+        "properties": {
+          "by": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      }
+    }
+  },
+  "listeners": [
+    {
+      "id": "tally.count",
+      "on": [
+        "tally.added"
+      ],
+      "handler": "tally.count"
+    }
+  ],
+  "operations": {
+    "tally.add": {
+      "kind": "command",
+      "description": "Say that something was added",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "by"
+        ],
+        "properties": {
+          "by": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "effects": {
+        "changes": "Adds to the total, a moment later",
+        "recovery": "irreversible"
+      }
+    },
+    "tally.total": {
+      "kind": "query",
+      "description": "The total",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "n"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      }
+    }
+  }
+}

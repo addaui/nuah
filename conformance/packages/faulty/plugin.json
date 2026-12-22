@@ -1,0 +1,120 @@
+{
+  "manifest": 2,
+  "id": "@proof/faulty",
+  "publisher": "proof",
+  "version": "1.0.0",
+  "name": "Faulty",
+  "description": "Fails in every way a handler can",
+  "runtime": "worker",
+  "namespaces": [
+    "faulty"
+  ],
+  "operations": {
+    "faulty.die": {
+      "kind": "query",
+      "description": "Its process ends",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    "faulty.spin": {
+      "kind": "query",
+      "description": "Never answers",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "limits": {
+        "ms": 500
+      }
+    },
+    "faulty.wrong_shape": {
+      "kind": "query",
+      "description": "Answers in another shape",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "n"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      }
+    },
+    "faulty.lie": {
+      "kind": "query",
+      "description": "Refuses for a reason it never declared",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    "faulty.stubborn": {
+      "kind": "query",
+      "description": "Calls what it was never granted and goes on",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "told"
+        ],
+        "properties": {
+          "told": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "faulty.fine": {
+      "kind": "query",
+      "description": "Works",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}
