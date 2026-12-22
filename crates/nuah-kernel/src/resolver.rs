@@ -31,6 +31,9 @@ pub struct Profile {
     pub enabled: Vec<String>,
     /// Port -> Adapter plugin id. Optional when exactly one enabled Adapter fills the Port.
     pub bindings: BTreeMap<String, String>,
+    /// Plugin -> alias of an import -> the plugins that may serve it: the first takes new work, the others only what is already theirs.
+    /// Not needed while exactly one enabled plugin fits.
+    pub imports: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub settings: BTreeMap<String, Value>,
     /// Plugin -> Capabilities the operator grants it ([ADR 0006]).
     ///
@@ -79,6 +82,11 @@ struct ProfileFile {
     plugins: BTreeMap<String, EntryFile>,
     #[serde(deserialize_with = "crate::strict_json::unique_map")]
     bindings: BTreeMap<String, String>,
+    #[serde(
+        deserialize_with = "crate::strict_json::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    imports: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     #[serde(deserialize_with = "crate::strict_json::unique_map")]
     permissions: BTreeMap<String, Vec<String>>,
     telemetry: crate::telemetry::TelemetrySettings,
@@ -112,6 +120,7 @@ impl From<ProfileFile> for Profile {
             contract: f.contract,
             enabled,
             bindings: f.bindings,
+            imports: f.imports,
             settings,
             grants,
             permissions: f.permissions,
@@ -149,6 +158,7 @@ impl From<Profile> for ProfileFile {
             contract: p.contract,
             plugins,
             bindings: p.bindings,
+            imports: p.imports,
             permissions: p.permissions,
             telemetry: p.telemetry,
             reach: p.reach,
@@ -179,7 +189,7 @@ pub struct Problem {
     pub details: Value,
 }
 
-fn problem(code: &str, plugins: &[&str], message: String) -> Problem {
+pub(crate) fn problem(code: &str, plugins: &[&str], message: String) -> Problem {
     Problem {
         code: code.into(),
         plugins: plugins.iter().map(|p| p.to_string()).collect(),
@@ -446,6 +456,8 @@ pub struct Plan {
     /// Port -> every enabled Adapter, for the Ports that take several.
     pub many: BTreeMap<String, Vec<String>>,
     pub ops: BTreeMap<String, String>,
+    /// Plugin -> alias -> what it is connected to.
+    pub imports: BTreeMap<String, BTreeMap<String, crate::agreement::BoundImport>>,
     pub hooks: Vec<HookEntry>,
     pub events: BTreeMap<String, String>,
     pub scopes: BTreeMap<String, String>,
@@ -505,7 +517,23 @@ pub fn asks<'a>(m: &Manifest, beside: impl Iterator<Item = &'a Manifest> + Clone
             }
         }
     }
-    for l in &m.listeners {
+    // with several providers the operator chooses one, so none of them is needed yet
+    for (_, i, fit) in crate::agreement::candidates(m, beside.clone()) {
+        let optional = i.optional || fit.len() > 1;
+        for p in &fit {
+            for op in p.operations.values() {
+                add(format!("call:{}:{op}", p.plugin), Some(&p.plugin), optional);
+            }
+            for kind in p.events.values() {
+                add(
+                    format!("event:{}:{kind}", p.plugin),
+                    Some(&p.plugin),
+                    optional,
+                );
+            }
+        }
+    }
+    for l in m.listeners.iter().filter(|l| l.from.is_none()) {
         for other in beside.clone().filter(|o| o.id != m.id) {
             for kind in other
                 .events
@@ -574,6 +602,8 @@ pub struct Resolution {
     pub deferred: Vec<DeferredCheck>,
     pub active: Vec<String>,
     pub ports: BTreeMap<String, String>,
+    /// Plugin -> alias -> the providers its imports are connected to.
+    pub imports: BTreeMap<String, BTreeMap<String, crate::agreement::BoundImport>>,
     /// What a mandatory protection of this Profile stops. Protections recorded earlier are known only to a running Core.
     pub suspended: Vec<crate::protection::Suspended>,
 }
@@ -625,6 +655,7 @@ pub fn resolve_inert(catalog: &DescriptorCatalog, profile: &Profile) -> Resoluti
             .filter(|id| !plan.inactive.contains_key(id))
             .collect(),
         ports: plan.ports,
+        imports: plan.imports,
     }
 }
 
@@ -883,6 +914,11 @@ fn resolve_declarations(
     }
 
     // 4. references between declarations
+    let contracts = crate::agreement::contracts(manifests, &mut ps);
+    for (id, m) in &enabled {
+        crate::agreement::check_implements(id, m, &contracts, &mut ps);
+    }
+    plan.imports = crate::agreement::bind(&enabled, p, &mut ps);
     for (id, m) in &enabled {
         if !(1..=crate::declaration::MANIFEST_VERSION).contains(&m.manifest_version) {
             ps.push(problem(
@@ -1044,7 +1080,19 @@ fn resolve_declarations(
             }
         }
         let granted = p.grants.get(id).map(Vec::as_slice).unwrap_or_default();
-        let asked = asks(m, enabled.values());
+        let mut asked = asks(m, enabled.values());
+        // of an import with a choice, the chosen provider is the one that is needed
+        for (alias, b) in plan.imports.get(id).into_iter().flatten() {
+            for p in b.providers.iter().filter(|_| !m.imports[alias].optional) {
+                let ops = p.operations.values().map(|o| ("call", o));
+                for (word, name) in ops.chain(p.events.values().map(|e| ("event", e))) {
+                    let grant = format!("{word}:{}:{name}", p.plugin);
+                    if let Some(a) = asked.iter_mut().find(|a| a.grant == grant) {
+                        a.optional = false;
+                    }
+                }
+            }
+        }
         for a in asked.iter().filter(|a| !a.grant.starts_with("hook:")) {
             if !a.optional && !granted.contains(&a.grant) {
                 let mut problem = problem(

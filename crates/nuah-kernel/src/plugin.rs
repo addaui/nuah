@@ -34,6 +34,9 @@ pub struct Delivery {
     pub actor: String,
     pub operation: String,
     pub event: Event,
+    /// The member of the import it came through, when the Listener names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 /// The implementation a core-Port Adapter hands the kernel.

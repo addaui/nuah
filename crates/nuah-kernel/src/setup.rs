@@ -8,11 +8,12 @@ use crate::ports::PORTS;
 use crate::resolver::{Distribution, Profile};
 use serde_json::{json, Map, Value};
 
-const PROFILE_KEYS: [&str; 9] = [
+const PROFILE_KEYS: [&str; 10] = [
     "name",
     "contract",
     "plugins",
     "bindings",
+    "imports",
     "permissions",
     "telemetry",
     "reach",

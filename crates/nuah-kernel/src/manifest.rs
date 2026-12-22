@@ -587,9 +587,12 @@ pub struct ListenerDecl {
     /// The plugin works when the kinds it names are not granted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// The import these Events come from; `on` then names its members ([`crate::agreement`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 #[serde(deny_unknown_fields)]
 pub struct EventDecl {
@@ -621,6 +624,15 @@ pub struct Manifest {
     pub namespaces: Vec<String>,
     #[serde(default)]
     pub requires: Requires,
+    /// What it needs from other plugins, each under a name of its own ([`crate::agreement`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub imports: BTreeMap<String, crate::agreement::Import>,
+    /// The Contracts it keeps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implements: Vec<crate::agreement::Implements>,
+    /// The Contracts it carries for others to read. Being installed is enough; it need not be switched on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<crate::agreement::Contract>,
     /// The core Port this plugin fills (an Adapter).
     #[serde(default)]
     pub fills: Option<String>,

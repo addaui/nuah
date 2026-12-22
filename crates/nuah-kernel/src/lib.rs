@@ -3,6 +3,7 @@
 //!
 //! Documentation lives at <https://docs.addaui.com/nuah/>; start with the Architecture overview.
 
+pub mod agreement;
 pub mod contract;
 pub mod core;
 pub mod db;
@@ -26,6 +27,10 @@ pub mod telemetry;
 pub mod text;
 pub mod upgrade;
 
+pub use crate::agreement::{
+    check_cases, BoundImport, Contract, ContractCase, ContractOperation, Implements, Import,
+    Maturity, Provider,
+};
 pub use crate::core::{Core, Services};
 pub use crate::db::*;
 pub use crate::declaration::{Cancel, Effects, Recovery, Retry, MANIFEST_VERSION};
