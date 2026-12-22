@@ -8,7 +8,7 @@ use crate::ports::PORTS;
 use crate::resolver::{Distribution, Profile};
 use serde_json::{json, Map, Value};
 
-const PROFILE_KEYS: [&str; 10] = [
+const PROFILE_KEYS: [&str; 11] = [
     "name",
     "contract",
     "plugins",
@@ -19,6 +19,7 @@ const PROFILE_KEYS: [&str; 10] = [
     "reach",
     "accepted_risks",
     "protections",
+    "changes",
 ];
 
 /// Read a Profile strictly: an unknown key or a wrong shape is an error, so a typo does not
@@ -133,7 +134,7 @@ fn is_secret(schema: &Value) -> bool {
     schema.get("x-secret") == Some(&Value::Bool(true))
 }
 
-fn marker() -> Value {
+pub(crate) fn marker() -> Value {
     json!({"$secret": true})
 }
 
@@ -213,20 +214,9 @@ pub fn restore(draft: &Value, stored: &Value, schema: &Value) -> Value {
     }
 }
 
-/// Redact all settings of a Profile with their plugins' schemas.
+/// Redact all settings of a Profile with their plugins' schemas; a plugin the Catalog does not have has none, so all of its are hidden.
 pub fn redact_profile(dist: &Distribution) -> Value {
-    let mut p = serde_json::to_value(&dist.profile).unwrap_or(Value::Null);
-    if let Some(entries) = p.get_mut("plugins").and_then(|s| s.as_object_mut()) {
-        for (id, entry) in entries.iter_mut() {
-            let Some(v) = entry.get_mut("settings") else {
-                continue;
-            };
-            if let Some(pl) = dist.catalog.0.iter().find(|pl| pl.manifest().id == *id) {
-                *v = redact(v, &pl.manifest().settings_schema);
-            }
-        }
-    }
-    p
+    crate::change::shown(&dist.catalog.descriptors(), &dist.profile)
 }
 
 /// Restore the markers in a draft Profile from the stored one.

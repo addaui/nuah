@@ -53,6 +53,8 @@ pub struct Profile {
     pub accepted_risks: Vec<String>,
     /// Work that must not run without a guard (ADR 0337), by name.
     pub protections: crate::protection::Protections,
+    /// Who approves a change, and what the Host may do by itself when one does not start.
+    pub changes: crate::change::ChangePolicy,
 }
 
 /// One plugin's part of the file.
@@ -99,6 +101,8 @@ struct ProfileFile {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     protections: crate::protection::Protections,
+    #[serde(skip_serializing_if = "crate::change::ChangePolicy::is_default")]
+    changes: crate::change::ChangePolicy,
 }
 
 impl From<ProfileFile> for Profile {
@@ -128,6 +132,7 @@ impl From<ProfileFile> for Profile {
             reach: f.reach,
             accepted_risks: f.accepted_risks,
             protections: f.protections,
+            changes: f.changes,
         }
     }
 }
@@ -164,6 +169,7 @@ impl From<Profile> for ProfileFile {
             reach: p.reach,
             accepted_risks: p.accepted_risks,
             protections: p.protections,
+            changes: p.changes,
         }
     }
 }
@@ -235,7 +241,7 @@ pub struct DisabledDependant {
     pub causes: Vec<DependencyCause>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LostContribution {
     pub plugin: String,
     pub point: String,

@@ -980,9 +980,8 @@ pub struct Outbound<'a> {
     pub(crate) credential: Option<crate::delegation::Proof<'a>>,
 }
 
-/// What the program running the Core offers to plugins ([ADR 0041]): the state of the identity file and the
-/// power to change it. Reached only from an outbound Operation, by a plugin granted `shell`. The kernel knows
-/// nothing about files; the shell implements this.
+/// What the program running the Core offers a plugin that was granted `shell` ([ADR 0041]). There is one way to change the configuration:
+/// plan it, have the plan approved, apply that very plan. Each step is given who asks, and the Host decides what that person may do.
 ///
 /// [ADR 0041]: https://docs.addaui.com/nuah/adr/0041-the-console-edits-the-identity-file-through-a-host-capability-and-an-operator-can-recover-a-locked-out-instance/
 pub trait ShellServices: Send + Sync {
@@ -990,16 +989,18 @@ pub trait ShellServices: Send + Sync {
     fn state(&self) -> std::result::Result<Value, String>;
     /// The Problems of a draft Profile (secrets the draft did not retype are kept from the stored one).
     fn check(&self, draft: &Value) -> std::result::Result<Vec<crate::resolver::Problem>, String>;
-    /// Save the draft if it has no Problems; otherwise return them and write nothing. Empty means saved.
-    fn save(&self, draft: &Value) -> std::result::Result<Vec<crate::resolver::Problem>, String>;
-    /// Save an initial administrator only if the provider still has no account.
-    fn save_initial_account(
-        &self,
-        _draft: &Value,
-        _plugin: &str,
-    ) -> std::result::Result<Vec<crate::resolver::Problem>, String> {
-        Err("this Host cannot establish a first administrator with concurrent protection".into())
-    }
+    /// Work out a change and what it would do. Nothing is written. `change` is one of `{"profile": draft}`,
+    /// `{"without": plugin}` and `{"go_back": revision, "with_grants": bool}`; a draft that establishes the first administrator names the
+    /// sign-in plugin in `first_account`.
+    fn plan(&self, change: &Value, who: &crate::ports::Identity) -> Result<Value>;
+    /// A person agrees to exactly this plan.
+    fn approve(&self, plan: &str, who: &crate::ports::Identity) -> Result<Value>;
+    /// Write what the plan says, if nothing it was made from has changed. It runs from the next start.
+    fn apply(&self, plan: &str, who: &crate::ports::Identity) -> Result<Value>;
+    /// What was chosen, what that resolves to, and what is seen running: three different things.
+    fn status(&self) -> Result<Value>;
+    /// The saved revisions and the times one was started; with `from` and `to`, what differs between two revisions.
+    fn history(&self, input: &Value) -> Result<Value>;
     /// Stop the services, read the identity file again and start a new Core. Returns at once.
     fn restart(&self);
 }

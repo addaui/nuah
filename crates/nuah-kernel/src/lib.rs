@@ -4,6 +4,7 @@
 //! Documentation lives at <https://docs.addaui.com/nuah/>; start with the Architecture overview.
 
 pub mod agreement;
+pub mod change;
 pub mod contract;
 pub mod core;
 pub mod db;
@@ -12,6 +13,7 @@ pub mod delegation;
 pub mod describe;
 pub mod error;
 pub mod inspection;
+pub mod lock;
 pub mod manifest;
 pub mod pipeline;
 pub mod plugin;
@@ -32,6 +34,10 @@ pub use crate::agreement::{
     check_cases, BoundImport, Contract, ContractCase, ContractOperation, Implements, Import,
     Maturity, Provider,
 };
+pub use crate::change::{
+    compare_profiles, go_back, Approval, ChangeImpact, ChangePolicy, Difference, GrantChange,
+    Recoverable, RecoveryNote,
+};
 pub use crate::core::{Core, Services};
 pub use crate::db::*;
 pub use crate::declaration::{
@@ -39,6 +45,7 @@ pub use crate::declaration::{
 };
 pub use crate::delegation::{Delegation, NewDelegation};
 pub use crate::error::{Category, Error, Result};
+pub use crate::lock::{Installed, Lock, LockedPlugin, LockedProgram, Origin, Releases};
 pub use crate::manifest::*;
 pub use crate::pipeline::{CallRequest, CallResponse};
 pub use crate::plugin::*;
