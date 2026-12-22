@@ -24,7 +24,9 @@ fn shell_error(message: String) -> Error {
 }
 
 /// The shell's services, or why the console cannot change anything here (the program running the Core attached none).
-fn shell(cx: &nuah_kernel::Outbound) -> nuah_kernel::Result<std::sync::Arc<dyn nuah_kernel::ShellServices>> {
+fn shell(
+    cx: &nuah_kernel::Outbound,
+) -> nuah_kernel::Result<std::sync::Arc<dyn nuah_kernel::ShellServices>> {
     cx.shell().map_err(|_| Error::reason(nuah_kernel::Category::Denied, "console.no_shell", "This instance does not let the console change its configuration (the program running it offers no shell services)"))
 }
 
@@ -54,18 +56,34 @@ impl Plugin for Console {
     }
 
     fn bind(&self, b: &mut Bindings) {
-        b.outbound("console.profile.get", |cx, _| shell(cx)?.state().map_err(shell_error));
+        b.outbound("console.profile.get", |cx, _| {
+            shell(cx)?.state().map_err(shell_error)
+        });
         b.outbound("console.profile.check", |cx, i| {
-            let problems = shell(cx)?.check(&i["profile"]).map_err(|m| Error::invalid("profile", &m))?;
+            let problems = shell(cx)?
+                .check(&i["profile"])
+                .map_err(|m| Error::invalid("profile", &m))?;
             Ok(json!({"problems": problems}))
         });
         b.outbound("console.profile.save", |cx, i| {
             let problems = shell(cx)?.save(&i["profile"]).map_err(shell_error)?;
             if !problems.is_empty() {
-                let first = problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join(" ");
-                return Err(Error::reason(nuah_kernel::Category::Invalid, "console.problems", &first));
+                let first = problems
+                    .iter()
+                    .map(|p| p.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Err(Error::reason(
+                    nuah_kernel::Category::Invalid,
+                    "console.problems",
+                    &first,
+                ));
             }
-            cx.log(nuah_kernel::Level::Info, "console.saved", json!({"by": cx.who().subject}));
+            cx.log(
+                nuah_kernel::Level::Info,
+                "console.saved",
+                json!({"by": cx.who().subject}),
+            );
             Ok(json!({"saved": true, "restart_required": true}))
         });
         b.outbound("console.auth.switch", |cx, i| {
@@ -74,15 +92,31 @@ impl Plugin for Console {
             let (new, adopts) = switch_auth(&state, &i)?;
             let problems = sh.save(&new).map_err(shell_error)?;
             if !problems.is_empty() {
-                let first = problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join(" ");
-                return Err(Error::reason(nuah_kernel::Category::Invalid, "console.problems", &first));
+                let first = problems
+                    .iter()
+                    .map(|p| p.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Err(Error::reason(
+                    nuah_kernel::Category::Invalid,
+                    "console.problems",
+                    &first,
+                ));
             }
-            cx.log(nuah_kernel::Level::Warn, "console.auth_switched", json!({"by": cx.who().subject, "to": i["plugin"]}));
+            cx.log(
+                nuah_kernel::Level::Warn,
+                "console.auth_switched",
+                json!({"by": cx.who().subject, "to": i["plugin"]}),
+            );
             Ok(json!({"saved": true, "restart_required": true, "adopts_owner": adopts}))
         });
         b.outbound("console.restart", |cx, _| {
             let shell_services = shell(cx)?;
-            cx.log(nuah_kernel::Level::Warn, "console.restart", json!({"by": cx.who().subject}));
+            cx.log(
+                nuah_kernel::Level::Warn,
+                "console.restart",
+                json!({"by": cx.who().subject}),
+            );
             shell_services.restart();
             Ok(Value::Object(Default::default()))
         });
@@ -98,7 +132,10 @@ pub fn switch_auth(state: &Value, input: &Value) -> nuah_kernel::Result<(Value, 
     let plugin = input["plugin"].as_str().unwrap_or("");
     let catalog = state["plugins"].as_array().cloned().unwrap_or_default();
     let fills_auth = |p: &Value| p["fills"] == "auth";
-    let target = catalog.iter().find(|p| p["id"] == plugin && fills_auth(p)).ok_or_else(|| Error::invalid("plugin", "that is not a way of signing in"))?;
+    let target = catalog
+        .iter()
+        .find(|p| p["id"] == plugin && fills_auth(p))
+        .ok_or_else(|| Error::invalid("plugin", "that is not a way of signing in"))?;
     let mut profile = state["profile"].clone();
     if !profile["plugins"].is_object() {
         profile["plugins"] = json!({});
@@ -106,7 +143,11 @@ pub fn switch_auth(state: &Value, input: &Value) -> nuah_kernel::Result<(Value, 
     let was_open = profile["plugins"][OPEN]["enabled"] == true;
     for p in catalog.iter().filter(|p| fills_auth(p)) {
         let id = p["id"].as_str().unwrap_or("");
-        let e = profile["plugins"].as_object_mut().expect("an object").entry(id.to_string()).or_insert_with(|| json!({}));
+        let e = profile["plugins"]
+            .as_object_mut()
+            .expect("an object")
+            .entry(id.to_string())
+            .or_insert_with(|| json!({}));
         e["enabled"] = json!(id == plugin);
     }
     let caps = target["requires"]["capabilities"].clone();
@@ -121,12 +162,18 @@ pub fn switch_auth(state: &Value, input: &Value) -> nuah_kernel::Result<(Value, 
         let existing = &profile["plugins"][plugin]["settings"]["accounts"];
         let has = existing.is_object() || existing.as_array().is_some_and(|a| !a.is_empty());
         if !has {
-            let (name, password) = (input["username"].as_str().unwrap_or("").trim(), input["password"].as_str().unwrap_or(""));
+            let (name, password) = (
+                input["username"].as_str().unwrap_or("").trim(),
+                input["password"].as_str().unwrap_or(""),
+            );
             if name.is_empty() || password.chars().count() < 8 {
                 return Err(Error::reason(nuah_kernel::Category::Invalid, "console.first_account", "Choose a username (2 to 32 letters, numbers, dots, dashes or underscores) and a password of at least 8 characters for the first administrator"));
             }
             adopts = was_open;
-            let display = input["display"].as_str().filter(|d| !d.trim().is_empty()).unwrap_or(name);
+            let display = input["display"]
+                .as_str()
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or(name);
             let mut account = json!({"username": name, "display": display, "password_hash": nuah_adapters::AuthPassword::hash_password(password), "roles": ["member", "admin"]});
             if adopts {
                 account["subject"] = json!(OWNER_SUBJECT);
@@ -163,31 +210,57 @@ mod tests {
         assert_eq!(p["plugins"]["@nuah/auth-open"]["enabled"], false);
         assert_eq!(p["plugins"]["@nuah/auth-password"]["enabled"], true);
         let a = &p["plugins"]["@nuah/auth-password"]["settings"]["accounts"][0];
-        assert_eq!((a["username"].clone(), a["subject"].clone(), a["roles"].clone()), (json!("Sam"), json!("owner"), json!(["member", "admin"])));
-        assert!(a["password_hash"].as_str().unwrap().starts_with("$argon2"), "the password is stored hashed");
+        assert_eq!(
+            (
+                a["username"].clone(),
+                a["subject"].clone(),
+                a["roles"].clone()
+            ),
+            (json!("Sam"), json!("owner"), json!(["member", "admin"]))
+        );
+        assert!(
+            a["password_hash"].as_str().unwrap().starts_with("$argon2"),
+            "the password is stored hashed"
+        );
         assert!(!p.to_string().contains("long enough pw"));
-        assert!(p["bindings"].get("auth").is_none(), "the old choice of Adapter goes");
-        assert_eq!(p["plugins"]["@nuah/db-memory"]["enabled"], true, "nothing else changes");
+        assert!(
+            p["bindings"].get("auth").is_none(),
+            "the old choice of Adapter goes"
+        );
+        assert_eq!(
+            p["plugins"]["@nuah/db-memory"]["enabled"], true,
+            "nothing else changes"
+        );
     }
 
     #[test]
     fn an_instance_that_already_had_accounts_is_not_given_another_first_administrator() {
         let mut s = state(false);
-        s["profile"]["plugins"]["@nuah/auth-password"] = json!({"enabled": false, "settings": {"accounts": {"$secret": true}}});
+        s["profile"]["plugins"]["@nuah/auth-password"] =
+            json!({"enabled": false, "settings": {"accounts": {"$secret": true}}});
         let (p, adopts) = switch_auth(&s, &json!({"plugin": "@nuah/auth-password"})).unwrap();
         assert!(!adopts);
-        assert_eq!(p["plugins"]["@nuah/auth-password"]["settings"]["accounts"], json!({"$secret": true}));
+        assert_eq!(
+            p["plugins"]["@nuah/auth-password"]["settings"]["accounts"],
+            json!({"$secret": true})
+        );
         assert_eq!(p["plugins"]["@nuah/auth-password"]["enabled"], true);
     }
 
     #[test]
-    fn a_name_and_a_password_of_eight_characters_are_needed_and_only_sign_in_plugins_can_be_chosen() {
-        let e = switch_auth(&state(true), &json!({"plugin": "@nuah/auth-password", "username": "Sam", "password": "short"})).unwrap_err();
+    fn a_name_and_a_password_of_eight_characters_are_needed_and_only_sign_in_plugins_can_be_chosen()
+    {
+        let e = switch_auth(
+            &state(true),
+            &json!({"plugin": "@nuah/auth-password", "username": "Sam", "password": "short"}),
+        )
+        .unwrap_err();
         assert_eq!(e.reason.as_deref(), Some("console.first_account"));
         assert!(switch_auth(&state(true), &json!({"plugin": "@nuah/db-memory"})).is_err());
         assert!(switch_auth(&state(true), &json!({"plugin": "@nobody/x"})).is_err());
         // a sign-in plugin with no accounts of its own needs nothing more
-        let (p, adopts) = switch_auth(&state(true), &json!({"plugin": "@nuah/auth-local"})).unwrap();
+        let (p, adopts) =
+            switch_auth(&state(true), &json!({"plugin": "@nuah/auth-local"})).unwrap();
         assert!(!adopts && p["plugins"]["@nuah/auth-local"]["enabled"] == true);
     }
 }

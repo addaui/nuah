@@ -31,7 +31,12 @@ pub fn export(db: &dyn Db, out: &mut dyn Write) -> Result<Counts> {
     db.read(&mut |r| {
         counts = Counts::default();
         let latest = r.latest_change()?;
-        writeln!(out, "{}", json!({"nuah_export": 1, "latest_change": latest})).map_err(io)?;
+        writeln!(
+            out,
+            "{}",
+            json!({"nuah_export": 1, "latest_change": latest})
+        )
+        .map_err(io)?;
         let (mut c, mut i) = (String::new(), String::new());
         loop {
             let page = r.scan(&c, &i, PAGE)?;
@@ -66,13 +71,24 @@ pub fn import(db: &dyn Db, input: &mut dyn BufRead) -> Result<Counts> {
         Ok(())
     })?;
     if !empty {
-        return Err(Error::invalid("target", "the database is not empty; import into a new one"));
+        return Err(Error::invalid(
+            "target",
+            "the database is not empty; import into a new one",
+        ));
     }
     let mut lines = input.lines();
-    let header: Value = serde_json::from_str(&lines.next().ok_or_else(|| Error::invalid("export", "the file is empty"))?.map_err(io)?)
-        .map_err(|e| Error::invalid("export", &format!("the first line is not JSON: {e}")))?;
+    let header: Value = serde_json::from_str(
+        &lines
+            .next()
+            .ok_or_else(|| Error::invalid("export", "the file is empty"))?
+            .map_err(io)?,
+    )
+    .map_err(|e| Error::invalid("export", &format!("the first line is not JSON: {e}")))?;
     if header["nuah_export"] != 1 {
-        return Err(Error::invalid("export", "not a Nuah export, or a newer format"));
+        return Err(Error::invalid(
+            "export",
+            "not a Nuah export, or a newer format",
+        ));
     }
     let latest = header["latest_change"].as_u64().unwrap_or(0);
     let mut counts = Counts::default();
@@ -85,13 +101,21 @@ pub fn import(db: &dyn Db, input: &mut dyn BufRead) -> Result<Counts> {
             changes = 0;
             for v in &items {
                 if let Some(d) = v.get("doc") {
-                    w.restore(serde_json::from_value(d.clone()).map_err(|e| Error::invalid("export", &format!("bad document: {e}")))?)?;
+                    w.restore(
+                        serde_json::from_value(d.clone())
+                            .map_err(|e| Error::invalid("export", &format!("bad document: {e}")))?,
+                    )?;
                     docs += 1;
                 } else if let Some(c) = v.get("change") {
-                    w.restore_change(serde_json::from_value(c.clone()).map_err(|e| Error::invalid("export", &format!("bad change record: {e}")))?)?;
+                    w.restore_change(serde_json::from_value(c.clone()).map_err(|e| {
+                        Error::invalid("export", &format!("bad change record: {e}"))
+                    })?)?;
                     changes += 1;
                 } else {
-                    return Err(Error::invalid("export", "a line is neither a document nor a change record"));
+                    return Err(Error::invalid(
+                        "export",
+                        "a line is neither a document nor a change record",
+                    ));
                 }
             }
             Ok(())
@@ -105,7 +129,10 @@ pub fn import(db: &dyn Db, input: &mut dyn BufRead) -> Result<Counts> {
         if line.trim().is_empty() {
             continue;
         }
-        batch.push(serde_json::from_str(&line).map_err(|e| Error::invalid("export", &format!("a line is not JSON: {e}")))?);
+        batch.push(
+            serde_json::from_str(&line)
+                .map_err(|e| Error::invalid("export", &format!("a line is not JSON: {e}")))?,
+        );
         if batch.len() >= PAGE {
             flush(&mut batch, &mut counts)?;
         }

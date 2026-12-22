@@ -9,7 +9,10 @@ fn call(w: &World, who: &Identity, op: &str, input: Value) -> Result<Value> {
     w.core.call_as(who, op, input, None).map(|r| r.output)
 }
 fn book(w: &World, who: &Identity) -> String {
-    call(w, who, "notes.book.create", json!({"title": "b"})).unwrap()["id"].as_str().unwrap().to_string()
+    call(w, who, "notes.book.create", json!({"title": "b"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 // ---- the Resolver ------------------------------------------------------------------------------
@@ -18,14 +21,37 @@ fn book(w: &World, who: &Identity) -> String {
 fn the_resolver_reports_every_problem_at_once() {
     let clock = FixedClock::at(0);
     let seen = Default::default();
-    let mut p = profile(&["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/policy-allow-all", "@nuah/clock-fixed", "@nuah/ids-sequential", "@test/notes", "@test/ghost", "@test/tell-a"]);
+    let mut p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/policy-allow-all",
+        "@nuah/clock-fixed",
+        "@nuah/ids-sequential",
+        "@test/notes",
+        "@test/ghost",
+        "@test/tell-a",
+    ]);
     p.grants.get_mut("@test/notes").unwrap().clear(); // capabilities not granted
     p.settings.insert("@nuah/db-memory".into(), json!({}));
     p.bindings.insert("db".into(), "@nuah/policy-roles".into()); // wrong adapter
-    let dist = Distribution { name: "t".into(), catalog: catalog(&clock, &seen), profile: p };
+    let dist = Distribution {
+        name: "t".into(),
+        catalog: catalog(&clock, &seen),
+        profile: p,
+    };
     let codes: Vec<String> = Core::check(&dist).into_iter().map(|p| p.code).collect();
-    for want in ["unknown_plugin", "port_ambiguous", "bad_binding", "capability_not_granted", "missing_dependency"] {
-        assert!(codes.iter().any(|c| c == want), "missing problem {want}; got {codes:?}");
+    for want in [
+        "unknown_plugin",
+        "port_ambiguous",
+        "bad_binding",
+        "capability_not_granted",
+        "missing_dependency",
+    ] {
+        assert!(
+            codes.iter().any(|c| c == want),
+            "missing problem {want}; got {codes:?}"
+        );
     }
 }
 
@@ -47,7 +73,18 @@ fn names_must_be_inside_the_namespace_the_plugin_owns() {
     let seen = Default::default();
     let mut cat = catalog(&clock, &seen);
     cat.0.push(std::sync::Arc::new(Bad));
-    let dist = Distribution { name: "t".into(), catalog: cat, profile: profile(&["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/clock-fixed", "@nuah/ids-sequential", "@test/bad"]) };
+    let dist = Distribution {
+        name: "t".into(),
+        catalog: cat,
+        profile: profile(&[
+            "@nuah/db-memory",
+            "@nuah/auth-local",
+            "@nuah/policy-roles",
+            "@nuah/clock-fixed",
+            "@nuah/ids-sequential",
+            "@test/bad",
+        ]),
+    };
     let ps = Core::check(&dist);
     let find = |code: &str| ps.iter().filter(|p| p.code == code).count();
     assert_eq!(find("name_outside_namespace"), 2, "{ps:#?}");
@@ -57,7 +94,9 @@ fn names_must_be_inside_the_namespace_the_plugin_owns() {
 #[test]
 fn a_plugin_that_is_not_enabled_contributes_nothing() {
     let w = world();
-    assert!(w.core.describe(&person("a", &["member"]))["operations"].get("wrapper.nothing").is_none());
+    assert!(w.core.describe(&person("a", &["member"]))["operations"]
+        .get("wrapper.nothing")
+        .is_none());
     assert!(!w.core.plugin_ids().contains(&"@test/wrapper".to_string()));
 }
 
@@ -70,25 +109,66 @@ fn input_is_checked_before_any_handler_runs() {
     let e = call(&w, &a, "notes.book.create", json!({"title": ""})).unwrap_err();
     assert_eq!(e.category, Category::Invalid);
     assert_eq!(e.params["field"], "title");
-    assert_eq!(call(&w, &a, "notes.book.create", json!({"title": "x", "extra": 1})).unwrap_err().category, Category::Invalid);
+    assert_eq!(
+        call(
+            &w,
+            &a,
+            "notes.book.create",
+            json!({"title": "x", "extra": 1})
+        )
+        .unwrap_err()
+        .category,
+        Category::Invalid
+    );
     assert!(w.seen.lock().is_empty(), "no hook ran either");
 }
 
 #[test]
 fn the_policy_sees_the_resource_and_a_stranger_sees_nothing() {
     let w = world();
-    let (alice, bob, carol) = (person("alice", &["member"]), person("bob", &["member"]), person("carol", &["viewer"]));
+    let (alice, bob, carol) = (
+        person("alice", &["member"]),
+        person("bob", &["member"]),
+        person("carol", &["viewer"]),
+    );
     let b = book(&w, &alice);
     // a stranger cannot tell the book exists
-    assert_eq!(call(&w, &bob, "notes.add", json!({"book": b, "text": "hi"})).unwrap_err().category, Category::NotFound);
-    call(&w, &alice, "notes.book.share", json!({"book": b, "with": "bob"})).unwrap();
-    call(&w, &alice, "notes.book.share", json!({"book": b, "with": "carol"})).unwrap();
+    assert_eq!(
+        call(&w, &bob, "notes.add", json!({"book": b, "text": "hi"}))
+            .unwrap_err()
+            .category,
+        Category::NotFound
+    );
+    call(
+        &w,
+        &alice,
+        "notes.book.share",
+        json!({"book": b, "with": "bob"}),
+    )
+    .unwrap();
+    call(
+        &w,
+        &alice,
+        "notes.book.share",
+        json!({"book": b, "with": "carol"}),
+    )
+    .unwrap();
     // bob can read but the resource does not let him write
-    assert_eq!(call(&w, &bob, "notes.add", json!({"book": b, "text": "hi"})).unwrap_err().category, Category::Denied);
+    assert_eq!(
+        call(&w, &bob, "notes.add", json!({"book": b, "text": "hi"}))
+            .unwrap_err()
+            .category,
+        Category::Denied
+    );
     assert!(call(&w, &bob, "notes.list", json!({"book": b})).is_ok());
     // carol holds the viewer Role only: she may read, never write, whatever the resource says
     assert!(call(&w, &carol, "notes.list", json!({"book": b})).is_ok());
-    assert_eq!(call(&w, &carol, "notes.add", json!({"book": b, "text": "hi"})).unwrap_err().category, Category::Denied);
+    assert_eq!(
+        call(&w, &carol, "notes.add", json!({"book": b, "text": "hi"}))
+            .unwrap_err()
+            .category,
+        Category::Denied
+    );
 }
 
 #[test]
@@ -96,7 +176,13 @@ fn results_carry_what_the_subject_may_do_next() {
     let w = world();
     let (alice, bob) = (person("alice", &["member"]), person("bob", &["member"]));
     let b = book(&w, &alice);
-    call(&w, &alice, "notes.book.share", json!({"book": b, "with": "bob"})).unwrap();
+    call(
+        &w,
+        &alice,
+        "notes.book.share",
+        json!({"book": b, "with": "bob"}),
+    )
+    .unwrap();
     let mine = call(&w, &alice, "notes.book.get", json!({"book": b})).unwrap();
     assert_eq!(mine["can"], json!(["notes.read", "notes.write"]));
     let theirs = call(&w, &bob, "notes.book.get", json!({"book": b})).unwrap();
@@ -112,8 +198,16 @@ fn a_failed_command_leaves_nothing_behind() {
     let b = book(&w, &a);
     let before = w.core.pulse_now().unwrap();
     assert!(call(&w, &a, "notes.add_then_fail", json!({"book": b})).is_err());
-    assert_eq!(call(&w, &a, "notes.list", json!({"book": b})).unwrap()["notes"], json!([]), "the ghost note was rolled back");
-    assert_eq!(w.core.pulse_now().unwrap(), before, "and no change record was written");
+    assert_eq!(
+        call(&w, &a, "notes.list", json!({"book": b})).unwrap()["notes"],
+        json!([]),
+        "the ghost note was rolled back"
+    );
+    assert_eq!(
+        w.core.pulse_now().unwrap(),
+        before,
+        "and no change record was written"
+    );
 }
 
 #[test]
@@ -125,24 +219,43 @@ fn a_reason_code_is_the_plugins_own_and_a_panic_is_internal() {
         call(&w, &a, "notes.add", json!({"book": b, "text": t})).unwrap();
     }
     let e = call(&w, &a, "notes.add", json!({"book": b, "text": "d"})).unwrap_err();
-    assert_eq!((e.category, e.reason.as_deref()), (Category::Conflict, Some("notes.too_many")));
+    assert_eq!(
+        (e.category, e.reason.as_deref()),
+        (Category::Conflict, Some("notes.too_many"))
+    );
     let p = call(&w, &a, "notes.panic", json!({})).unwrap_err();
     assert_eq!(p.category, Category::Internal);
-    assert!(call(&w, &a, "notes.book.list", json!({})).is_ok(), "the Core survives");
+    assert!(
+        call(&w, &a, "notes.book.list", json!({})).is_ok(),
+        "the Core survives"
+    );
 }
 
 #[test]
 fn a_query_cannot_write() {
     let w = world();
-    let e = call(&w, &person("alice", &["member"]), "notes.sneaky_write", json!({})).unwrap_err();
-    assert_eq!(e.category, Category::Internal, "a programmer error is never a conflict");
+    let e = call(
+        &w,
+        &person("alice", &["member"]),
+        "notes.sneaky_write",
+        json!({}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.category,
+        Category::Internal,
+        "a programmer error is never a conflict"
+    );
 }
 
 #[test]
 fn a_plugin_may_only_touch_its_own_data() {
     let w = world();
     // the toy 'tell' plugin owns nothing; calling an op that reads a foreign collection would fail
-    let e = w.core.call_as(&person("a", &["member"]), "no.such.op", json!({}), None).unwrap_err();
+    let e = w
+        .core
+        .call_as(&person("a", &["member"]), "no.such.op", json!({}), None)
+        .unwrap_err();
     assert_eq!(e.category, Category::NotFound);
 }
 
@@ -152,12 +265,21 @@ fn calls_between_plugins_share_one_transaction() {
     let a = person("alice", &["member"]);
     let b = book(&w, &a);
     call(&w, &a, "notes.add_two", json!({"book": b})).unwrap();
-    assert_eq!(call(&w, &a, "notes.list", json!({"book": b})).unwrap()["notes"], json!(["one", "two"]));
+    assert_eq!(
+        call(&w, &a, "notes.list", json!({"book": b})).unwrap()["notes"],
+        json!(["one", "two"])
+    );
     // the nested calls ran their after hooks too
     assert!(w.seen.lock().iter().filter(|o| *o == "notes.add").count() >= 2);
     // one commit, one change record, holding both events
     let rec = w.core.pulse(&a, Some("c0"), 100).unwrap();
-    assert_eq!(rec.events.iter().filter(|e| e.kind == "notes.added").count(), 2);
+    assert_eq!(
+        rec.events
+            .iter()
+            .filter(|e| e.kind == "notes.added")
+            .count(),
+        2
+    );
 }
 
 // ---- hooks ---------------------------------------------------------------------------------------
@@ -167,11 +289,19 @@ fn before_hooks_may_refuse_and_around_hooks_wrap() {
     let w = world_with(&["@test/wrapper"]);
     let a = person("alice", &["member"]);
     let b = book(&w, &a);
-    assert_eq!(call(&w, &a, "notes.add", json!({"book": b, "text": "spam"})).unwrap_err().category, Category::Invalid);
+    assert_eq!(
+        call(&w, &a, "notes.add", json!({"book": b, "text": "spam"}))
+            .unwrap_err()
+            .category,
+        Category::Invalid
+    );
     // before hooks run by order (wrapper.first at 5 trims, then notes.no_spam at 10), around shouts
     let r = call(&w, &a, "notes.add", json!({"book": b, "text": "  hello  "})).unwrap();
     assert_eq!(r["text"], "HELLO");
-    assert_eq!(call(&w, &a, "notes.list", json!({"book": b})).unwrap()["notes"], json!(["HELLO"]));
+    assert_eq!(
+        call(&w, &a, "notes.list", json!({"book": b})).unwrap()["notes"],
+        json!(["HELLO"])
+    );
 }
 
 #[test]
@@ -189,30 +319,79 @@ fn a_retried_command_runs_once() {
     let w = world();
     let (alice, bob) = (person("alice", &["member"]), person("bob", &["member"]));
     let b = book(&w, &alice);
-    let first = w.core.call_as(&alice, "notes.add", json!({"book": b, "text": "once"}), Some("k1")).unwrap();
-    let again = w.core.call_as(&alice, "notes.add", json!({"book": b, "text": "once"}), Some("k1")).unwrap();
+    let first = w
+        .core
+        .call_as(
+            &alice,
+            "notes.add",
+            json!({"book": b, "text": "once"}),
+            Some("k1"),
+        )
+        .unwrap();
+    let again = w
+        .core
+        .call_as(
+            &alice,
+            "notes.add",
+            json!({"book": b, "text": "once"}),
+            Some("k1"),
+        )
+        .unwrap();
     assert!(!first.replayed && again.replayed);
     assert_eq!(first.output, again.output);
-    assert_eq!(call(&w, &alice, "notes.list", json!({"book": b})).unwrap()["notes"], json!(["once"]));
+    assert_eq!(
+        call(&w, &alice, "notes.list", json!({"book": b})).unwrap()["notes"],
+        json!(["once"])
+    );
     // same key, different input
-    let e = w.core.call_as(&alice, "notes.add", json!({"book": b, "text": "other"}), Some("k1")).unwrap_err();
+    let e = w
+        .core
+        .call_as(
+            &alice,
+            "notes.add",
+            json!({"book": b, "text": "other"}),
+            Some("k1"),
+        )
+        .unwrap_err();
     assert_eq!(e.reason.as_deref(), Some("kernel.idempotency_key_reused"));
     // keys are per Subject
-    let other = w.core.call_as(&bob, "notes.book.create", json!({"title": "z"}), Some("k1")).unwrap();
+    let other = w
+        .core
+        .call_as(&bob, "notes.book.create", json!({"title": "z"}), Some("k1"))
+        .unwrap();
     assert!(!other.replayed);
     // a Subject who lost access cannot read an old result by replaying the key
-    call(&w, &alice, "notes.book.share", json!({"book": b, "with": "bob"})).unwrap();
+    call(
+        &w,
+        &alice,
+        "notes.book.share",
+        json!({"book": b, "with": "bob"}),
+    )
+    .unwrap();
     // (bob may read but not write, so his replay is denied rather than answered)
-    assert!(w.core.call_as(&bob, "notes.add", json!({"book": b, "text": "once"}), Some("k1")).is_err());
+    assert!(w
+        .core
+        .call_as(
+            &bob,
+            "notes.add",
+            json!({"book": b, "text": "once"}),
+            Some("k1")
+        )
+        .is_err());
 }
 
 #[test]
 fn a_remembered_key_expires() {
     let w = world();
     let a = person("alice", &["member"]);
-    w.core.call_as(&a, "notes.book.create", json!({"title": "x"}), Some("k")).unwrap();
+    w.core
+        .call_as(&a, "notes.book.create", json!({"title": "x"}), Some("k"))
+        .unwrap();
     w.clock.advance(25 * 60 * 60 * 1000);
-    let again = w.core.call_as(&a, "notes.book.create", json!({"title": "x"}), Some("k")).unwrap();
+    let again = w
+        .core
+        .call_as(&a, "notes.book.create", json!({"title": "x"}), Some("k"))
+        .unwrap();
     assert!(!again.replayed);
 }
 
@@ -221,20 +400,54 @@ fn a_remembered_key_expires() {
 #[test]
 fn pulse_follows_a_scope_and_a_removed_member_stops_hearing() {
     let w = world();
-    let (alice, bob, carol) = (person("alice", &["member"]), person("bob", &["member"]), person("carol", &["member"]));
+    let (alice, bob, carol) = (
+        person("alice", &["member"]),
+        person("bob", &["member"]),
+        person("carol", &["member"]),
+    );
     let b = book(&w, &alice);
-    call(&w, &alice, "notes.book.share", json!({"book": b, "with": "bob"})).unwrap();
-    let (ca, cb, cc) = (w.core.pulse_now().unwrap(), w.core.pulse_now().unwrap(), w.core.pulse_now().unwrap());
+    call(
+        &w,
+        &alice,
+        "notes.book.share",
+        json!({"book": b, "with": "bob"}),
+    )
+    .unwrap();
+    let (ca, cb, cc) = (
+        w.core.pulse_now().unwrap(),
+        w.core.pulse_now().unwrap(),
+        w.core.pulse_now().unwrap(),
+    );
     call(&w, &alice, "notes.add", json!({"book": b, "text": "1"})).unwrap();
-    let kinds = |who: &Identity, c: &str| w.core.pulse(who, Some(c), 50).unwrap().events.iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+    let kinds = |who: &Identity, c: &str| {
+        w.core
+            .pulse(who, Some(c), 50)
+            .unwrap()
+            .events
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(kinds(&alice, &ca), ["notes.added"]);
     assert_eq!(kinds(&bob, &cb), ["notes.added"]);
-    assert!(kinds(&carol, &cc).is_empty(), "never a member: hears nothing");
+    assert!(
+        kinds(&carol, &cc).is_empty(),
+        "never a member: hears nothing"
+    );
     // bob is removed, then more happens
-    call(&w, &alice, "notes.book.unshare", json!({"book": b, "with": "bob"})).unwrap();
+    call(
+        &w,
+        &alice,
+        "notes.book.unshare",
+        json!({"book": b, "with": "bob"}),
+    )
+    .unwrap();
     let (cb2, ca2) = (w.core.pulse_now().unwrap(), w.core.pulse_now().unwrap());
     call(&w, &alice, "notes.add", json!({"book": b, "text": "2"})).unwrap();
-    assert!(kinds(&bob, &cb2).is_empty(), "a removed member stops receiving the group's events");
+    assert!(
+        kinds(&bob, &cb2).is_empty(),
+        "a removed member stops receiving the group's events"
+    );
     assert_eq!(kinds(&alice, &ca2), ["notes.added"]);
 }
 
@@ -252,7 +465,12 @@ fn pulse_resumes_from_a_cursor_and_resets_when_the_cursor_is_too_old() {
     assert!(first.more);
     let rest = w.core.pulse(&a, Some(&first.cursor), 50).unwrap();
     assert_eq!(rest.events.len(), 1);
-    assert!(w.core.pulse(&a, Some(&rest.cursor), 50).unwrap().events.is_empty());
+    assert!(w
+        .core
+        .pulse(&a, Some(&rest.cursor), 50)
+        .unwrap()
+        .events
+        .is_empty());
     // the log forgets old records; an old cursor must reload
     for t in ["d", "e"] {
         call(&w, &a, "notes.book.create", json!({"title": t})).unwrap();
@@ -270,20 +488,40 @@ fn a_correlation_id_follows_a_call_into_its_events() {
     let a = person("alice", &["member"]);
     let b = book(&w, &a);
     let c0 = w.core.pulse_now().unwrap();
-    w.core.call_as_with(&a, "notes.add", json!({"book": b, "text": "1"}), None, Some("trace-7")).unwrap();
+    w.core
+        .call_as_with(
+            &a,
+            "notes.add",
+            json!({"book": b, "text": "1"}),
+            None,
+            Some("trace-7"),
+        )
+        .unwrap();
     call(&w, &a, "notes.add", json!({"book": b, "text": "2"})).unwrap();
     let evs = w.core.pulse(&a, Some(&c0), 50).unwrap().events;
     assert_eq!(evs.len(), 2);
     assert_eq!(evs[0].correlation.as_deref(), Some("trace-7"));
-    assert!(!evs[0].request.is_empty(), "every event names the request that made it");
-    assert_ne!(evs[0].request, evs[1].request, "each call keeps its own request id");
+    assert!(
+        !evs[0].request.is_empty(),
+        "every event names the request that made it"
+    );
+    assert_ne!(
+        evs[0].request, evs[1].request,
+        "each call keeps its own request id"
+    );
     assert_eq!(evs[1].correlation, None, "a call without one has none");
 }
 
 #[test]
 fn a_bad_cursor_is_invalid() {
     let w = world();
-    assert_eq!(w.core.pulse(&person("a", &["member"]), Some("zzz"), 5).unwrap_err().category, Category::Invalid);
+    assert_eq!(
+        w.core
+            .pulse(&person("a", &["member"]), Some("zzz"), 5)
+            .unwrap_err()
+            .category,
+        Category::Invalid
+    );
 }
 
 // ---- Listeners ---------------------------------------------------------------------------------------
@@ -296,7 +534,11 @@ fn listeners_catch_up_after_the_commit_and_keep_their_place() {
     call(&w, &a, "notes.add", json!({"book": b, "text": "x"})).unwrap();
     call(&w, &a, "notes.add", json!({"book": b, "text": "y"})).unwrap();
     assert_eq!(w.core.drain_listeners().unwrap(), 2);
-    assert_eq!(w.core.drain_listeners().unwrap(), 0, "a Listener never sees an Event twice");
+    assert_eq!(
+        w.core.drain_listeners().unwrap(),
+        0,
+        "a Listener never sees an Event twice"
+    );
     call(&w, &a, "notes.add", json!({"book": b, "text": "z"})).unwrap();
     assert_eq!(w.core.drain_listeners().unwrap(), 1);
 }
@@ -306,11 +548,21 @@ fn listeners_catch_up_after_the_commit_and_keep_their_place() {
 #[test]
 fn a_many_extension_point_isolates_each_provider() {
     let w = world_with(&["@test/tell-bad"]);
-    let out = call(&w, &person("alice", &["member"]), "notes.tell_all", json!({"text": "hey"})).unwrap();
+    let out = call(
+        &w,
+        &person("alice", &["member"]),
+        "notes.tell_all",
+        json!({"text": "hey"}),
+    )
+    .unwrap();
     let rows = out.as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().any(|r| r["provider"] == "@test/tell-a" && r["ok"] == true));
-    assert!(rows.iter().any(|r| r["provider"] == "@test/tell-bad" && r["ok"] == false));
+    assert!(rows
+        .iter()
+        .any(|r| r["provider"] == "@test/tell-a" && r["ok"] == true));
+    assert!(rows
+        .iter()
+        .any(|r| r["provider"] == "@test/tell-bad" && r["ok"] == false));
 }
 
 // ---- the contract ------------------------------------------------------------------------------------
@@ -318,9 +570,21 @@ fn a_many_extension_point_isolates_each_provider() {
 #[test]
 fn a_face_built_for_another_contract_is_told_so() {
     let w = world();
-    let req = CallRequest { credential: None, op: "notes.book.list".into(), input: json!({}), key: None, contract: Some("stale".into()) };
-    assert_eq!(w.core.call(req.clone()).unwrap_err().category, Category::Incompatible);
-    let ok = CallRequest { contract: Some(w.core.contract_hash().to_string()), ..req };
+    let req = CallRequest {
+        credential: None,
+        op: "notes.book.list".into(),
+        input: json!({}),
+        key: None,
+        contract: Some("stale".into()),
+    };
+    assert_eq!(
+        w.core.call(req.clone()).unwrap_err().category,
+        Category::Incompatible
+    );
+    let ok = CallRequest {
+        contract: Some(w.core.contract_hash().to_string()),
+        ..req
+    };
     assert!(w.core.call(ok).is_ok());
 }
 
@@ -336,49 +600,111 @@ fn the_contract_hash_changes_when_the_operations_change() {
 fn describe_tells_a_face_what_exists_and_what_it_may_do() {
     let w = world();
     let d = w.core.describe(&person("vic", &["viewer"]));
-    assert_eq!(d["operations"]["notes.book.create"]["allowed"], false, "a viewer cannot create");
+    assert_eq!(
+        d["operations"]["notes.book.create"]["allowed"], false,
+        "a viewer cannot create"
+    );
     assert_eq!(d["permissions"]["notes.read"]["held"], true);
     assert!(d["events"]["notes.added"].is_object());
-    assert!(d["plugins"].as_array().unwrap().iter().any(|p| p["id"] == "@test/notes" && p["kind"] == "feature"));
-    assert!(d["plugins"].as_array().unwrap().iter().any(|p| p["id"] == "@test/tell-a" && p["kind"] == "provider"));
-    assert!(w.core.describe_public()["operations"].as_object().unwrap().is_empty() || true);
+    assert!(d["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"] == "@test/notes" && p["kind"] == "feature"));
+    assert!(d["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"] == "@test/tell-a" && p["kind"] == "provider"));
+    assert!(
+        w.core.describe_public()["operations"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+            || true
+    );
 }
 
 // ---- services (ADR 0031) -----------------------------------------------------------------------
 
-struct Serving { running: std::sync::Arc<std::sync::atomic::AtomicUsize>, fail: bool }
+struct Serving {
+    running: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fail: bool,
+}
 struct Stopper(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 impl Service for Stopper {
-    fn stop(self: Box<Self>) { self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); }
+    fn stop(self: Box<Self>) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 impl Plugin for Serving {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({"id":"@test/serving","version":"1","namespaces":["serving"],"requires":{"capabilities":["serve"]}})).unwrap()
     }
     fn serve(&self, ctx: ServiceContext) -> Result<Option<Box<dyn Service>>> {
-        if self.fail { return Err(Error::internal("no port")); }
+        if self.fail {
+            return Err(Error::internal("no port"));
+        }
         assert!(!ctx.core.plugin_ids().is_empty(), "a service sees the Core");
-        self.running.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.running
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Some(Box::new(Stopper(self.running.clone()))))
     }
 }
 
-fn serving_core(fail: bool, grant: bool) -> (std::result::Result<Core, Vec<Problem>>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+fn serving_core(
+    fail: bool,
+    grant: bool,
+) -> (
+    std::result::Result<Core, Vec<Problem>>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
     let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let clock = FixedClock::at(0);
     let seen = Default::default();
     let mut cat = catalog(&clock, &seen);
-    cat.0.push(std::sync::Arc::new(Serving { running: running.clone(), fail }));
-    let mut p = profile(&["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/clock-fixed", "@nuah/ids-sequential", "@test/notes", "@test/tell", "@test/tell-a", "@test/serving"]);
-    if grant { p.grants.insert("@test/serving".into(), vec!["serve".into()]); }
-    (Core::start(&Distribution { name: "t".into(), catalog: cat, profile: p }), running)
+    cat.0.push(std::sync::Arc::new(Serving {
+        running: running.clone(),
+        fail,
+    }));
+    let mut p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-fixed",
+        "@nuah/ids-sequential",
+        "@test/notes",
+        "@test/tell",
+        "@test/tell-a",
+        "@test/serving",
+    ]);
+    if grant {
+        p.grants
+            .insert("@test/serving".into(), vec!["serve".into()]);
+    }
+    (
+        Core::start(&Distribution {
+            name: "t".into(),
+            catalog: cat,
+            profile: p,
+        }),
+        running,
+    )
 }
 
 #[test]
 fn a_plugin_may_serve_only_when_the_operator_grants_it() {
     let (core, _) = serving_core(false, false);
-    let codes: Vec<String> = core.err().expect("must not resolve").into_iter().map(|p| p.code).collect();
-    assert!(codes.iter().any(|c| c == "capability_not_granted"), "{codes:?}");
+    let codes: Vec<String> = core
+        .err()
+        .expect("must not resolve")
+        .into_iter()
+        .map(|p| p.code)
+        .collect();
+    assert!(
+        codes.iter().any(|c| c == "capability_not_granted"),
+        "{codes:?}"
+    );
 }
 
 #[test]
@@ -400,7 +726,11 @@ fn services_start_with_the_core_and_stop_with_it() {
 fn a_service_that_cannot_start_fails_the_start_and_leaves_nothing_running() {
     let (core, running) = serving_core(true, true);
     let e = core.unwrap().start_services().err().expect("must fail");
-    assert!(e.message.contains("serving could not start its service"), "{}", e.message);
+    assert!(
+        e.message.contains("serving could not start its service"),
+        "{}",
+        e.message
+    );
     assert_eq!(running.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -441,18 +771,40 @@ fn a_distribution_with_no_database_starts_when_no_plugin_needs_one() {
     let mut p = profile(&["@test/hello"]);
     p.settings.clear();
     p.grants.clear();
-    let dist = Distribution { name: "t".into(), catalog: Catalog(vec![hello(json!({}))]), profile: p };
+    let dist = Distribution {
+        name: "t".into(),
+        catalog: Catalog(vec![hello(json!({}))]),
+        profile: p,
+    };
     let core = Core::start(&dist).expect("a core with no adapters");
     let anyone = Identity::new("x", "x", &[]);
-    assert_eq!(core.call_as(&anyone, "hello.say", json!({}), None).unwrap().output["hi"], true);
+    assert_eq!(
+        core.call_as(&anyone, "hello.say", json!({}), None)
+            .unwrap()
+            .output["hi"],
+        true
+    );
 }
 
 #[test]
 fn a_plugin_that_owns_data_makes_the_database_needed_and_the_problem_names_it() {
-    let dist = Distribution { name: "t".into(), catalog: Catalog(vec![hello(json!({"data":{"schema":{"version":1,"collections":{"hello.things":{"type":"object","properties":{}}}}}}))]), profile: profile(&["@test/hello"]) };
+    let dist = Distribution {
+        name: "t".into(),
+        catalog: Catalog(vec![hello(
+            json!({"data":{"schema":{"version":1,"collections":{"hello.things":{"type":"object","properties":{}}}}}}),
+        )]),
+        profile: profile(&["@test/hello"]),
+    };
     let problems = Core::check(&dist);
-    let p = problems.iter().find(|p| p.code == "port_unfilled").expect("db is needed");
-    assert!(p.message.contains("hello") && p.message.contains("db"), "{}", p.message);
+    let p = problems
+        .iter()
+        .find(|p| p.code == "port_unfilled")
+        .expect("db is needed");
+    assert!(
+        p.message.contains("hello") && p.message.contains("db"),
+        "{}",
+        p.message
+    );
 }
 
 // ---- Outbound Operations (ADR 0040) ------------------------------------------------------------
@@ -465,7 +817,13 @@ impl Net for FakeNet {
     }
     fn fetch(&self, r: &NetRequest) -> Result<NetResponse> {
         self.0.lock().push(r.url.clone());
-        Ok(NetResponse { status: 200, url: r.url.clone(), headers: vec![], body: b"hello".to_vec(), truncated: false })
+        Ok(NetResponse {
+            status: 200,
+            url: r.url.clone(),
+            headers: vec![],
+            body: b"hello".to_vec(),
+            truncated: false,
+        })
     }
 }
 impl Plugin for FakeNetPlugin {
@@ -473,7 +831,9 @@ impl Plugin for FakeNetPlugin {
         serde_json::from_value(json!({"id":"@nuah/net-fake","version":"1","fills":"net"})).unwrap()
     }
     fn fill(&self, _: &Value) -> Result<Option<PortImpl>> {
-        Ok(Some(PortImpl::Net(std::sync::Arc::new(FakeNet(self.0.clone())))))
+        Ok(Some(PortImpl::Net(std::sync::Arc::new(FakeNet(
+            self.0.clone(),
+        )))))
     }
 }
 
@@ -483,7 +843,11 @@ struct Fetchy {
 }
 impl Plugin for Fetchy {
     fn manifest(&self) -> Manifest {
-        let caps = if self.wants_net { json!(["call", "emit", "net"]) } else { json!(["call", "emit"]) };
+        let caps = if self.wants_net {
+            json!(["call", "emit", "net"])
+        } else {
+            json!(["call", "emit"])
+        };
         serde_json::from_value(json!({
             "id": "@test/fetchy", "version": "1", "namespaces": ["fetchy"],
             "requires": {"capabilities": caps},
@@ -500,7 +864,9 @@ impl Plugin for Fetchy {
     }
     fn bind(&self, b: &mut Bindings) {
         b.outbound("fetchy.get", |cx, i| {
-            let r = cx.net()?.fetch(&NetRequest::get(i["url"].as_str().unwrap_or("")))?;
+            let r = cx
+                .net()?
+                .fetch(&NetRequest::get(i["url"].as_str().unwrap_or("")))?;
             // data is reached by calling Operations, each in a transaction of its own
             cx.call("fetchy.note", json!({}))?;
             Ok(json!({"body": String::from_utf8_lossy(&r.body)}))
@@ -511,37 +877,100 @@ impl Plugin for Fetchy {
             tx.emit("fetchy.noted", Audience::subject("u"), json!({}))?;
             Ok(json!({}))
         });
-        b.op("fetchy.count", |tx, _| Ok(json!({"n": tx.query("fetchy.seen", &Query::new())?.items.len()})));
-        b.op("fetchy.bad", |tx, _| tx.call("fetchy.get", json!({"url": "https://example.com/"})));
+        b.op("fetchy.count", |tx, _| {
+            Ok(json!({"n": tx.query("fetchy.seen", &Query::new())?.items.len()}))
+        });
+        b.op("fetchy.bad", |tx, _| {
+            tx.call("fetchy.get", json!({"url": "https://example.com/"}))
+        });
     }
 }
 
-fn outbound_world(wants_net: bool, grant_net: bool) -> std::result::Result<(Core, std::sync::Arc<parking_lot::Mutex<Vec<String>>>), Vec<Problem>> {
+fn outbound_world(
+    wants_net: bool,
+    grant_net: bool,
+) -> std::result::Result<(Core, std::sync::Arc<parking_lot::Mutex<Vec<String>>>), Vec<Problem>> {
     let asked = std::sync::Arc::new(parking_lot::Mutex::new(vec![]));
-    let mut p = profile(&["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/clock-system", "@nuah/ids-random", "@nuah/net-fake", "@test/fetchy"]);
+    let mut p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-system",
+        "@nuah/ids-random",
+        "@nuah/net-fake",
+        "@test/fetchy",
+    ]);
     p.settings.clear();
     p.grants.clear();
-    p.grants.insert("@test/fetchy".into(), if grant_net { vec!["call".into(), "emit".into(), "net".into()] } else { vec!["call".into(), "emit".into()] });
+    p.grants.insert(
+        "@test/fetchy".into(),
+        if grant_net {
+            vec!["call".into(), "emit".into(), "net".into()]
+        } else {
+            vec!["call".into(), "emit".into()]
+        },
+    );
     let list: Vec<std::sync::Arc<dyn Plugin>> = vec![
-        std::sync::Arc::new(AdapterMemory), std::sync::Arc::new(AuthLocal), std::sync::Arc::new(PolicyRoles), std::sync::Arc::new(StdClock), std::sync::Arc::new(StdIds),
-        std::sync::Arc::new(FakeNetPlugin(asked.clone())), std::sync::Arc::new(Fetchy { wants_net }),
+        std::sync::Arc::new(AdapterMemory),
+        std::sync::Arc::new(AuthLocal),
+        std::sync::Arc::new(PolicyRoles),
+        std::sync::Arc::new(StdClock),
+        std::sync::Arc::new(StdIds),
+        std::sync::Arc::new(FakeNetPlugin(asked.clone())),
+        std::sync::Arc::new(Fetchy { wants_net }),
     ];
-    Core::start(&Distribution { name: "t".into(), catalog: Catalog(list), profile: p }).map(|c| (c, asked))
+    Core::start(&Distribution {
+        name: "t".into(),
+        catalog: Catalog(list),
+        profile: p,
+    })
+    .map(|c| (c, asked))
 }
 
 #[test]
-fn an_outbound_operation_uses_the_net_port_outside_a_transaction_and_reaches_data_by_calling_operations() {
+fn an_outbound_operation_uses_the_net_port_outside_a_transaction_and_reaches_data_by_calling_operations(
+) {
     let (core, asked) = outbound_world(true, true).unwrap();
     let me = Identity::new("u", "u", &["member"]);
-    let out = core.call_as(&me, "fetchy.get", json!({"url": "https://example.com/"}), None).unwrap().output;
+    let out = core
+        .call_as(
+            &me,
+            "fetchy.get",
+            json!({"url": "https://example.com/"}),
+            None,
+        )
+        .unwrap()
+        .output;
     assert_eq!(out["body"], "hello");
     assert_eq!(asked.lock().as_slice(), ["https://example.com/"]);
-    assert_eq!(core.call_as(&me, "fetchy.count", json!({}), None).unwrap().output["n"], 1, "the nested command committed on its own");
+    assert_eq!(
+        core.call_as(&me, "fetchy.count", json!({}), None)
+            .unwrap()
+            .output["n"],
+        1,
+        "the nested command committed on its own"
+    );
     // the front door still applies: input is checked and the permission is needed
-    assert!(core.call_as(&me, "fetchy.get", json!({"nope": 1}), None).is_err());
-    assert!(core.call_as(&Identity::new("s", "s", &["stranger"]), "fetchy.get", json!({"url": "https://example.com/"}), None).is_err());
+    assert!(core
+        .call_as(&me, "fetchy.get", json!({"nope": 1}), None)
+        .is_err());
+    assert!(core
+        .call_as(
+            &Identity::new("s", "s", &["stranger"]),
+            "fetchy.get",
+            json!({"url": "https://example.com/"}),
+            None
+        )
+        .is_err());
     // a retried call is not a replayed one: keys are refused, and a Command cannot call an outbound Operation
-    assert!(core.call_as(&me, "fetchy.get", json!({"url": "https://example.com/"}), Some("k")).is_err());
+    assert!(core
+        .call_as(
+            &me,
+            "fetchy.get",
+            json!({"url": "https://example.com/"}),
+            Some("k")
+        )
+        .is_err());
     assert!(core.call_as(&me, "fetchy.bad", json!({}), None).is_err());
 }
 
@@ -550,21 +979,40 @@ fn an_outbound_operation_passes_the_correlation_id_to_the_calls_it_makes() {
     let (core, _) = outbound_world(true, true).unwrap();
     let me = Identity::new("u", "u", &["member"]);
     let c0 = core.pulse_now().unwrap();
-    core.call_as_with(&me, "fetchy.get", json!({"url": "https://example.com/"}), None, Some("trace-9")).unwrap();
+    core.call_as_with(
+        &me,
+        "fetchy.get",
+        json!({"url": "https://example.com/"}),
+        None,
+        Some("trace-9"),
+    )
+    .unwrap();
     let evs = core.pulse(&me, Some(&c0), 50).unwrap().events;
     assert_eq!(evs.len(), 1);
     assert_eq!(evs[0].kind, "fetchy.noted");
-    assert_eq!(evs[0].correlation.as_deref(), Some("trace-9"), "the nested call is a new request but the same correlation");
+    assert_eq!(
+        evs[0].correlation.as_deref(),
+        Some("trace-9"),
+        "the nested call is a new request but the same correlation"
+    );
 }
 
 #[test]
 fn the_net_capability_and_the_net_port_are_both_needed() {
     // without the grant the Profile is refused, and the Port is asked for by the capability
     let problems = outbound_world(true, false).err().expect("not granted");
-    assert!(problems.iter().any(|p| p.code == "capability_not_granted"), "{problems:?}");
+    assert!(
+        problems.iter().any(|p| p.code == "capability_not_granted"),
+        "{problems:?}"
+    );
     // granted but the plugin never asked: also refused
     let problems = outbound_world(false, true).err().expect("not requested");
-    assert!(problems.iter().any(|p| p.code == "capability_not_requested"), "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.code == "capability_not_requested"),
+        "{problems:?}"
+    );
 }
 
 // ---- who can reach the instance (ADR 0087) --------------------------------------------------------
@@ -572,26 +1020,54 @@ fn the_net_capability_and_the_net_port_are_both_needed() {
 fn reach_problems(reach: Option<Reach>, accepted: &[&str]) -> Vec<Problem> {
     let clock = FixedClock::at(0);
     let seen = Default::default();
-    let mut p = profile(&["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/clock-fixed", "@nuah/ids-sequential"]);
+    let mut p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-fixed",
+        "@nuah/ids-sequential",
+    ]);
     p.reach = reach;
     p.accepted_risks = accepted.iter().map(|s| s.to_string()).collect();
-    Core::check(&Distribution { name: "t".into(), catalog: catalog(&clock, &seen), profile: p })
+    Core::check(&Distribution {
+        name: "t".into(),
+        catalog: catalog(&clock, &seen),
+        profile: p,
+    })
 }
 
 #[test]
 fn a_plugin_that_is_safe_only_on_this_computer_is_a_problem_when_others_can_reach_the_instance() {
     let found = reach_problems(Some(Reach::Network), &[]);
-    let p = found.iter().find(|p| p.code == "exceeds_reach").expect("auth-local must be flagged on a network");
+    let p = found
+        .iter()
+        .find(|p| p.code == "exceeds_reach")
+        .expect("auth-local must be flagged on a network");
     assert_eq!(p.plugins, vec!["@nuah/auth-local".to_string()]);
-    assert!(p.message.contains("accept"), "the message says how to go on: {}", p.message);
-    assert!(reach_problems(Some(Reach::Internet), &[]).iter().any(|p| p.code == "exceeds_reach"));
+    assert!(
+        p.message.contains("accept"),
+        "the message says how to go on: {}",
+        p.message
+    );
+    assert!(reach_problems(Some(Reach::Internet), &[])
+        .iter()
+        .any(|p| p.code == "exceeds_reach"));
 }
 
 #[test]
 fn the_same_plugin_is_fine_on_this_computer_and_when_the_operator_accepted_the_risk() {
-    assert!(reach_problems(None, &[]).iter().all(|p| p.code != "exceeds_reach"));
-    assert!(reach_problems(Some(Reach::ThisComputer), &[]).iter().all(|p| p.code != "exceeds_reach"));
-    assert!(reach_problems(Some(Reach::Internet), &["@nuah/auth-local"]).iter().all(|p| p.code != "exceeds_reach"), "accepting is allowed, nothing is forbidden");
+    assert!(reach_problems(None, &[])
+        .iter()
+        .all(|p| p.code != "exceeds_reach"));
+    assert!(reach_problems(Some(Reach::ThisComputer), &[])
+        .iter()
+        .all(|p| p.code != "exceeds_reach"));
+    assert!(
+        reach_problems(Some(Reach::Internet), &["@nuah/auth-local"])
+            .iter()
+            .all(|p| p.code != "exceeds_reach"),
+        "accepting is allowed, nothing is forbidden"
+    );
 }
 
 #[test]
@@ -599,18 +1075,40 @@ fn any_plugin_can_declare_how_far_it_is_safe() {
     struct Careful;
     impl Plugin for Careful {
         fn manifest(&self) -> Manifest {
-            serde_json::from_value(json!({"id":"@third/careful","version":"1","safe_reach":"network"})).unwrap()
+            serde_json::from_value(
+                json!({"id":"@third/careful","version":"1","safe_reach":"network"}),
+            )
+            .unwrap()
         }
     }
     let clock = FixedClock::at(0);
     let seen = Default::default();
     let mut cat = catalog(&clock, &seen);
     cat.0.push(std::sync::Arc::new(Careful));
-    let mut p = profile(&["@nuah/db-memory", "@nuah/auth-password", "@nuah/policy-roles", "@nuah/clock-fixed", "@nuah/ids-sequential", "@third/careful"]);
+    let mut p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-password",
+        "@nuah/policy-roles",
+        "@nuah/clock-fixed",
+        "@nuah/ids-sequential",
+        "@third/careful",
+    ]);
     p.reach = Some(Reach::Network);
-    assert!(Core::check(&Distribution { name: "t".into(), catalog: cat.clone(), profile: p.clone() }).iter().all(|p| p.code != "exceeds_reach"));
+    assert!(Core::check(&Distribution {
+        name: "t".into(),
+        catalog: cat.clone(),
+        profile: p.clone()
+    })
+    .iter()
+    .all(|p| p.code != "exceeds_reach"));
     p.reach = Some(Reach::Internet);
-    assert!(Core::check(&Distribution { name: "t".into(), catalog: cat, profile: p }).iter().any(|p| p.code == "exceeds_reach" && p.plugins == vec!["@third/careful".to_string()]));
+    assert!(Core::check(&Distribution {
+        name: "t".into(),
+        catalog: cat,
+        profile: p
+    })
+    .iter()
+    .any(|p| p.code == "exceeds_reach" && p.plugins == vec!["@third/careful".to_string()]));
 }
 
 // ---- Signals (ADR 0093): delivered by Pulse to the Audience, never stored ----
@@ -618,9 +1116,19 @@ fn any_plugin_can_declare_how_far_it_is_safe() {
 #[test]
 fn a_signal_reaches_its_audience_and_is_not_stored() {
     let w = world();
-    let (alice, bob, carol) = (person("alice", &["member"]), person("bob", &["member"]), person("carol", &["member"]));
+    let (alice, bob, carol) = (
+        person("alice", &["member"]),
+        person("bob", &["member"]),
+        person("carol", &["member"]),
+    );
     let b = book(&w, &alice);
-    call(&w, &alice, "notes.book.share", json!({"book": b, "with": "bob"})).unwrap();
+    call(
+        &w,
+        &alice,
+        "notes.book.share",
+        json!({"book": b, "with": "bob"}),
+    )
+    .unwrap();
     let (cursor, from) = (w.core.pulse_now().unwrap(), w.core.signal_now());
     call(&w, &bob, "notes.here", json!({"book": b})).unwrap();
     let (got, next) = w.core.signals(&alice, from).unwrap();
@@ -629,11 +1137,30 @@ fn a_signal_reaches_its_audience_and_is_not_stored() {
     assert_eq!(got[0].actor, "bob");
     assert_eq!(got[0].data["book"], json!(b));
     assert!(next > from);
-    assert_eq!(w.core.signals(&bob, from).unwrap().0.len(), 1, "the sender is in the Audience too");
-    assert!(w.core.signals(&carol, from).unwrap().0.is_empty(), "outside the Audience");
-    assert!(w.core.signals(&alice, next).unwrap().0.is_empty(), "each Signal once");
-    assert_eq!(w.core.pulse_now().unwrap(), cursor, "nothing stored, the cursor did not move");
-    assert!(w.core.pulse(&alice, Some(&cursor), 50).unwrap().events.is_empty());
+    assert_eq!(
+        w.core.signals(&bob, from).unwrap().0.len(),
+        1,
+        "the sender is in the Audience too"
+    );
+    assert!(
+        w.core.signals(&carol, from).unwrap().0.is_empty(),
+        "outside the Audience"
+    );
+    assert!(
+        w.core.signals(&alice, next).unwrap().0.is_empty(),
+        "each Signal once"
+    );
+    assert_eq!(
+        w.core.pulse_now().unwrap(),
+        cursor,
+        "nothing stored, the cursor did not move"
+    );
+    assert!(w
+        .core
+        .pulse(&alice, Some(&cursor), 50)
+        .unwrap()
+        .events
+        .is_empty());
 }
 
 #[test]
@@ -662,7 +1189,13 @@ fn a_signal_kind_outside_the_plugins_namespace_is_refused() {
     let w = world();
     let alice = person("alice", &["member"]);
     let b = book(&w, &alice);
-    let e = call(&w, &alice, "notes.here", json!({"book": b, "kind": "tell.here"})).unwrap_err();
+    let e = call(
+        &w,
+        &alice,
+        "notes.here",
+        json!({"book": b, "kind": "tell.here"}),
+    )
+    .unwrap_err();
     assert_eq!(e.category, Category::Internal);
 }
 
@@ -671,8 +1204,14 @@ fn a_signal_is_small_and_only_sent_by_a_command() {
     let w = world();
     let alice = person("alice", &["member"]);
     let b = book(&w, &alice);
-    assert!(call(&w, &alice, "notes.here", json!({"book": b, "size": 17_000})).is_err(), "data over 16 kB");
-    assert!(call(&w, &alice, "notes.here_query", json!({})).is_err(), "a Query may not send Signals");
+    assert!(
+        call(&w, &alice, "notes.here", json!({"book": b, "size": 17_000})).is_err(),
+        "data over 16 kB"
+    );
+    assert!(
+        call(&w, &alice, "notes.here_query", json!({})).is_err(),
+        "a Query may not send Signals"
+    );
 }
 
 // ---- Browser modules and versioned Extension points (ADR 0095) ------------------------------------
@@ -685,10 +1224,20 @@ impl Plugin for Raw {
     }
     /// A plugin that names a Browser module carries it.
     fn browser_files(&self) -> &'static [(&'static str, &'static [u8])] {
-        if self.0.get("browser").is_some() { FILE } else { &[] }
+        if self.0.get("browser").is_some() {
+            FILE
+        } else {
+            &[]
+        }
     }
 }
-const BASE: [&str; 5] = ["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/clock-fixed", "@nuah/ids-sequential"];
+const BASE: [&str; 5] = [
+    "@nuah/db-memory",
+    "@nuah/auth-local",
+    "@nuah/policy-roles",
+    "@nuah/clock-fixed",
+    "@nuah/ids-sequential",
+];
 
 fn editor(id: &str, version: &str) -> Raw {
     Raw(json!({"id": id, "version": "1.0.0", "namespaces": ["ed"],
@@ -712,13 +1261,22 @@ fn check_with(extra: Vec<Raw>, enabled: &[&str]) -> Vec<String> {
     }
     let mut on: Vec<&str> = BASE.to_vec();
     on.extend_from_slice(enabled);
-    let dist = Distribution { name: "t".into(), catalog: cat, profile: profile(&on) };
+    let dist = Distribution {
+        name: "t".into(),
+        catalog: cat,
+        profile: profile(&on),
+    };
     Core::check(&dist).into_iter().map(|p| p.code).collect()
 }
 
 #[test]
 fn requirement_range_met_by_reimplementation() {
-    let ok = |definer: &str, v: &str| check_with(vec![editor(definer, v), element(json!({"kinds": []}), true)], &[definer, "@t/el"]);
+    let ok = |definer: &str, v: &str| {
+        check_with(
+            vec![editor(definer, v), element(json!({"kinds": []}), true)],
+            &[definer, "@t/el"],
+        )
+    };
     assert_eq!(ok("@a/editor", "1.3.0"), Vec::<String>::new());
     // another plugin defining the same point at a compatible version stands in, and the element plugin need not name it
     assert_eq!(ok("@c/editor", "1.0.0"), Vec::<String>::new());
@@ -726,40 +1284,86 @@ fn requirement_range_met_by_reimplementation() {
 
 #[test]
 fn requirement_range_refused() {
-    let codes = check_with(vec![editor("@a/editor", "2.0.0"), element(json!({"kinds": []}), true)], &["@a/editor", "@t/el"]);
-    assert!(codes.contains(&"extension_point_version".to_string()), "{codes:?}");
+    let codes = check_with(
+        vec![
+            editor("@a/editor", "2.0.0"),
+            element(json!({"kinds": []}), true),
+        ],
+        &["@a/editor", "@t/el"],
+    );
+    assert!(
+        codes.contains(&"extension_point_version".to_string()),
+        "{codes:?}"
+    );
 }
 
 #[test]
 fn required_point_missing() {
     let codes = check_with(vec![element(json!({"kinds": []}), true)], &["@t/el"]);
-    assert!(codes.contains(&"unknown_extension_point".to_string()), "{codes:?}");
+    assert!(
+        codes.contains(&"unknown_extension_point".to_string()),
+        "{codes:?}"
+    );
 }
 
 #[test]
 fn browser_provider_needs_file() {
-    let codes = check_with(vec![editor("@a/editor", "1.0.0"), element(json!({"kinds": []}), false)], &["@a/editor", "@t/el"]);
-    assert!(codes.contains(&"browser_module_missing".to_string()), "{codes:?}");
+    let codes = check_with(
+        vec![
+            editor("@a/editor", "1.0.0"),
+            element(json!({"kinds": []}), false),
+        ],
+        &["@a/editor", "@t/el"],
+    );
+    assert!(
+        codes.contains(&"browser_module_missing".to_string()),
+        "{codes:?}"
+    );
 }
 
 #[test]
 fn browser_file_for_a_point_not_provided() {
-    let r = Raw(json!({"id": "@t/odd", "version": "1.0.0", "namespaces": ["odd"], "browser": {"ed.element": "x.js"}}));
-    let codes = check_with(vec![editor("@a/editor", "1.0.0"), r], &["@a/editor", "@t/odd"]);
-    assert!(codes.contains(&"browser_without_point".to_string()), "{codes:?}");
+    let r = Raw(
+        json!({"id": "@t/odd", "version": "1.0.0", "namespaces": ["odd"], "browser": {"ed.element": "x.js"}}),
+    );
+    let codes = check_with(
+        vec![editor("@a/editor", "1.0.0"), r],
+        &["@a/editor", "@t/odd"],
+    );
+    assert!(
+        codes.contains(&"browser_without_point".to_string()),
+        "{codes:?}"
+    );
 }
 
 #[test]
 fn provide_data_checked() {
-    let codes = check_with(vec![editor("@a/editor", "1.0.0"), element(json!({"kinds": 3}), true)], &["@a/editor", "@t/el"]);
-    assert!(codes.contains(&"invalid_provide_data".to_string()), "{codes:?}");
+    let codes = check_with(
+        vec![
+            editor("@a/editor", "1.0.0"),
+            element(json!({"kinds": 3}), true),
+        ],
+        &["@a/editor", "@t/el"],
+    );
+    assert!(
+        codes.contains(&"invalid_provide_data".to_string()),
+        "{codes:?}"
+    );
 }
 
 #[test]
 fn a_requirement_without_a_range_still_names_the_definer() {
-    let r = Raw(json!({"id": "@t/old", "version": "1.0.0", "namespaces": ["old"], "requires": {"extension_points": ["ed.element"]}}));
-    let codes = check_with(vec![editor("@a/editor", "1.0.0"), r], &["@a/editor", "@t/old"]);
-    assert!(codes.contains(&"missing_dependency".to_string()), "{codes:?}");
+    let r = Raw(
+        json!({"id": "@t/old", "version": "1.0.0", "namespaces": ["old"], "requires": {"extension_points": ["ed.element"]}}),
+    );
+    let codes = check_with(
+        vec![editor("@a/editor", "1.0.0"), r],
+        &["@a/editor", "@t/old"],
+    );
+    assert!(
+        codes.contains(&"missing_dependency".to_string()),
+        "{codes:?}"
+    );
 }
 
 /// An element plugin carrying its built file.
@@ -779,16 +1383,30 @@ fn start_with(extra: Vec<std::sync::Arc<dyn Plugin>>, enabled: &[&str]) -> Core 
     cat.0.extend(extra);
     let mut on: Vec<&str> = BASE.to_vec();
     on.extend_from_slice(enabled);
-    Core::start(&Distribution { name: "t".into(), catalog: cat, profile: profile(&on) }).unwrap_or_else(|p| panic!("{p:#?}"))
+    Core::start(&Distribution {
+        name: "t".into(),
+        catalog: cat,
+        profile: profile(&on),
+    })
+    .unwrap_or_else(|p| panic!("{p:#?}"))
 }
 const FILE: &[(&str, &[u8])] = &[("index.js", b"export default function register(api) {}\n")];
 
 #[test]
 fn describe_lists_browser_modules() {
     use sha2::{Digest, Sha256};
-    let core = start_with(vec![std::sync::Arc::new(editor("@a/editor", "1.0.0")), std::sync::Arc::new(WithFile(FILE))], &["@a/editor", "@t/el"]);
+    let core = start_with(
+        vec![
+            std::sync::Arc::new(editor("@a/editor", "1.0.0")),
+            std::sync::Arc::new(WithFile(FILE)),
+        ],
+        &["@a/editor", "@t/el"],
+    );
     let hash = format!("{:x}", Sha256::digest(FILE[0].1))[..12].to_string();
-    for d in [core.describe(&person("a", &["member"])), core.describe_public()] {
+    for d in [
+        core.describe(&person("a", &["member"])),
+        core.describe_public(),
+    ] {
         let b = &d["browser"][0];
         assert_eq!(b["plugin"], "@t/el");
         assert_eq!(b["point"], "ed.element");
@@ -797,14 +1415,23 @@ fn describe_lists_browser_modules() {
         assert_eq!(b["data"], json!({"kinds": ["k"]}));
     }
     let p = &core.describe(&person("a", &["member"]))["extension_points"]["ed.element"];
-    assert_eq!((p["version"].as_str(), p["browser"].as_bool()), (Some("1.0.0"), Some(true)));
+    assert_eq!(
+        (p["version"].as_str(), p["browser"].as_bool()),
+        (Some("1.0.0"), Some(true))
+    );
     let (bytes, h) = core.browser_file("@t/el", "index.js").unwrap();
     assert_eq!((bytes, h.as_str()), (FILE[0].1, hash.as_str()));
 }
 
 #[test]
 fn disabled_plugin_files_not_served() {
-    let core = start_with(vec![std::sync::Arc::new(editor("@a/editor", "1.0.0")), std::sync::Arc::new(WithFile(FILE))], &["@a/editor"]);
+    let core = start_with(
+        vec![
+            std::sync::Arc::new(editor("@a/editor", "1.0.0")),
+            std::sync::Arc::new(WithFile(FILE)),
+        ],
+        &["@a/editor"],
+    );
     assert!(core.browser_file("@t/el", "index.js").is_none());
     assert_eq!(core.describe_public()["browser"], json!([]));
 }
@@ -814,12 +1441,24 @@ fn browser_file_named_but_not_embedded() {
     let clock = FixedClock::at(0);
     let seen = Default::default();
     let mut cat = catalog(&clock, &seen);
-    cat.0.push(std::sync::Arc::new(editor("@a/editor", "1.0.0")));
-    cat.0.push(std::sync::Arc::new(WithFile(&[("other.js", b"")])));
+    cat.0
+        .push(std::sync::Arc::new(editor("@a/editor", "1.0.0")));
+    cat.0
+        .push(std::sync::Arc::new(WithFile(&[("other.js", b"")])));
     let mut on: Vec<&str> = BASE.to_vec();
     on.extend_from_slice(&["@a/editor", "@t/el"]);
-    let codes: Vec<String> = Core::check(&Distribution { name: "t".into(), catalog: cat, profile: profile(&on) }).into_iter().map(|p| p.code).collect();
-    assert!(codes.contains(&"browser_module_missing".to_string()), "{codes:?}");
+    let codes: Vec<String> = Core::check(&Distribution {
+        name: "t".into(),
+        catalog: cat,
+        profile: profile(&on),
+    })
+    .into_iter()
+    .map(|p| p.code)
+    .collect();
+    assert!(
+        codes.contains(&"browser_module_missing".to_string()),
+        "{codes:?}"
+    );
 }
 
 /// The plugin that defines `ed.element`, with an Operation that reads what its Providers declared.
@@ -838,10 +1477,22 @@ impl Plugin for Lister {
 #[test]
 fn a_point_owner_reads_what_its_providers_declared() {
     use sha2::{Digest, Sha256};
-    let core = start_with(vec![std::sync::Arc::new(Lister), std::sync::Arc::new(WithFile(FILE))], &["@a/editor", "@t/el"]);
-    let out = core.call_as(&person("a", &["member"]), "ed.list", json!({}), None).unwrap().output;
+    let core = start_with(
+        vec![
+            std::sync::Arc::new(Lister),
+            std::sync::Arc::new(WithFile(FILE)),
+        ],
+        &["@a/editor", "@t/el"],
+    );
+    let out = core
+        .call_as(&person("a", &["member"]), "ed.list", json!({}), None)
+        .unwrap()
+        .output;
     let hash = format!("{:x}", Sha256::digest(FILE[0].1))[..12].to_string();
-    assert_eq!(out, json!([{"plugin": "@t/el", "data": {"kinds": ["k"]}, "module": format!("/plugins/t/el/index.js?v={hash}")}]));
+    assert_eq!(
+        out,
+        json!([{"plugin": "@t/el", "data": {"kinds": ["k"]}, "module": format!("/plugins/t/el/index.js?v={hash}")}])
+    );
 }
 
 #[test]
@@ -855,13 +1506,24 @@ fn a_plugin_cannot_read_providers_of_a_point_it_neither_defines_nor_requires() {
             b.op("nosy.peek", |tx, _| Ok(json!(tx.provided("ed.element")?)));
         }
     }
-    let core = start_with(vec![std::sync::Arc::new(editor("@a/editor", "1.0.0")), std::sync::Arc::new(WithFile(FILE)), std::sync::Arc::new(Nosy)], &["@a/editor", "@t/el", "@t/nosy"]);
-    assert!(core.call_as(&person("a", &["member"]), "nosy.peek", json!({}), None).is_err());
+    let core = start_with(
+        vec![
+            std::sync::Arc::new(editor("@a/editor", "1.0.0")),
+            std::sync::Arc::new(WithFile(FILE)),
+            std::sync::Arc::new(Nosy),
+        ],
+        &["@a/editor", "@t/el", "@t/nosy"],
+    );
+    assert!(core
+        .call_as(&person("a", &["member"]), "nosy.peek", json!({}), None)
+        .is_err());
 }
 
 #[test]
 fn an_optional_provider_of_a_point_nobody_defines_needs_no_handler() {
-    let r = Raw(json!({"id": "@t/opt", "version": "1.0.0", "namespaces": ["opt"], "provides": [{"extension_point": "face.editor", "optional": true}], "browser": {"face.editor": "index.js"}}));
+    let r = Raw(
+        json!({"id": "@t/opt", "version": "1.0.0", "namespaces": ["opt"], "provides": [{"extension_point": "face.editor", "optional": true}], "browser": {"face.editor": "index.js"}}),
+    );
     assert_eq!(check_with(vec![r], &["@t/opt"]), Vec::<String>::new());
 }
 
@@ -869,8 +1531,10 @@ fn an_optional_provider_of_a_point_nobody_defines_needs_no_handler() {
 
 #[test]
 fn a_profile_naming_a_replaced_plugin_moves_to_its_successor() {
-    let new = Raw(json!({"id": "@new/editor", "version": "1.0.0", "namespaces": ["ed"], "replaces": ["@old/editor"],
-        "requires": {"capabilities": ["emit"]}}));
+    let new = Raw(
+        json!({"id": "@new/editor", "version": "1.0.0", "namespaces": ["ed"], "replaces": ["@old/editor"],
+        "requires": {"capabilities": ["emit"]}}),
+    );
     let clock = FixedClock::at(0);
     let seen = Default::default();
     let mut cat = catalog(&clock, &seen);
@@ -881,16 +1545,37 @@ fn a_profile_naming_a_replaced_plugin_moves_to_its_successor() {
     p.settings.insert("@old/editor".into(), json!({"x": 1}));
     p.grants.insert("@old/editor".into(), vec!["emit".into()]);
     let moved = nuah_kernel::successors(&cat, &mut p, &[]);
-    assert_eq!(moved, vec![("@old/editor".to_string(), "@new/editor".to_string())]);
-    assert!(p.enabled.contains(&"@new/editor".to_string()) && !p.enabled.contains(&"@old/editor".to_string()));
+    assert_eq!(
+        moved,
+        vec![("@old/editor".to_string(), "@new/editor".to_string())]
+    );
+    assert!(
+        p.enabled.contains(&"@new/editor".to_string())
+            && !p.enabled.contains(&"@old/editor".to_string())
+    );
     assert_eq!(p.settings["@new/editor"], json!({"x": 1}));
     assert_eq!(p.grants["@new/editor"], vec!["emit".to_string()]);
-    assert_eq!(Core::check(&Distribution { name: "t".into(), catalog: cat, profile: p.clone() }).len(), 0);
+    assert_eq!(
+        Core::check(&Distribution {
+            name: "t".into(),
+            catalog: cat,
+            profile: p.clone()
+        })
+        .len(),
+        0
+    );
     // a second run changes nothing; a plugin the catalog still has is never replaced
     let mut q = p.clone();
     assert!(nuah_kernel::successors(&Catalog(vec![]), &mut q, &[]).is_empty());
     // a product may name its own renames
     let mut r = profile(&["@nuah/db-memory", "@acme/old"]);
-    let moved = nuah_kernel::successors(&catalog(&FixedClock::at(0), &Default::default()), &mut r, &[("@acme/old".into(), "@test/notes".into())]);
-    assert_eq!(moved, vec![("@acme/old".to_string(), "@test/notes".to_string())]);
+    let moved = nuah_kernel::successors(
+        &catalog(&FixedClock::at(0), &Default::default()),
+        &mut r,
+        &[("@acme/old".into(), "@test/notes".into())],
+    );
+    assert_eq!(
+        moved,
+        vec![("@acme/old".to_string(), "@test/notes".to_string())]
+    );
 }

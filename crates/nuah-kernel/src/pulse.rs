@@ -65,7 +65,9 @@ pub struct PulseBatch {
 }
 
 fn parse_cursor(c: &str) -> Result<u64> {
-    c.strip_prefix('c').and_then(|n| n.parse().ok()).ok_or_else(|| Error::invalid("cursor", "is not a Pulse cursor"))
+    c.strip_prefix('c')
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| Error::invalid("cursor", "is not a Pulse cursor"))
 }
 
 impl Inner {
@@ -73,7 +75,9 @@ impl Inner {
         match a {
             Audience::Subject { subject: s } => Ok(s == subject),
             Audience::Scope { scope, id } => {
-                let Some(owner) = self.plan.scopes.get(scope) else { return Ok(false) };
+                let Some(owner) = self.plan.scopes.get(scope) else {
+                    return Ok(false);
+                };
                 let f = &self.plan.active[owner].bindings.scopes[scope];
                 f(r, id, subject)
             }
@@ -86,7 +90,11 @@ impl Inner {
         let now = self.clock.now();
         {
             let mut s = self.signals.lock().unwrap_or_else(|e| e.into_inner());
-            while s.items.front().is_some_and(|(_, at, _, _)| now - at > SIGNAL_KEEP_MS) {
+            while s
+                .items
+                .front()
+                .is_some_and(|(_, at, _, _)| now - at > SIGNAL_KEEP_MS)
+            {
                 s.items.pop_front();
             }
             for ev in list {
@@ -103,7 +111,11 @@ impl Inner {
 impl Core {
     /// Where a stream starts following Signals: only those sent from now on.
     pub fn signal_now(&self) -> u64 {
-        self.inner.signals.lock().unwrap_or_else(|e| e.into_inner()).next
+        self.inner
+            .signals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next
     }
 
     /// The Signals after `after` that `who` may receive (resolved now, as Pulse resolves an Audience), and where to continue.
@@ -113,7 +125,12 @@ impl Core {
         let now = inner.clock.now();
         let (list, next) = {
             let s = inner.signals.lock().unwrap_or_else(|e| e.into_inner());
-            let list: Vec<_> = s.items.iter().filter(|(seq, at, _, _)| *seq > after && now - at <= SIGNAL_KEEP_MS).cloned().collect();
+            let list: Vec<_> = s
+                .items
+                .iter()
+                .filter(|(seq, at, _, _)| *seq > after && now - at <= SIGNAL_KEEP_MS)
+                .cloned()
+                .collect();
             (list, s.next)
         };
         if list.is_empty() {
@@ -124,7 +141,13 @@ impl Core {
             out.clear();
             for (seq, at, actor, ev) in &list {
                 if inner.visible(r, &ev.audience, &who.subject)? {
-                    out.push(PulseSignal { seq: *seq, kind: ev.kind.clone(), data: ev.data.clone(), at: *at, actor: actor.clone() });
+                    out.push(PulseSignal {
+                        seq: *seq,
+                        kind: ev.kind.clone(),
+                        data: ev.data.clone(),
+                        at: *at,
+                        actor: actor.clone(),
+                    });
                 }
             }
             Ok(())
@@ -154,12 +177,22 @@ impl Core {
         inner.db.read(&mut |r| {
             let latest = r.latest_change()?;
             let Some(from) = after_seq else {
-                out = Some(PulseBatch { events: vec![], cursor: format!("c{latest}"), reset: false, more: false });
+                out = Some(PulseBatch {
+                    events: vec![],
+                    cursor: format!("c{latest}"),
+                    reset: false,
+                    more: false,
+                });
                 return Ok(());
             };
             let oldest = r.oldest_change()?;
             if oldest > 0 && from + 1 < oldest {
-                out = Some(PulseBatch { events: vec![], cursor: format!("c{latest}"), reset: true, more: false });
+                out = Some(PulseBatch {
+                    events: vec![],
+                    cursor: format!("c{latest}"),
+                    reset: true,
+                    more: false,
+                });
                 return Ok(());
             }
             let records = r.changes_after(from, SCAN)?;
@@ -170,7 +203,17 @@ impl Core {
                 let mut mine = vec![];
                 for ev in &rec.events {
                     if inner.visible(r, &ev.audience, &who.subject)? {
-                        mine.push(PulseEvent { cursor: format!("c{}", rec.seq), kind: ev.kind.clone(), data: ev.data.clone(), at: rec.at, actor: rec.actor.clone(), operation: rec.operation.clone(), request: rec.request.clone(), correlation: rec.correlation.clone(), via: rec.via.clone() });
+                        mine.push(PulseEvent {
+                            cursor: format!("c{}", rec.seq),
+                            kind: ev.kind.clone(),
+                            data: ev.data.clone(),
+                            at: rec.at,
+                            actor: rec.actor.clone(),
+                            operation: rec.operation.clone(),
+                            request: rec.request.clone(),
+                            correlation: rec.correlation.clone(),
+                            via: rec.via.clone(),
+                        });
                     }
                 }
                 if !events.is_empty() && events.len() + mine.len() > limit {
@@ -183,7 +226,12 @@ impl Core {
             if !more && records.len() == SCAN {
                 more = true;
             }
-            out = Some(PulseBatch { events, cursor: format!("c{cursor}"), reset: false, more });
+            out = Some(PulseBatch {
+                events,
+                cursor: format!("c{cursor}"),
+                reset: false,
+                more,
+            });
             Ok(())
         })?;
         Ok(out.expect("pulse ran"))
@@ -240,7 +288,14 @@ impl Inner {
                 for l in &a.manifest.listeners {
                     let id = format!("{pid}:{}", l.id);
                     if w.get("_cursors", &id)?.is_none() {
-                        w.put("_cursors", &id, "kernel", json!({"seq": latest}), Expect::Any, now)?;
+                        w.put(
+                            "_cursors",
+                            &id,
+                            "kernel",
+                            json!({"seq": latest}),
+                            Expect::Any,
+                            now,
+                        )?;
                     }
                 }
             }
@@ -251,7 +306,13 @@ impl Inner {
     /// One batch for one Listener. Returns the number of Events delivered (0 when caught up).
     fn run_listener(&self, plugin: &str, id: &str, on: &[String], f: &ListenerFn) -> Result<usize> {
         let cursor_id = format!("{plugin}:{id}");
-        let who = Identity { subject: format!("listener:{cursor_id}"), display: cursor_id.clone(), roles: vec![], via: None, limits: None };
+        let who = Identity {
+            subject: format!("listener:{cursor_id}"),
+            display: cursor_id.clone(),
+            roles: vec![],
+            via: None,
+            limits: None,
+        };
         let mut delivered = 0usize;
         let mut failure: Option<Error> = None;
         let mut committed: Option<u64> = None;
@@ -261,17 +322,41 @@ impl Inner {
             failure = None;
             committed = None;
             signals.clear();
-            let from = w.get("_cursors", &cursor_id)?.and_then(|d| d.body["seq"].as_u64()).unwrap_or(0);
+            let from = w
+                .get("_cursors", &cursor_id)?
+                .and_then(|d| d.body["seq"].as_u64())
+                .unwrap_or(0);
             let records = w.changes_after(from, 50)?;
-            let Some(last) = records.last().map(|r| r.seq) else { return Ok(()) };
+            let Some(last) = records.last().map(|r| r.seq) else {
+                return Ok(());
+            };
             let request = self.ids.new_id();
             let (mut events, mut docs) = (vec![], vec![]);
             {
-                let mut tx = Tx { inner: self, plugin: plugin.into(), who: &who, request: &request, h: Handle::W(&mut *w), events: &mut events, docs: &mut docs, signals: vec![], depth: 0, secrets: Default::default() };
+                let mut tx = Tx {
+                    inner: self,
+                    plugin: plugin.into(),
+                    who: &who,
+                    request: &request,
+                    h: Handle::W(&mut *w),
+                    events: &mut events,
+                    docs: &mut docs,
+                    signals: vec![],
+                    depth: 0,
+                    secrets: Default::default(),
+                };
                 for rec in &records {
                     for ev in rec.events.iter().filter(|e| pattern_matches(on, &e.kind)) {
-                        let d = Delivery { seq: rec.seq, at: rec.at, actor: rec.actor.clone(), operation: rec.operation.clone(), event: ev.clone() };
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut tx, &d)));
+                        let d = Delivery {
+                            seq: rec.seq,
+                            at: rec.at,
+                            actor: rec.actor.clone(),
+                            operation: rec.operation.clone(),
+                            event: ev.clone(),
+                        };
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            f(&mut tx, &d)
+                        }));
                         match r {
                             Ok(Ok(())) => delivered += 1,
                             Ok(Err(e)) => {
@@ -288,9 +373,26 @@ impl Inner {
                 signals = std::mem::take(&mut tx.signals);
             }
             let now = self.clock.now();
-            w.put("_cursors", &cursor_id, "kernel", json!({"seq": last}), Expect::Any, now)?;
+            w.put(
+                "_cursors",
+                &cursor_id,
+                "kernel",
+                json!({"seq": last}),
+                Expect::Any,
+                now,
+            )?;
             if !events.is_empty() || !docs.is_empty() {
-                committed = Some(w.append_change(ChangeRecord { seq: 0, at: now, actor: who.subject.clone(), request, correlation: None, via: None, operation: format!("listener:{cursor_id}"), docs, events })?);
+                committed = Some(w.append_change(ChangeRecord {
+                    seq: 0,
+                    at: now,
+                    actor: who.subject.clone(),
+                    request,
+                    correlation: None,
+                    via: None,
+                    operation: format!("listener:{cursor_id}"),
+                    docs,
+                    events,
+                })?);
             }
             // Count batches that only skipped events as progress too, so the loop ends.
             if delivered == 0 {
@@ -311,7 +413,10 @@ impl Inner {
         // Progress is made whenever the cursor moved, even if nothing matched.
         let mut more = 0usize;
         self.db.read(&mut |r| {
-            let at = r.get("_cursors", &cursor_id)?.and_then(|d| d.body["seq"].as_u64()).unwrap_or(0);
+            let at = r
+                .get("_cursors", &cursor_id)?
+                .and_then(|d| d.body["seq"].as_u64())
+                .unwrap_or(0);
             more = if r.latest_change()? > at { 1 } else { 0 };
             Ok(())
         })?;

@@ -16,8 +16,17 @@ impl Auth for Local {
     fn name(&self) -> &str {
         "@nuah/auth-local"
     }
-    fn authenticate(&self, _db: &dyn DbRead, credential: &str, _now: Millis) -> Result<Option<Identity>> {
-        Ok(if credential == "local" { Some(self.0.clone()) } else { None })
+    fn authenticate(
+        &self,
+        _db: &dyn DbRead,
+        credential: &str,
+        _now: Millis,
+    ) -> Result<Option<Identity>> {
+        Ok(if credential == "local" {
+            Some(self.0.clone())
+        } else {
+            None
+        })
     }
     fn implicit(&self) -> Option<Identity> {
         Some(self.0.clone())
@@ -34,19 +43,29 @@ impl Plugin for AuthLocal {
     }
     fn fill(&self, s: &Value) -> Result<Option<PortImpl>> {
         let name = s.get("name").and_then(|n| n.as_str()).unwrap_or("me");
-        Ok(Some(PortImpl::Auth(Arc::new(Local(Identity::new("local", name, &["admin"]))))))
+        Ok(Some(PortImpl::Auth(Arc::new(Local(Identity::new(
+            "local",
+            name,
+            &["admin"],
+        ))))))
     }
 }
 
 /// Open: the app has no sign-in (ADR 0076). Anyone who reaches the Core is the Owner; the Admin role is added by signing in with the instance's admin
 /// password, which keeps the same subject, so what the Owner made stays theirs while the console is open. An unknown or expired session is the Owner, never nobody.
-struct Open { owner_name: String }
+struct Open {
+    owner_name: String,
+}
 const ADMIN_SESSIONS: &str = "auth.admin_sessions";
 const OWNER: &str = "owner";
 
 impl Open {
     fn owner(&self, admin: bool) -> Identity {
-        let roles: &[&str] = if admin { &["member", "admin"] } else { &["member"] };
+        let roles: &[&str] = if admin {
+            &["member", "admin"]
+        } else {
+            &["member"]
+        };
         Identity::new(OWNER, &self.owner_name, roles)
     }
 }
@@ -54,8 +73,15 @@ impl Auth for Open {
     fn name(&self) -> &str {
         "@nuah/auth-open"
     }
-    fn authenticate(&self, db: &dyn DbRead, credential: &str, now: Millis) -> Result<Option<Identity>> {
-        let live = db.get(ADMIN_SESSIONS, &token_hash(credential))?.filter(|d| !d.deleted && d.body["expires_at"].as_i64().unwrap_or(0) > now);
+    fn authenticate(
+        &self,
+        db: &dyn DbRead,
+        credential: &str,
+        now: Millis,
+    ) -> Result<Option<Identity>> {
+        let live = db
+            .get(ADMIN_SESSIONS, &token_hash(credential))?
+            .filter(|d| !d.deleted && d.body["expires_at"].as_i64().unwrap_or(0) > now);
         Ok(Some(self.owner(live.is_some())))
     }
     fn implicit(&self) -> Option<Identity> {
@@ -89,7 +115,11 @@ impl Plugin for AuthOpen {
         })).unwrap()
     }
     fn fill(&self, s: &Value) -> Result<Option<PortImpl>> {
-        let name = s.get("owner_name").and_then(|n| n.as_str()).unwrap_or("Owner").to_string();
+        let name = s
+            .get("owner_name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("Owner")
+            .to_string();
         Ok(Some(PortImpl::Auth(Arc::new(Open { owner_name: name }))))
     }
     fn bind(&self, b: &mut Bindings) {
@@ -118,7 +148,9 @@ impl Plugin for AuthOpen {
             }
             Ok(json!({}))
         });
-        b.op("auth.who", |tx, _| Ok(serde_json::to_value(tx.who()).unwrap()));
+        b.op("auth.who", |tx, _| {
+            Ok(serde_json::to_value(tx.who()).unwrap())
+        });
     }
 }
 
@@ -160,11 +192,17 @@ fn schema(src: &str) -> Value {
 /// [ADR 0089]: https://docs.addaui.com/nuah/adr/0089-what-a-person-types-to-sign-in-is-called-username-everywhere-and-has-one-rule/
 pub fn valid_username(username: &str) -> bool {
     let t = username.trim();
-    (2..=32).contains(&t.chars().count()) && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    (2..=32).contains(&t.chars().count())
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn bad_username() -> Error {
-    Error::reason(Category::Invalid, "auth.bad_username", "A username is 2 to 32 letters, numbers, dots, dashes or underscores")
+    Error::reason(
+        Category::Invalid,
+        "auth.bad_username",
+        "A username is 2 to 32 letters, numbers, dots, dashes or underscores",
+    )
 }
 
 /// The person an account document describes. The document's id is the `subject`: an opaque id made when the
@@ -174,8 +212,20 @@ fn bad_username() -> Error {
 fn identity_of(subject: &str, body: &Value) -> Identity {
     Identity {
         subject: subject.into(),
-        display: body["display"].as_str().filter(|d| !d.is_empty()).or_else(|| Some(username_of(body)).filter(|n| !n.is_empty())).unwrap_or(subject).into(),
-        roles: body["roles"].as_array().map(|r| r.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+        display: body["display"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .or_else(|| Some(username_of(body)).filter(|n| !n.is_empty()))
+            .unwrap_or(subject)
+            .into(),
+        roles: body["roles"]
+            .as_array()
+            .map(|r| {
+                r.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
         via: None,
         limits: None,
     }
@@ -187,33 +237,76 @@ impl Auth for Password {
     fn name(&self) -> &str {
         "@nuah/auth-password"
     }
-    fn authenticate(&self, db: &dyn DbRead, credential: &str, now: Millis) -> Result<Option<Identity>> {
+    fn authenticate(
+        &self,
+        db: &dyn DbRead,
+        credential: &str,
+        now: Millis,
+    ) -> Result<Option<Identity>> {
         // an API key acts as its owner, as the owner's account is now (a disabled account's keys stop at once)
         if credential.starts_with(API_KEY_PREFIX) {
-            let Some(k) = db.get(API_KEYS, &token_hash(credential))?.filter(|d| !d.deleted) else { return Ok(None) };
-            let Some(subject) = k.body["subject"].as_str() else { return Ok(None) };
+            let Some(k) = db
+                .get(API_KEYS, &token_hash(credential))?
+                .filter(|d| !d.deleted)
+            else {
+                return Ok(None);
+            };
+            let Some(subject) = k.body["subject"].as_str() else {
+                return Ok(None);
+            };
             // an expired key is no key (ADR 0132)
             if k.body["expires_at"].as_i64().is_some_and(|e| e <= now) {
                 return Ok(None);
             }
-            let (via, limits) = (k.body["id"].as_str().map(String::from), k.body.get("limits").filter(|l| !l.is_null()).cloned());
-            return Ok(db.get(ACCOUNTS, subject)?.filter(|a| !a.deleted && a.body["disabled"] != true).map(|a| Identity { via, limits, ..identity_of(subject, &a.body) }));
+            let (via, limits) = (
+                k.body["id"].as_str().map(String::from),
+                k.body.get("limits").filter(|l| !l.is_null()).cloned(),
+            );
+            return Ok(db
+                .get(ACCOUNTS, subject)?
+                .filter(|a| !a.deleted && a.body["disabled"] != true)
+                .map(|a| Identity {
+                    via,
+                    limits,
+                    ..identity_of(subject, &a.body)
+                }));
         }
-        let Some(d) = db.get(SESSIONS, &token_hash(credential))?.filter(|d| !d.deleted) else { return Ok(None) };
+        let Some(d) = db
+            .get(SESSIONS, &token_hash(credential))?
+            .filter(|d| !d.deleted)
+        else {
+            return Ok(None);
+        };
         if d.body["expires_at"].as_i64().unwrap_or(0) <= now {
             return Ok(None);
         }
         // Who they are comes from the account as it is now, so a changed role or a disabled account applies at once.
-        let Some(subject) = d.body["subject"].as_str() else { return Ok(None) };
-        let Some(acc) = db.get(ACCOUNTS, subject)?.filter(|a| !a.deleted && a.body["disabled"] != true) else { return Ok(None) };
+        let Some(subject) = d.body["subject"].as_str() else {
+            return Ok(None);
+        };
+        let Some(acc) = db
+            .get(ACCOUNTS, subject)?
+            .filter(|a| !a.deleted && a.body["disabled"] != true)
+        else {
+            return Ok(None);
+        };
         Ok(Some(identity_of(subject, &acc.body)))
     }
     fn has_accounts(&self) -> bool {
         true
     }
     fn find(&self, db: &dyn DbRead, username: &str) -> Result<Option<Identity>> {
-        let Some(subject) = db.get(NAMES, &name_key(username))?.filter(|d| !d.deleted).and_then(|d| d.body["subject"].as_str().map(String::from)) else { return Ok(None) };
-        Ok(db.get(ACCOUNTS, &subject)?.filter(|a| !a.deleted && a.body["disabled"] != true).map(|a| identity_of(&subject, &a.body)))
+        let Some(subject) = db
+            .get(NAMES, &name_key(username))?
+            .filter(|d| !d.deleted)
+            .and_then(|d| d.body["subject"].as_str().map(String::from))
+        else {
+            return Ok(None);
+        };
+        Ok(db
+            .get(ACCOUNTS, &subject)?
+            .filter(|a| !a.deleted && a.body["disabled"] != true)
+            .map(|a| identity_of(&subject, &a.body)))
     }
 }
 
@@ -223,14 +316,30 @@ impl AuthPassword {
     /// Make the stored form of a password (for a seed account in the Profile, or an account created by hand).
     pub fn hash_password(password: &str) -> String {
         let salt = SaltString::generate(&mut rand_core::OsRng);
-        Argon2::default().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).unwrap_or_default()
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|h| h.to_string())
+            .unwrap_or_default()
     }
 }
 
 /// `subject`: a person who already has data under an id (the Owner of an instance that had no sign-in, whose id is `owner`) keeps it, so everything
 /// they made stays theirs. Only a seed account in the Profile may name one, and never one that exists.
-fn create_account(tx: &mut Tx, username: &str, display: &str, password_hash: &str, roles: &[String], subject: Option<&str>) -> Result<String> {
-    let taken = || Error::reason(Category::Conflict, "auth.username_taken", "That username is already used");
+fn create_account(
+    tx: &mut Tx,
+    username: &str,
+    display: &str,
+    password_hash: &str,
+    roles: &[String],
+    subject: Option<&str>,
+) -> Result<String> {
+    let taken = || {
+        Error::reason(
+            Category::Conflict,
+            "auth.username_taken",
+            "That username is already used",
+        )
+    };
     let key = name_key(username);
     if key.is_empty() || tx.get(NAMES, &key)?.is_some() {
         return Err(taken());
@@ -245,13 +354,20 @@ fn create_account(tx: &mut Tx, username: &str, display: &str, password_hash: &st
         _ => tx.new_id(),
     };
     let now = tx.now();
-    tx.put(NAMES, &key, json!({"subject": subject}), Expect::Absent).map_err(|_| taken())?;
+    tx.put(NAMES, &key, json!({"subject": subject}), Expect::Absent)
+        .map_err(|_| taken())?;
     tx.put(ACCOUNTS, &subject, json!({"username": username.trim(), "display": display, "password_hash": password_hash, "roles": roles, "disabled": false, "created_at": now}), Expect::Absent)?;
     Ok(subject)
 }
 
 fn roles_of(v: &Value) -> Vec<String> {
-    v.as_array().map(|r| r.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|r| {
+            r.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn public_account(subject: &str, body: &Value) -> Value {
@@ -260,7 +376,13 @@ fn public_account(subject: &str, body: &Value) -> Value {
 
 /// Would this change leave nobody able to manage accounts?
 fn another_admin_remains(tx: &Tx, except: &str) -> Result<bool> {
-    let admins = tx.query(ACCOUNTS, &Query::new().has("roles", "admin").eq("disabled", false).limit(2))?;
+    let admins = tx.query(
+        ACCOUNTS,
+        &Query::new()
+            .has("roles", "admin")
+            .eq("disabled", false)
+            .limit(2),
+    )?;
     Ok(admins.items.iter().any(|d| d.id != except))
 }
 
@@ -329,10 +451,25 @@ impl Plugin for AuthPassword {
 
     fn init_data(&self, tx: &mut Tx) -> Result<()> {
         // The first time this data is set up, the accounts the Profile names become accounts in the database.
-        for a in tx.settings()["accounts"].as_array().cloned().unwrap_or_default() {
+        for a in tx.settings()["accounts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
             let name = username_of(&a);
-            let roles = if a["roles"].is_array() { roles_of(&a["roles"]) } else { vec!["member".into()] };
-            create_account(tx, name, a["display"].as_str().unwrap_or(name), a["password_hash"].as_str().unwrap_or(""), &roles, a["subject"].as_str())?;
+            let roles = if a["roles"].is_array() {
+                roles_of(&a["roles"])
+            } else {
+                vec!["member".into()]
+            };
+            create_account(
+                tx,
+                name,
+                a["display"].as_str().unwrap_or(name),
+                a["password_hash"].as_str().unwrap_or(""),
+                &roles,
+                a["subject"].as_str(),
+            )?;
         }
         Ok(())
     }
@@ -361,11 +498,18 @@ impl Plugin for AuthPassword {
         });
         b.op("auth.refresh", |tx, input| {
             let id = token_hash(input["token"].as_str().unwrap_or(""));
-            let Some(d) = tx.get(SESSIONS, &id)? else { return Err(Error::unauthenticated()) };
-            if d.body["subject"] != tx.who().subject.as_str() || d.body["expires_at"].as_i64().unwrap_or(0) <= tx.now() {
+            let Some(d) = tx.get(SESSIONS, &id)? else {
+                return Err(Error::unauthenticated());
+            };
+            if d.body["subject"] != tx.who().subject.as_str()
+                || d.body["expires_at"].as_i64().unwrap_or(0) <= tx.now()
+            {
                 return Err(Error::unauthenticated());
             }
-            let ttl = tx.settings()["session_hours"].as_i64().map(|h| h * 3_600_000).unwrap_or(DEFAULT_TTL_MS);
+            let ttl = tx.settings()["session_hours"]
+                .as_i64()
+                .map(|h| h * 3_600_000)
+                .unwrap_or(DEFAULT_TTL_MS);
             let expires = tx.now() + ttl;
             let mut body = d.body.clone();
             body["expires_at"] = json!(expires);
@@ -381,7 +525,9 @@ impl Plugin for AuthPassword {
             }
             Ok(json!({}))
         });
-        b.op("auth.who", |tx, _| Ok(serde_json::to_value(tx.who()).unwrap()));
+        b.op("auth.who", |tx, _| {
+            Ok(serde_json::to_value(tx.who()).unwrap())
+        });
         b.op("auth.keys.create", |tx, input| {
             let who = tx.who().clone();
             if who.subject.is_empty() {
@@ -421,17 +567,38 @@ impl Plugin for AuthPassword {
         });
         b.op("auth.keys.revoke", |tx, input| {
             if tx.who().limits.is_some() {
-                return Err(Error::new(Category::Denied, "auth.key_cannot_mint", "a limited API key cannot manage API keys; sign in as the person").with_reason("auth.key_cannot_mint"));
+                return Err(Error::new(
+                    Category::Denied,
+                    "auth.key_cannot_mint",
+                    "a limited API key cannot manage API keys; sign in as the person",
+                )
+                .with_reason("auth.key_cannot_mint"));
             }
             let subject = tx.who().subject.clone();
-            let page = tx.query(API_KEYS, &Query::new().eq("id", input["id"].as_str().unwrap_or("")).eq("subject", subject).limit(1))?;
-            let Some(d) = page.items.first() else { return Err(Error::reason(Category::NotFound, "auth.no_key", "You have no API key with that id")) };
+            let page = tx.query(
+                API_KEYS,
+                &Query::new()
+                    .eq("id", input["id"].as_str().unwrap_or(""))
+                    .eq("subject", subject)
+                    .limit(1),
+            )?;
+            let Some(d) = page.items.first() else {
+                return Err(Error::reason(
+                    Category::NotFound,
+                    "auth.no_key",
+                    "You have no API key with that id",
+                ));
+            };
             tx.delete(API_KEYS, &d.id)?;
             Ok(json!({}))
         });
         b.op("auth.account.list", |tx, _| {
             let page = tx.query(ACCOUNTS, &Query::new().limit(1000))?;
-            let mut accounts: Vec<Value> = page.items.iter().map(|d| public_account(&d.id, &d.body)).collect();
+            let mut accounts: Vec<Value> = page
+                .items
+                .iter()
+                .map(|d| public_account(&d.id, &d.body))
+                .collect();
             accounts.sort_by_key(|a| a["username"].as_str().unwrap_or("").to_lowercase());
             Ok(json!({"accounts": accounts}))
         });
@@ -440,14 +607,31 @@ impl Plugin for AuthPassword {
             if !valid_username(name) {
                 return Err(bad_username());
             }
-            let roles = if input["roles"].is_array() { roles_of(&input["roles"]) } else { vec!["member".into()] };
+            let roles = if input["roles"].is_array() {
+                roles_of(&input["roles"])
+            } else {
+                vec!["member".into()]
+            };
             let hash = AuthPassword::hash_password(input["password"].as_str().unwrap_or(""));
-            let subject = create_account(tx, name, input["display"].as_str().unwrap_or(name), &hash, &roles, None)?;
+            let subject = create_account(
+                tx,
+                name,
+                input["display"].as_str().unwrap_or(name),
+                &hash,
+                &roles,
+                None,
+            )?;
             Ok(json!({"subject": subject}))
         });
         b.op("auth.account.update", |tx, input| {
             let subject = input["subject"].as_str().unwrap_or("");
-            let Some(d) = tx.get(ACCOUNTS, subject)? else { return Err(Error::reason(Category::NotFound, "auth.no_account", "There is no such account")) };
+            let Some(d) = tx.get(ACCOUNTS, subject)? else {
+                return Err(Error::reason(
+                    Category::NotFound,
+                    "auth.no_account",
+                    "There is no such account",
+                ));
+            };
             let mut body = d.body.clone();
             if let Some(n) = input["username"].as_str() {
                 let current = username_of(&body).to_string();
@@ -455,7 +639,19 @@ impl Plugin for AuthPassword {
                     if !valid_username(n) {
                         return Err(bad_username());
                     }
-                    tx.put(NAMES, &name_key(n), json!({"subject": subject}), Expect::Absent).map_err(|_| Error::reason(Category::Conflict, "auth.username_taken", "That username is already used"))?;
+                    tx.put(
+                        NAMES,
+                        &name_key(n),
+                        json!({"subject": subject}),
+                        Expect::Absent,
+                    )
+                    .map_err(|_| {
+                        Error::reason(
+                            Category::Conflict,
+                            "auth.username_taken",
+                            "That username is already used",
+                        )
+                    })?;
                     tx.delete(NAMES, &name_key(&current))?;
                 }
                 body["username"] = json!(n.trim());
@@ -469,10 +665,16 @@ impl Plugin for AuthPassword {
             if let Some(v) = input["disabled"].as_bool() {
                 body["disabled"] = json!(v);
             }
-            let still_admin = body["disabled"] != true && roles_of(&body["roles"]).iter().any(|r| r == "admin");
-            let was_admin = d.body["disabled"] != true && roles_of(&d.body["roles"]).iter().any(|r| r == "admin");
+            let still_admin =
+                body["disabled"] != true && roles_of(&body["roles"]).iter().any(|r| r == "admin");
+            let was_admin = d.body["disabled"] != true
+                && roles_of(&d.body["roles"]).iter().any(|r| r == "admin");
             if was_admin && !still_admin && !another_admin_remains(tx, subject)? {
-                return Err(Error::reason(Category::Conflict, "auth.last_admin", "At least one enabled administrator must remain"));
+                return Err(Error::reason(
+                    Category::Conflict,
+                    "auth.last_admin",
+                    "At least one enabled administrator must remain",
+                ));
             }
             tx.put(ACCOUNTS, subject, body, Expect::Rev(d.rev))?;
             Ok(json!({}))
@@ -480,22 +682,47 @@ impl Plugin for AuthPassword {
         b.op("auth.password.change", |tx, input| {
             // Only the caller's own account: there is no way to name another one.
             let subject = tx.who().subject.clone();
-            let Some(d) = tx.get(ACCOUNTS, &subject)?.filter(|a| a.body["disabled"] != true) else { return Err(Error::unauthenticated()) };
+            let Some(d) = tx
+                .get(ACCOUNTS, &subject)?
+                .filter(|a| a.body["disabled"] != true)
+            else {
+                return Err(Error::unauthenticated());
+            };
             let stored = d.body["password_hash"].as_str().unwrap_or("").to_string();
-            let ok = PasswordHash::new(&stored).map(|h| Argon2::default().verify_password(input["current"].as_str().unwrap_or("").as_bytes(), &h).is_ok()).unwrap_or(false);
+            let ok = PasswordHash::new(&stored)
+                .map(|h| {
+                    Argon2::default()
+                        .verify_password(input["current"].as_str().unwrap_or("").as_bytes(), &h)
+                        .is_ok()
+                })
+                .unwrap_or(false);
             if !ok {
-                return Err(Error::reason(Category::Unauthenticated, "auth.bad_credentials", "The current password is wrong"));
+                return Err(Error::reason(
+                    Category::Unauthenticated,
+                    "auth.bad_credentials",
+                    "The current password is wrong",
+                ));
             }
             let mut body = d.body.clone();
-            body["password_hash"] = json!(AuthPassword::hash_password(input["new"].as_str().unwrap_or("")));
+            body["password_hash"] = json!(AuthPassword::hash_password(
+                input["new"].as_str().unwrap_or("")
+            ));
             tx.put(ACCOUNTS, &subject, body, Expect::Rev(d.rev))?;
             Ok(json!({}))
         });
         b.op("auth.account.set_password", |tx, input| {
             let subject = input["subject"].as_str().unwrap_or("");
-            let Some(d) = tx.get(ACCOUNTS, subject)? else { return Err(Error::reason(Category::NotFound, "auth.no_account", "There is no such account")) };
+            let Some(d) = tx.get(ACCOUNTS, subject)? else {
+                return Err(Error::reason(
+                    Category::NotFound,
+                    "auth.no_account",
+                    "There is no such account",
+                ));
+            };
             let mut body = d.body.clone();
-            body["password_hash"] = json!(AuthPassword::hash_password(input["password"].as_str().unwrap_or("")));
+            body["password_hash"] = json!(AuthPassword::hash_password(
+                input["password"].as_str().unwrap_or("")
+            ));
             tx.put(ACCOUNTS, subject, body, Expect::Rev(d.rev))?;
             Ok(json!({}))
         });

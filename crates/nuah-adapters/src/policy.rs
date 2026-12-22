@@ -12,7 +12,13 @@ impl Policy for AllowAll {
     fn name(&self) -> &str {
         "@nuah/policy-allow-all"
     }
-    fn allows(&self, _who: &Identity, permission: &str, grant: Option<&Grant>, _t: &PermissionTable) -> bool {
+    fn allows(
+        &self,
+        _who: &Identity,
+        permission: &str,
+        grant: Option<&Grant>,
+        _t: &PermissionTable,
+    ) -> bool {
         // Roles do not matter here; what the resource grants does ([ADR 0018]). Without a resource, everything.
         //
         // [ADR 0018]: https://docs.addaui.com/nuah/adr/0018-allow-all-ignores-roles-but-still-honours-what-the-resource-grants/
@@ -25,8 +31,16 @@ impl Policy for Roles {
     fn name(&self) -> &str {
         "@nuah/policy-roles"
     }
-    fn allows(&self, who: &Identity, permission: &str, grant: Option<&Grant>, table: &PermissionTable) -> bool {
-        let by_role = table.get(permission).is_some_and(|roles| roles.iter().any(|r| who.has_role(r)));
+    fn allows(
+        &self,
+        who: &Identity,
+        permission: &str,
+        grant: Option<&Grant>,
+        table: &PermissionTable,
+    ) -> bool {
+        let by_role = table
+            .get(permission)
+            .is_some_and(|roles| roles.iter().any(|r| who.has_role(r)));
         let by_resource = grant.map_or(true, |g| g.permissions.iter().any(|p| p == permission));
         by_role && by_resource
     }

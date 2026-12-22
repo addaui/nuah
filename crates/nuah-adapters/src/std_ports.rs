@@ -10,7 +10,10 @@ use std::sync::Arc;
 pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> Millis {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
     }
 }
 
@@ -48,7 +51,10 @@ impl Ids for SequentialIds {
 }
 
 fn simple_adapter(id: &str, port: &str, desc: &str) -> Manifest {
-    serde_json::from_value(json!({"id": id, "version": "0.2.0", "name": id, "description": desc, "fills": port})).unwrap()
+    serde_json::from_value(
+        json!({"id": id, "version": "0.2.0", "name": id, "description": desc, "fills": port}),
+    )
+    .unwrap()
 }
 
 macro_rules! adapter {
@@ -65,14 +71,26 @@ macro_rules! adapter {
     };
 }
 
-adapter!(StdClock, "@nuah/clock-system", "clock", "The system clock", |_s| PortImpl::Clock(Arc::new(SystemClock)));
-adapter!(StdIds, "@nuah/ids-random", "ids", "Random ids", |_s| PortImpl::Ids(Arc::new(RandomIds)));
+adapter!(
+    StdClock,
+    "@nuah/clock-system",
+    "clock",
+    "The system clock",
+    |_s| PortImpl::Clock(Arc::new(SystemClock))
+);
+adapter!(StdIds, "@nuah/ids-random", "ids", "Random ids", |_s| {
+    PortImpl::Ids(Arc::new(RandomIds))
+});
 
 /// Test adapters hand out shared handles so a test can move time and see ids.
 pub struct TestClock(pub Arc<FixedClock>);
 impl Plugin for TestClock {
     fn manifest(&self) -> Manifest {
-        simple_adapter("@nuah/clock-fixed", "clock", "A clock that only moves when told to")
+        simple_adapter(
+            "@nuah/clock-fixed",
+            "clock",
+            "A clock that only moves when told to",
+        )
     }
     fn fill(&self, _s: &Value) -> Result<Option<PortImpl>> {
         Ok(Some(PortImpl::Clock(self.0.clone())))

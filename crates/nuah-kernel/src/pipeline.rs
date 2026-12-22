@@ -55,7 +55,15 @@ impl Core {
                 Ok(())
             })?;
         }
-        found.or_else(|| if credential.is_none() { inner.auth.implicit() } else { None }).ok_or_else(Error::unauthenticated)
+        found
+            .or_else(|| {
+                if credential.is_none() {
+                    inner.auth.implicit()
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(Error::unauthenticated)
     }
 
     /// The whole story of one call from outside.
@@ -66,24 +74,60 @@ impl Core {
     /// Like `call`, with the caller's own id for the action this call belongs to (ADR 0130). It is kept in the change
     /// record and in the Pulse Events the call made, and handed to the calls an outbound Operation makes.
     pub fn call_with(&self, req: CallRequest, correlation: Option<&str>) -> Result<CallResponse> {
-        if self.inner.draining.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(Error::new(Category::Internal, "kernel.draining", "the service is stopping; try again in a moment").with_reason("kernel.draining"));
+        if self
+            .inner
+            .draining
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Error::new(
+                Category::Internal,
+                "kernel.draining",
+                "the service is stopping; try again in a moment",
+            )
+            .with_reason("kernel.draining"));
         }
         if let Some(h) = &req.contract {
             if h != self.contract_hash() {
-                return Err(Error::new(Category::Incompatible, "kernel.incompatible", "this Face was built for a different contract; reload it")
-                    .with_params(json!({"expected": self.contract_hash(), "got": h})));
+                return Err(Error::new(
+                    Category::Incompatible,
+                    "kernel.incompatible",
+                    "this Face was built for a different contract; reload it",
+                )
+                .with_params(json!({"expected": self.contract_hash(), "got": h})));
             }
         }
-        let decl = self.inner.op_decl(&req.op).ok_or_else(|| Error::not_found(&format!("operation {}", req.op)))?;
-        let who = if decl.public { Identity { subject: "anonymous".into(), display: "anonymous".into(), roles: vec![], via: None, limits: None } } else { self.authenticate(req.credential.as_deref())? };
+        let decl = self
+            .inner
+            .op_decl(&req.op)
+            .ok_or_else(|| Error::not_found(&format!("operation {}", req.op)))?;
+        let who = if decl.public {
+            Identity {
+                subject: "anonymous".into(),
+                display: "anonymous".into(),
+                roles: vec![],
+                via: None,
+                limits: None,
+            }
+        } else {
+            self.authenticate(req.credential.as_deref())?
+        };
         // A key limited to some permissions may call only Operations that need one of them; the work such an Operation does
         // inside (its own calls) runs as the person and is not limited again (ADR 0132).
-        if let Some(allowed) = who.limits.as_ref().and_then(|l| l.get("permissions")).and_then(|p| p.as_array()) {
+        if let Some(allowed) = who
+            .limits
+            .as_ref()
+            .and_then(|l| l.get("permissions"))
+            .and_then(|p| p.as_array())
+        {
             if !decl.public {
                 if let Some(perm) = &decl.permission {
                     if !allowed.iter().any(|p| p.as_str() == Some(perm.as_str())) {
-                        return Err(Error::new(Category::Denied, "auth.key_limited", format!("this API key is not allowed to do {perm}")).with_reason("auth.key_limited"));
+                        return Err(Error::new(
+                            Category::Denied,
+                            "auth.key_limited",
+                            format!("this API key is not allowed to do {perm}"),
+                        )
+                        .with_reason("auth.key_limited"));
                     }
                 }
             }
@@ -93,12 +137,25 @@ impl Core {
 
     /// Run an Operation as an Identity the caller already trusts (in-process Faces, tests, Listeners).
     /// Every call is counted, timed, logged and (when a trace Adapter is on) traced; none of that can fail it.
-    pub fn call_as(&self, who: &Identity, op: &str, input: Value, key: Option<&str>) -> Result<CallResponse> {
+    pub fn call_as(
+        &self,
+        who: &Identity,
+        op: &str,
+        input: Value,
+        key: Option<&str>,
+    ) -> Result<CallResponse> {
         self.call_as_with(who, op, input, key, None)
     }
 
     /// `call_as` with a correlation id (ADR 0130).
-    pub fn call_as_with(&self, who: &Identity, op: &str, input: Value, key: Option<&str>, correlation: Option<&str>) -> Result<CallResponse> {
+    pub fn call_as_with(
+        &self,
+        who: &Identity,
+        op: &str,
+        input: Value,
+        key: Option<&str>,
+        correlation: Option<&str>,
+    ) -> Result<CallResponse> {
         let _running = InFlight::enter(&self.inner);
         let started = std::time::Instant::now();
         let start_ms = self.inner.clock.now();
@@ -119,27 +176,78 @@ impl Core {
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         let outcome = match &res {
             Ok(_) => "ok".to_string(),
-            Err(e) => serde_json::to_value(e.category).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "error".into()),
+            Err(e) => serde_json::to_value(e.category)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_else(|| "error".into()),
         };
         let m = &self.inner.telemetry.metrics;
-        m.inc("nuah_operations_total", &[("operation", op), ("outcome", &outcome)], 1.0);
+        m.inc(
+            "nuah_operations_total",
+            &[("operation", op), ("outcome", &outcome)],
+            1.0,
+        );
         m.observe("nuah_operation_duration_ms", &[("operation", op)], ms);
-        let req = if request.is_empty() { None } else { Some(request.as_str()) };
+        let req = if request.is_empty() {
+            None
+        } else {
+            Some(request.as_str())
+        };
         match &res {
-            Ok(_) => self.log(crate::telemetry::Level::Debug, "nuah.kernel", "operation.ok", json!({"operation": op, "ms": ms, "request": req, "correlation": correlation})),
-            Err(e) if e.category == Category::Internal => self.log_error(crate::telemetry::Level::Error, "nuah.kernel", "operation.failed", json!({"operation": op, "ms": ms}), e, req),
-            Err(e) => self.log_error(crate::telemetry::Level::Debug, "nuah.kernel", "operation.refused", json!({"operation": op, "ms": ms}), e, req),
+            Ok(_) => self.log(
+                crate::telemetry::Level::Debug,
+                "nuah.kernel",
+                "operation.ok",
+                json!({"operation": op, "ms": ms, "request": req, "correlation": correlation}),
+            ),
+            Err(e) if e.category == Category::Internal => self.log_error(
+                crate::telemetry::Level::Error,
+                "nuah.kernel",
+                "operation.failed",
+                json!({"operation": op, "ms": ms}),
+                e,
+                req,
+            ),
+            Err(e) => self.log_error(
+                crate::telemetry::Level::Debug,
+                "nuah.kernel",
+                "operation.refused",
+                json!({"operation": op, "ms": ms}),
+                e,
+                req,
+            ),
         }
-        if self.inner.telemetry.wants_spans() && req.is_some_and(|r| self.inner.telemetry.sampled(r)) {
+        if self.inner.telemetry.wants_spans()
+            && req.is_some_and(|r| self.inner.telemetry.sampled(r))
+        {
             let r = request.clone();
-            self.inner.telemetry.span(crate::telemetry::Span { trace: r.clone(), id: r, name: op.into(), target: "nuah.kernel".into(), start: start_ms, duration_ms: ms, ok: res.is_ok(), attributes: json!({"outcome": outcome}) });
+            self.inner.telemetry.span(crate::telemetry::Span {
+                trace: r.clone(),
+                id: r,
+                name: op.into(),
+                target: "nuah.kernel".into(),
+                start: start_ms,
+                duration_ms: ms,
+                ok: res.is_ok(),
+                attributes: json!({"outcome": outcome}),
+            });
         }
         res
     }
 
-    fn call_as_inner(&self, who: &Identity, op: &str, input: Value, key: Option<&str>, correlation: Option<&str>, request_out: &mut String) -> Result<CallResponse> {
+    fn call_as_inner(
+        &self,
+        who: &Identity,
+        op: &str,
+        input: Value,
+        key: Option<&str>,
+        correlation: Option<&str>,
+        request_out: &mut String,
+    ) -> Result<CallResponse> {
         let inner = &*self.inner;
-        let decl = inner.op_decl(op).ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
+        let decl = inner
+            .op_decl(op)
+            .ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
         let request = inner.ids.new_id();
         *request_out = request.clone();
         let input = if input.is_null() { json!({}) } else { input };
@@ -148,40 +256,94 @@ impl Core {
                 let mut out: Option<Value> = None;
                 inner.db.read(&mut |r| {
                     let (mut events, mut docs) = (vec![], vec![]);
-                    let mut tx = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::R(r), events: &mut events, docs: &mut docs, signals: vec![], depth: 0, secrets: Default::default() };
+                    let mut tx = Tx {
+                        inner,
+                        plugin: String::new(),
+                        who,
+                        request: &request,
+                        h: Handle::R(r),
+                        events: &mut events,
+                        docs: &mut docs,
+                        signals: vec![],
+                        depth: 0,
+                        secrets: Default::default(),
+                    };
                     out = Some(guarded(|| inner.execute(&mut tx, op, input.clone()))?);
                     Ok(())
                 })?;
-                Ok(CallResponse { output: out.unwrap_or(Value::Null), replayed: false })
+                Ok(CallResponse {
+                    output: out.unwrap_or(Value::Null),
+                    replayed: false,
+                })
             }
             OpKind::Outbound => {
                 if key.is_some() {
-                    return Err(Error::invalid("key", "an outbound Operation is not replayed by key"));
+                    return Err(Error::invalid(
+                        "key",
+                        "an outbound Operation is not replayed by key",
+                    ));
                 }
                 // The front door is the same as a Query's: input, permission, resource and `before` hooks, in a short read.
                 let mut prepared: Option<Value> = None;
                 inner.db.read(&mut |r| {
                     let (mut events, mut docs) = (vec![], vec![]);
-                    let mut tx = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::R(r), events: &mut events, docs: &mut docs, signals: vec![], depth: 0, secrets: Default::default() };
-                    prepared = Some(guarded(|| inner.prepare_outbound(&mut tx, op, input.clone()))?);
+                    let mut tx = Tx {
+                        inner,
+                        plugin: String::new(),
+                        who,
+                        request: &request,
+                        h: Handle::R(r),
+                        events: &mut events,
+                        docs: &mut docs,
+                        signals: vec![],
+                        depth: 0,
+                        secrets: Default::default(),
+                    };
+                    prepared = Some(guarded(|| {
+                        inner.prepare_outbound(&mut tx, op, input.clone())
+                    })?);
                     Ok(())
                 })?;
                 let input = prepared.unwrap_or(Value::Null);
                 // Then no transaction at all while the handler runs.
-                let owner = inner.plan.ops.get(op).cloned().ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
+                let owner = inner
+                    .plan
+                    .ops
+                    .get(op)
+                    .cloned()
+                    .ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
                 let f = inner.plan.active[&owner].bindings.outbound[op].clone();
                 thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
                 if DEPTH.with(|d| d.get()) >= 8 {
                     return Err(Error::internal("operations call each other too deeply"));
                 }
                 DEPTH.with(|d| d.set(d.get() + 1));
-                let out = guarded(|| f(&mut Outbound { core: self, plugin: owner.clone(), who, request: &request, correlation }, input));
+                let out = guarded(|| {
+                    f(
+                        &mut Outbound {
+                            core: self,
+                            plugin: owner.clone(),
+                            who,
+                            request: &request,
+                            correlation,
+                        },
+                        input,
+                    )
+                });
                 DEPTH.with(|d| d.set(d.get() - 1));
                 let out = out?;
                 if !decl.output.is_null() {
-                    schema::validate(&decl.output, &out).map_err(|e| Error::internal(format!("{op} returned something its manifest does not allow: {}", e.message)))?;
+                    schema::validate(&decl.output, &out).map_err(|e| {
+                        Error::internal(format!(
+                            "{op} returned something its manifest does not allow: {}",
+                            e.message
+                        ))
+                    })?;
                 }
-                Ok(CallResponse { output: out, replayed: false })
+                Ok(CallResponse {
+                    output: out,
+                    replayed: false,
+                })
             }
             OpKind::Command => {
                 let mut res: Option<CallResponse> = None;
@@ -237,7 +399,10 @@ impl Core {
                 if let Some(seq) = committed {
                     let _ = inner.wake.send(seq);
                 }
-                Ok(res.unwrap_or(CallResponse { output: Value::Null, replayed: false }))
+                Ok(res.unwrap_or(CallResponse {
+                    output: Value::Null,
+                    replayed: false,
+                }))
             }
         }
     }
@@ -263,10 +428,28 @@ fn hash_value(v: &Value) -> String {
 }
 
 impl Inner {
-    pub(crate) fn grant_for(&self, r: &dyn DbRead, who: &Identity, kind: &str, id: &str) -> Result<Option<Grant>> {
-        let plugin = self.plan.resources.get(kind).ok_or_else(|| Error::internal(format!("unknown resource type {kind}")))?;
-        let f = self.plan.active[plugin].bindings.resources.get(kind).ok_or_else(|| Error::internal("resource handler missing"))?;
-        Ok(f(r, who, id)?.map(|permissions| Grant { resource_type: kind.into(), resource_id: id.into(), permissions }))
+    pub(crate) fn grant_for(
+        &self,
+        r: &dyn DbRead,
+        who: &Identity,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<Grant>> {
+        let plugin = self
+            .plan
+            .resources
+            .get(kind)
+            .ok_or_else(|| Error::internal(format!("unknown resource type {kind}")))?;
+        let f = self.plan.active[plugin]
+            .bindings
+            .resources
+            .get(kind)
+            .ok_or_else(|| Error::internal("resource handler missing"))?;
+        Ok(f(r, who, id)?.map(|permissions| Grant {
+            resource_type: kind.into(),
+            resource_id: id.into(),
+            permissions,
+        }))
     }
 
     pub(crate) fn authorize(&self, tx: &Tx, decl: &OperationDecl, input: &Value) -> Result<()> {
@@ -276,12 +459,21 @@ impl Inner {
         let grant = match &decl.resource {
             None => None,
             Some(r) => {
-                let id = input.get(&r.id).and_then(|v| v.as_str()).ok_or_else(|| Error::invalid(&r.id, "is required"))?;
-                Some(self.grant_for(tx.rd(), tx.who, &r.kind, id)?.ok_or_else(|| Error::not_found(&r.kind))?)
+                let id = input
+                    .get(&r.id)
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| Error::invalid(&r.id, "is required"))?;
+                Some(
+                    self.grant_for(tx.rd(), tx.who, &r.kind, id)?
+                        .ok_or_else(|| Error::not_found(&r.kind))?,
+                )
             }
         };
         if let Some(perm) = &decl.permission {
-            if !self.policy.allows(tx.who, perm, grant.as_ref(), &self.plan.table) {
+            if !self
+                .policy
+                .allows(tx.who, perm, grant.as_ref(), &self.plan.table)
+            {
                 return Err(Error::denied(perm));
             }
         }
@@ -289,15 +481,33 @@ impl Inner {
     }
 
     /// The front door of an `outbound` Operation: validate, authorize, run the `before` hooks. Returns the input to run with.
-    pub(crate) fn prepare_outbound(&self, tx: &mut Tx, op: &str, mut input: Value) -> Result<Value> {
-        let owner = self.plan.ops.get(op).ok_or_else(|| Error::not_found(&format!("operation {op}")))?.clone();
-        let decl = self.manifest(&owner).and_then(|m| m.operations.get(op)).ok_or_else(|| Error::internal("operation vanished"))?;
+    pub(crate) fn prepare_outbound(
+        &self,
+        tx: &mut Tx,
+        op: &str,
+        mut input: Value,
+    ) -> Result<Value> {
+        let owner = self
+            .plan
+            .ops
+            .get(op)
+            .ok_or_else(|| Error::not_found(&format!("operation {op}")))?
+            .clone();
+        let decl = self
+            .manifest(&owner)
+            .and_then(|m| m.operations.get(op))
+            .ok_or_else(|| Error::internal("operation vanished"))?;
         if input.is_null() {
             input = json!({});
         }
         schema::validate(&decl.input, &input)?;
         self.authorize(tx, decl, &input)?;
-        for h in self.plan.hooks.iter().filter(|h| h.stage == Stage::Before && h.matches(op)) {
+        for h in self
+            .plan
+            .hooks
+            .iter()
+            .filter(|h| h.stage == Stage::Before && h.matches(op))
+        {
             let f = self.plan.active[&h.plugin].bindings.before[&h.handler].clone();
             let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
             let r = f(tx, op, &mut input);
@@ -310,8 +520,16 @@ impl Inner {
 
     /// Validate, authorize, run hooks and the handler, check the result, add the can-lists.
     pub(crate) fn execute(&self, tx: &mut Tx, op: &str, mut input: Value) -> Result<Value> {
-        let owner = self.plan.ops.get(op).ok_or_else(|| Error::not_found(&format!("operation {op}")))?.clone();
-        let decl = self.manifest(&owner).and_then(|m| m.operations.get(op)).ok_or_else(|| Error::internal("operation vanished"))?;
+        let owner = self
+            .plan
+            .ops
+            .get(op)
+            .ok_or_else(|| Error::not_found(&format!("operation {op}")))?
+            .clone();
+        let decl = self
+            .manifest(&owner)
+            .and_then(|m| m.operations.get(op))
+            .ok_or_else(|| Error::internal("operation vanished"))?;
         if input.is_null() {
             input = json!({});
         }
@@ -319,7 +537,12 @@ impl Inner {
         self.authorize(tx, decl, &input)?;
         let is_query = decl.kind == OpKind::Query;
 
-        for h in self.plan.hooks.iter().filter(|h| h.stage == Stage::Before && h.matches(op)) {
+        for h in self
+            .plan
+            .hooks
+            .iter()
+            .filter(|h| h.stage == Stage::Before && h.matches(op))
+        {
             let f = self.plan.active[&h.plugin].bindings.before[&h.handler].clone();
             let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
             let r = f(tx, op, &mut input);
@@ -333,13 +556,26 @@ impl Inner {
             .hooks
             .iter()
             .filter(|h| h.stage == Stage::Around && h.matches(op))
-            .map(|h| (h.plugin.clone(), self.plan.active[&h.plugin].bindings.around[&h.handler].clone()))
+            .map(|h| {
+                (
+                    h.plugin.clone(),
+                    self.plan.active[&h.plugin].bindings.around[&h.handler].clone(),
+                )
+            })
             .collect();
-        let handler = (owner.clone(), self.plan.active[&owner].bindings.ops[op].clone());
+        let handler = (
+            owner.clone(),
+            self.plan.active[&owner].bindings.ops[op].clone(),
+        );
         let ran_input = input.clone();
         let output = self.run_chain(tx, op, &arounds, &handler, input)?;
 
-        for h in self.plan.hooks.iter().filter(|h| h.stage == Stage::After && h.matches(op)) {
+        for h in self
+            .plan
+            .hooks
+            .iter()
+            .filter(|h| h.stage == Stage::After && h.matches(op))
+        {
             let f = self.plan.active[&h.plugin].bindings.after[&h.handler].clone();
             let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
             let r = f(tx, op, &ran_input, &output);
@@ -347,7 +583,9 @@ impl Inner {
             r?;
         }
         if !decl.output.is_null() {
-            schema::validate(&decl.output, &output).map_err(|e| Error::internal(format!("{op} returned the wrong shape: {}", e.message)))?;
+            schema::validate(&decl.output, &output).map_err(|e| {
+                Error::internal(format!("{op} returned the wrong shape: {}", e.message))
+            })?;
         }
         let mut output = output;
         // Nested calls get the can-list too: a plugin deciding what its caller may do reads it.
@@ -358,7 +596,14 @@ impl Inner {
         Ok(output)
     }
 
-    fn run_chain(&self, tx: &mut Tx, op: &str, arounds: &[(String, AroundFn)], handler: &(String, OpFn), input: Value) -> Result<Value> {
+    fn run_chain(
+        &self,
+        tx: &mut Tx,
+        op: &str,
+        arounds: &[(String, AroundFn)],
+        handler: &(String, OpFn),
+        input: Value,
+    ) -> Result<Value> {
         match arounds.split_first() {
             None => {
                 let saved = std::mem::replace(&mut tx.plugin, handler.0.clone());
@@ -417,11 +662,22 @@ impl Inner {
             _ => {}
         }
         for obj in targets {
-            let Some(id) = obj.get(&a.id).and_then(|v| v.as_str()).map(|s| s.to_string()) else { continue };
+            let Some(id) = obj
+                .get(&a.id)
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+            else {
+                continue;
+            };
             if !cache.contains_key(&id) {
                 let can = match self.grant_for(tx.rd(), tx.who, &a.kind, &id)? {
                     None => vec![],
-                    Some(g) => g.permissions.iter().filter(|p| self.policy.allows(tx.who, p, Some(&g), &self.plan.table)).cloned().collect(),
+                    Some(g) => g
+                        .permissions
+                        .iter()
+                        .filter(|p| self.policy.allows(tx.who, p, Some(&g), &self.plan.table))
+                        .cloned()
+                        .collect(),
                 };
                 cache.insert(id.clone(), can);
             }
@@ -435,12 +691,16 @@ impl Inner {
 struct InFlight<'a>(&'a Inner);
 impl<'a> InFlight<'a> {
     fn enter(inner: &'a Inner) -> Self {
-        inner.inflight.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        inner
+            .inflight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         InFlight(inner)
     }
 }
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        self.0.inflight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.0
+            .inflight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }

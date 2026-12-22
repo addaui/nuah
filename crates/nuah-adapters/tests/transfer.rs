@@ -7,9 +7,23 @@ use serde_json::json;
 fn fill(db: &dyn Db) {
     db.write(&mut |w| {
         for i in 0..1200 {
-            w.put("c", &format!("d{i:04}"), "t", json!({"i": i, "s": (if i % 2 == 0 { "x" } else { "y" }), "o": {"k": null}}), Expect::Any, 7)?;
+            w.put(
+                "c",
+                &format!("d{i:04}"),
+                "t",
+                json!({"i": i, "s": (if i % 2 == 0 { "x" } else { "y" }), "o": {"k": null}}),
+                Expect::Any,
+                7,
+            )?;
         }
-        w.put("_meta", "version:t", "kernel", json!({"version": 3}), Expect::Any, 7)?;
+        w.put(
+            "_meta",
+            "version:t",
+            "kernel",
+            json!({"version": 3}),
+            Expect::Any,
+            7,
+        )?;
         w.delete("c", "d0005", Expect::Any, 8)?;
         w.put("c", "d0006", "t", json!({"again": true}), Expect::Any, 9)?;
         Ok(())
@@ -17,7 +31,26 @@ fn fill(db: &dyn Db) {
     .unwrap();
     for i in 0..30 {
         db.write(&mut |w| {
-            w.append_change(ChangeRecord { seq: 0, at: i, actor: "a".into(), request: format!("r{i}"), correlation: None, via: None, operation: "op".into(), docs: vec![DocRef { collection: "c".into(), id: "d0006".into(), rev: 2, kind: ChangeKind::Updated }], events: vec![Event { kind: "k".into(), audience: Audience::subject("s"), data: json!({"i": i}) }] })?;
+            w.append_change(ChangeRecord {
+                seq: 0,
+                at: i,
+                actor: "a".into(),
+                request: format!("r{i}"),
+                correlation: None,
+                via: None,
+                operation: "op".into(),
+                docs: vec![DocRef {
+                    collection: "c".into(),
+                    id: "d0006".into(),
+                    rev: 2,
+                    kind: ChangeKind::Updated,
+                }],
+                events: vec![Event {
+                    kind: "k".into(),
+                    audience: Audience::subject("s"),
+                    data: json!({"i": i}),
+                }],
+            })?;
             Ok(())
         })
         .unwrap();
@@ -34,7 +67,12 @@ struct Everything {
 }
 
 fn everything(db: &dyn Db) -> Everything {
-    let mut e = Everything { docs: vec![], changes: vec![], latest: 0, oldest: 0 };
+    let mut e = Everything {
+        docs: vec![],
+        changes: vec![],
+        latest: 0,
+        oldest: 0,
+    };
     db.read(&mut |r| {
         e.docs.clear();
         let (mut c, mut i) = (String::new(), String::new());
@@ -66,7 +104,10 @@ fn data_goes_round_between_adapters_unchanged() {
     let a = MemoryDb::new();
     fill(&a);
     let want = everything(&a);
-    assert_eq!(want.latest, 30, "the log was pruned but the numbers were not reused");
+    assert_eq!(
+        want.latest, 30,
+        "the log was pruned but the numbers were not reused"
+    );
     assert_eq!(want.changes.len(), 10);
     let dir = std::env::temp_dir().join(format!("nuah-transfer-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -78,7 +119,21 @@ fn data_goes_round_between_adapters_unchanged() {
     through(&b, &c);
     assert_eq!(everything(&c), want);
     // numbers go on from where they were
-    b.write(&mut |w| w.append_change(ChangeRecord { seq: 0, at: 0, actor: "a".into(), request: "r".into(), correlation: None, via: None, operation: "o".into(), docs: vec![], events: vec![] }).map(|n| assert_eq!(n, 31))).unwrap();
+    b.write(&mut |w| {
+        w.append_change(ChangeRecord {
+            seq: 0,
+            at: 0,
+            actor: "a".into(),
+            request: "r".into(),
+            correlation: None,
+            via: None,
+            operation: "o".into(),
+            docs: vec![],
+            events: vec![],
+        })
+        .map(|n| assert_eq!(n, 31))
+    })
+    .unwrap();
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -101,9 +156,20 @@ fn import_refuses_a_database_that_is_not_empty_and_bad_files() {
     export(&a, &mut buf).unwrap();
     let e = import(&a, &mut std::io::BufReader::new(&buf[..])).unwrap_err();
     assert_eq!(e.category, Category::Invalid);
-    for bad in ["", "not json\n", "{\"nuah_export\":2}\n", "{\"nuah_export\":1,\"latest_change\":0}\n{\"x\":1}\n"] {
+    for bad in [
+        "",
+        "not json\n",
+        "{\"nuah_export\":2}\n",
+        "{\"nuah_export\":1,\"latest_change\":0}\n{\"x\":1}\n",
+    ] {
         let fresh = MemoryDb::new();
-        assert_eq!(import(&fresh, &mut std::io::BufReader::new(bad.as_bytes())).unwrap_err().category, Category::Invalid, "{bad:?}");
+        assert_eq!(
+            import(&fresh, &mut std::io::BufReader::new(bad.as_bytes()))
+                .unwrap_err()
+                .category,
+            Category::Invalid,
+            "{bad:?}"
+        );
     }
 }
 
@@ -115,7 +181,11 @@ fn sqlite_snapshot_is_a_whole_copy_that_opens() {
     fill(&db);
     let copy = dir.join("copy.db");
     db.snapshot(copy.to_str().unwrap()).unwrap();
-    assert_eq!(db.snapshot(copy.to_str().unwrap()).unwrap_err().category, Category::Invalid, "never over an existing file");
+    assert_eq!(
+        db.snapshot(copy.to_str().unwrap()).unwrap_err().category,
+        Category::Invalid,
+        "never over an existing file"
+    );
     let opened = SqliteDb::open(copy.to_str().unwrap()).unwrap();
     assert_eq!(everything(&opened), everything(&db));
     std::fs::remove_dir_all(dir).ok();
@@ -128,8 +198,14 @@ fn a_database_from_a_newer_layout_is_refused() {
     let path = dir.join("n.db");
     drop(SqliteDb::open(path.to_str().unwrap()).unwrap());
     rusqlite_set_version(&path, 99);
-    let e = SqliteDb::open(path.to_str().unwrap()).err().expect("must refuse");
-    assert!(e.message.contains("99") && e.message.contains("newer"), "{}", e.message);
+    let e = SqliteDb::open(path.to_str().unwrap())
+        .err()
+        .expect("must refuse");
+    assert!(
+        e.message.contains("99") && e.message.contains("newer"),
+        "{}",
+        e.message
+    );
     std::fs::remove_dir_all(dir).ok();
 }
 

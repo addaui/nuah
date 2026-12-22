@@ -26,7 +26,11 @@ impl Plugin for AdapterSqlite {
     }
     fn fill(&self, s: &Value) -> Result<Option<PortImpl>> {
         let path = s.get("path").and_then(|p| p.as_str()).unwrap_or(":memory:");
-        let readers = s.get("readers").and_then(|r| r.as_u64()).map(|r| r as usize).unwrap_or_else(crate::sqlite::default_readers);
+        let readers = s
+            .get("readers")
+            .and_then(|r| r.as_u64())
+            .map(|r| r as usize)
+            .unwrap_or_else(crate::sqlite::default_readers);
         let mut db = SqliteDb::open_with(path, readers)?;
         if let Some(dir) = s.get("backup_dir").and_then(|d| d.as_str()) {
             db = db.with_backup_dir(dir);
@@ -47,9 +51,18 @@ impl Plugin for AdapterPostgres {
         })).unwrap()
     }
     fn fill(&self, s: &Value) -> Result<Option<PortImpl>> {
-        let url = s.get("url").and_then(|u| u.as_str()).ok_or_else(|| Error::invalid("url", "the Postgres Adapter needs a url"))?;
+        let url = s
+            .get("url")
+            .and_then(|u| u.as_str())
+            .ok_or_else(|| Error::invalid("url", "the Postgres Adapter needs a url"))?;
         let schema = s.get("schema").and_then(|u| u.as_str());
-        let readers = s.get("readers").and_then(|r| r.as_u64()).map(|r| r as usize).unwrap_or(4);
-        Ok(Some(PortImpl::Db(Arc::new(PgDb::open(url, schema, readers)?))))
+        let readers = s
+            .get("readers")
+            .and_then(|r| r.as_u64())
+            .map(|r| r as usize)
+            .unwrap_or(4);
+        Ok(Some(PortImpl::Db(Arc::new(PgDb::open(
+            url, schema, readers,
+        )?))))
     }
 }

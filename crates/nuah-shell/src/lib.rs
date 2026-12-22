@@ -80,7 +80,11 @@ pub trait Bootstrap {
     /// frees the address for the Core; `None` when the product has no such page (the shell then only prints progress).
     ///
     /// [ADR 0091]: https://docs.addaui.com/nuah/adr/0091-plugins-declare-one-schema-nuah-upgrades-their-data-from-it-and-refuses-changes-that-would-lose-data/
-    fn starting(&self, _ctx: SetupContext, _progress: std::sync::Arc<std::sync::Mutex<Option<nuah_kernel::upgrade::UpgradeProgress>>>) -> Option<Box<dyn FnOnce()>> {
+    fn starting(
+        &self,
+        _ctx: SetupContext,
+        _progress: std::sync::Arc<std::sync::Mutex<Option<nuah_kernel::upgrade::UpgradeProgress>>>,
+    ) -> Option<Box<dyn FnOnce()>> {
         None
     }
 }
@@ -183,12 +187,17 @@ pub fn run(product: impl Product) -> ! {
         Cmd::HashPassword => {
             let mut s = String::new();
             std::io::stdin().read_to_string(&mut s).expect("read stdin");
-            println!("{}", AuthPassword::hash_password(s.trim_end_matches(['\r', '\n'])));
+            println!(
+                "{}",
+                AuthPassword::hash_password(s.trim_end_matches(['\r', '\n']))
+            );
         }
         Cmd::SchemaCheck { released, new } => {
             let read = |p: &PathBuf| -> Value {
-                let text = std::fs::read_to_string(p).unwrap_or_else(|e| die(&format!("cannot read {}: {e}", p.display())));
-                serde_json::from_str(&text).unwrap_or_else(|e| die(&format!("{} is not JSON: {e}", p.display())))
+                let text = std::fs::read_to_string(p)
+                    .unwrap_or_else(|e| die(&format!("cannot read {}: {e}", p.display())));
+                serde_json::from_str(&text)
+                    .unwrap_or_else(|e| die(&format!("{} is not JSON: {e}", p.display())))
             };
             let (text, pass) = schema_check(&read(&released), &read(&new));
             print!("{text}");
@@ -198,9 +207,14 @@ pub fn run(product: impl Product) -> ! {
             use std::io::Write;
             let ok = (|| -> std::io::Result<bool> {
                 let addr = listen.replace("0.0.0.0", "127.0.0.1");
-                let mut c = std::net::TcpStream::connect_timeout(&addr.parse().map_err(|_| std::io::ErrorKind::InvalidInput)?, std::time::Duration::from_secs(3))?;
+                let mut c = std::net::TcpStream::connect_timeout(
+                    &addr.parse().map_err(|_| std::io::ErrorKind::InvalidInput)?,
+                    std::time::Duration::from_secs(3),
+                )?;
                 c.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
-                c.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+                c.write_all(
+                    b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                )?;
                 let mut head = String::new();
                 let _ = c.take(64).read_to_string(&mut head);
                 Ok(head.starts_with("HTTP/1.1 200"))
@@ -208,11 +222,28 @@ pub fn run(product: impl Product) -> ! {
             .unwrap_or(false);
             std::process::exit(if ok { 0 } else { 1 });
         }
-        Cmd::Setup { profile, listen, allow_host, faces } => {
-            let Some(bootstrap) = product.bootstrap() else { die("this product has no setup") };
-            bootstrap.run(context(&product, profile, listen, allow_host, faces, false)).unwrap_or_else(|e| die(&e));
+        Cmd::Setup {
+            profile,
+            listen,
+            allow_host,
+            faces,
+        } => {
+            let Some(bootstrap) = product.bootstrap() else {
+                die("this product has no setup")
+            };
+            bootstrap
+                .run(context(&product, profile, listen, allow_host, faces, false))
+                .unwrap_or_else(|e| die(&e));
         }
-        Cmd::Serve { profile, home, listen, allow_host, secure_cookie, log_level, faces } => {
+        Cmd::Serve {
+            profile,
+            home,
+            listen,
+            allow_host,
+            secure_cookie,
+            log_level,
+            faces,
+        } => {
             let path = identity_path(profile, home.clone());
             if !path.exists() {
                 // No identity file: the product's bootstrap writes one, then this process goes on to run it.
@@ -220,30 +251,76 @@ pub fn run(product: impl Product) -> ! {
                     die(&format!("{} does not exist, and {} has no setup to create it; write the file or run it with --profile", path.display(), product.name()))
                 };
                 eprintln!("no {} found: starting setup", path.display());
-                bootstrap.run(context(&product, path.clone(), listen.clone(), allow_host.clone(), faces.clone(), true)).unwrap_or_else(|e| die(&e));
+                bootstrap
+                    .run(context(
+                        &product,
+                        path.clone(),
+                        listen.clone(),
+                        allow_host.clone(),
+                        faces.clone(),
+                        true,
+                    ))
+                    .unwrap_or_else(|e| die(&e));
             }
-            let flags = ServeFlags { listen, allow_host, secure_cookie, log_level, faces };
-            let store = std::sync::Arc::new(edit::ProfileStore::new(product.name(), product.catalog(), product.starting_point(&home_of(&path)), path.clone()));
+            let flags = ServeFlags {
+                listen,
+                allow_host,
+                secure_cookie,
+                log_level,
+                faces,
+            };
+            let store = std::sync::Arc::new(edit::ProfileStore::new(
+                product.name(),
+                product.catalog(),
+                product.starting_point(&home_of(&path)),
+                path.clone(),
+            ));
             let mut restarted = false;
             loop {
                 // the address the Core will answer on, for the pages shown before it does
-                let listen = flags.listen.clone().or_else(|| read_profile(&path).settings["@nuah/http"]["listen"].as_str().map(String::from));
+                let listen = flags.listen.clone().or_else(|| {
+                    read_profile(&path).settings["@nuah/http"]["listen"]
+                        .as_str()
+                        .map(String::from)
+                });
                 let bootstrap = product.bootstrap();
                 let progress = std::sync::Arc::new(std::sync::Mutex::new(None));
                 let page: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
-                let (shown, printed) = (std::cell::Cell::new(false), std::cell::Cell::new(None::<std::time::Instant>));
+                let (shown, printed) = (
+                    std::cell::Cell::new(false),
+                    std::cell::Cell::new(None::<std::time::Instant>),
+                );
                 let watch = |p: &nuah_kernel::upgrade::UpgradeProgress| {
                     *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
                     if !shown.replace(true) {
                         if let Some(b) = &bootstrap {
-                            *page.borrow_mut() = b.starting(context(&product, path.clone(), listen.clone(), flags.allow_host.clone(), flags.faces.clone(), true), progress.clone());
+                            *page.borrow_mut() = b.starting(
+                                context(
+                                    &product,
+                                    path.clone(),
+                                    listen.clone(),
+                                    flags.allow_host.clone(),
+                                    flags.faces.clone(),
+                                    true,
+                                ),
+                                progress.clone(),
+                            );
                         }
                     }
-                    if p.done == p.total || printed.get().is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2)) {
+                    if p.done == p.total
+                        || printed
+                            .get()
+                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2))
+                    {
                         printed.set(Some(std::time::Instant::now()));
                         match p.phase.as_str() {
-                            "copying" => eprintln!("saving a copy of the database before upgrading"),
-                            phase => eprintln!("{phase} {} ({} of {}): {} of {} done", p.collection, p.collection_number, p.collections, p.done, p.total),
+                            "copying" => {
+                                eprintln!("saving a copy of the database before upgrading")
+                            }
+                            phase => eprintln!(
+                                "{phase} {} ({} of {}): {} of {} done",
+                                p.collection, p.collection_number, p.collections, p.done, p.total
+                            ),
                         }
                     }
                 };
@@ -264,7 +341,9 @@ pub fn run(product: impl Product) -> ! {
                         if std::fs::copy(&bak, &path).is_err() {
                             die("the saved profile does not resolve, and there is no earlier file to go back to");
                         }
-                        eprintln!("the saved profile does not resolve: went back to the earlier file");
+                        eprintln!(
+                            "the saved profile does not resolve: went back to the earlier file"
+                        );
                         restarted = false;
                         continue;
                     }
@@ -273,17 +352,41 @@ pub fn run(product: impl Product) -> ! {
                             eprintln!("{}: {}", p.code, p.message);
                         }
                         // a refused upgrade changed nothing: show the report, and start again if the operator leaves a plugin out
-                        if let Some(refused) = problems.into_iter().find(|p| p.code == "upgrade_refused") {
-                            let Some(bootstrap) = product.bootstrap() else { die("the upgrade was refused; nothing was changed") };
-                            bootstrap.report(context(&product, path.clone(), listen.clone(), flags.allow_host.clone(), flags.faces.clone(), true), refused).unwrap_or_else(|e| die(&e));
+                        if let Some(refused) =
+                            problems.into_iter().find(|p| p.code == "upgrade_refused")
+                        {
+                            let Some(bootstrap) = product.bootstrap() else {
+                                die("the upgrade was refused; nothing was changed")
+                            };
+                            bootstrap
+                                .report(
+                                    context(
+                                        &product,
+                                        path.clone(),
+                                        listen.clone(),
+                                        flags.allow_host.clone(),
+                                        flags.faces.clone(),
+                                        true,
+                                    ),
+                                    refused,
+                                )
+                                .unwrap_or_else(|e| die(&e));
                             continue;
                         }
                         die("the profile does not resolve")
                     }
                 };
                 let source = path.display().to_string();
-                let writable = std::fs::OpenOptions::new().append(true).open(&source).is_ok();
-                core.log(Level::Info, "nuah.shell", "shell.identity", json!({"source": source, "writable": writable}));
+                let writable = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&source)
+                    .is_ok();
+                core.log(
+                    Level::Info,
+                    "nuah.shell",
+                    "shell.identity",
+                    json!({"source": source, "writable": writable}),
+                );
                 if let Some(locked) = file_changed {
                     core.log(Level::Warn, "nuah.shell", "shell.contract_changed", json!({"locked": locked, "now": core.contract_hash(), "hint": "a plugin upgrade changed the API this file was saved against"}));
                 }
@@ -294,7 +397,12 @@ pub fn run(product: impl Product) -> ! {
                 let previous = std::panic::take_hook();
                 std::panic::set_hook(Box::new(move |info| {
                     // Queued, never waited for: a panicking thread must not stall on a slow log. The message can hold data, so only the place is recorded.
-                    for_panics.log(Level::Error, "nuah.shell", "shell.panic", json!({"where": info.location().map(|l| l.to_string())}));
+                    for_panics.log(
+                        Level::Error,
+                        "nuah.shell",
+                        "shell.panic",
+                        json!({"where": info.location().map(|l| l.to_string())}),
+                    );
                     previous(info);
                 }));
                 let again = runtime().block_on(async {
@@ -307,7 +415,16 @@ pub fn run(product: impl Product) -> ! {
                         }
                     }
                 });
-                core.log(Level::Info, "nuah.shell", if again { "shell.restarting" } else { "shell.stopping" }, json!({}));
+                core.log(
+                    Level::Info,
+                    "nuah.shell",
+                    if again {
+                        "shell.restarting"
+                    } else {
+                        "shell.stopping"
+                    },
+                    json!({}),
+                );
                 services.stop();
                 let _ = std::panic::take_hook();
                 if !again {
@@ -316,20 +433,28 @@ pub fn run(product: impl Product) -> ! {
                 restarted = true;
             }
         }
-        Cmd::ResetPassword { name, profile, home } => {
+        Cmd::ResetPassword {
+            name,
+            profile,
+            home,
+        } => {
             let path = identity_path(profile, home);
             if !path.exists() {
                 die(&format!("{} does not exist", path.display()));
             }
             let mut pw = String::new();
-            std::io::stdin().read_to_string(&mut pw).expect("read stdin");
+            std::io::stdin()
+                .read_to_string(&mut pw)
+                .expect("read stdin");
             let pw = pw.trim_end_matches(['\r', '\n']);
-            let core = start_core(&product, &path, &ServeFlags::default(), None, None).unwrap_or_else(|problems| {
-                for p in &problems {
-                    eprintln!("{}: {}", p.code, p.message);
-                }
-                die("the profile does not resolve")
-            }).0;
+            let core = start_core(&product, &path, &ServeFlags::default(), None, None)
+                .unwrap_or_else(|problems| {
+                    for p in &problems {
+                        eprintln!("{}: {}", p.code, p.message);
+                    }
+                    die("the profile does not resolve")
+                })
+                .0;
             reset_password(&core, &name, pw).unwrap_or_else(|e| die(&e));
             eprintln!("password changed for {name}");
         }
@@ -344,15 +469,25 @@ pub fn run(product: impl Product) -> ! {
 /// [ADR 0091]: https://docs.addaui.com/nuah/adr/0091-plugins-declare-one-schema-nuah-upgrades-their-data-from-it-and-refuses-changes-that-would-lose-data/
 pub fn schema_check(released: &Value, new: &Value) -> (String, bool) {
     use nuah_kernel::upgrade::{plan, static_problems, FieldOp, SchemaFile};
-    let parse = |v: &Value, which: &str| SchemaFile::parse(v).map_err(|e| format!("the {which} schema file: {e}\n"));
+    let parse = |v: &Value, which: &str| {
+        SchemaFile::parse(v).map_err(|e| format!("the {which} schema file: {e}\n"))
+    };
     let (old, new) = match (parse(released, "released"), parse(new, "new")) {
         (Ok(o), Ok(n)) => (o, n),
         (Err(e), _) | (_, Err(e)) => return (e, false),
     };
     let mut out = String::new();
     let line = |p: &nuah_kernel::upgrade::UpgradeProblem| {
-        let at = if p.path.is_empty() { p.collection.clone() } else { format!("{} › {}", p.collection, p.path) };
-        let params = if p.params.as_object().is_some_and(|o| !o.is_empty()) { format!(" {}", p.params) } else { String::new() };
+        let at = if p.path.is_empty() {
+            p.collection.clone()
+        } else {
+            format!("{} › {}", p.collection, p.path)
+        };
+        let params = if p.params.as_object().is_some_and(|o| !o.is_empty()) {
+            format!(" {}", p.params)
+        } else {
+            String::new()
+        };
         format!("- {at} — {}{params}: {}\n", p.code, p.message())
     };
     let mut problems = static_problems("", &new);
@@ -360,11 +495,19 @@ pub fn schema_check(released: &Value, new: &Value) -> (String, bool) {
         Ok(pl) => {
             out.push_str(&format!("data version {} → {}\n", old.version, new.version));
             for c in &pl.collections {
-                let head = if c.removed { format!("{}: removed", c.from) } else if c.from != c.to { format!("{} → {}", c.from, c.to) } else { c.to.clone() };
+                let head = if c.removed {
+                    format!("{}: removed", c.from)
+                } else if c.from != c.to {
+                    format!("{} → {}", c.from, c.to)
+                } else {
+                    c.to.clone()
+                };
                 out.push_str(&format!("{head}\n"));
                 for op in &c.ops {
                     out.push_str(&match op {
-                        FieldOp::Rename { from, to } => format!("  rename {} → {}\n", from.join("."), to.join(".")),
+                        FieldOp::Rename { from, to } => {
+                            format!("  rename {} → {}\n", from.join("."), to.join("."))
+                        }
                         FieldOp::Remove(p) => format!("  remove {}\n", p.join(".")),
                         FieldOp::Default(p, v) => format!("  default {} = {v}\n", p.join(".")),
                     });
@@ -398,7 +541,10 @@ pub fn apply_http_flags(profile: &mut Profile, f: HttpFlags) {
     if !profile.enabled.iter().any(|p| p == "@nuah/http") {
         return;
     }
-    let s = profile.settings.entry("@nuah/http".into()).or_insert_with(|| json!({}));
+    let s = profile
+        .settings
+        .entry("@nuah/http".into())
+        .or_insert_with(|| json!({}));
     if !s.is_object() {
         *s = json!({});
     }
@@ -409,7 +555,11 @@ pub fn apply_http_flags(profile: &mut Profile, f: HttpFlags) {
         o.entry("listen").or_insert(json!("127.0.0.1:3000"));
     }
     if !f.hosts.is_empty() {
-        let mut hosts: Vec<Value> = o.get("hosts").and_then(|h| h.as_array()).cloned().unwrap_or_default();
+        let mut hosts: Vec<Value> = o
+            .get("hosts")
+            .and_then(|h| h.as_array())
+            .cloned()
+            .unwrap_or_default();
         hosts.extend(f.hosts.iter().map(|h| json!(h.to_lowercase())));
         o.insert("hosts".into(), json!(hosts));
     }
@@ -433,7 +583,13 @@ struct ServeFlags {
 
 /// Read the file, apply the flags, resolve and start a Core (no services). Also returns the contract the file
 /// was locked to when that differs from the contract now.
-fn start_core(product: &impl Product, path: &std::path::Path, f: &ServeFlags, store: Option<&edit::ProfileStore>, watch: Option<nuah_kernel::upgrade::OnUpgrade>) -> Result<(Core, Option<String>), Vec<nuah_kernel::Problem>> {
+fn start_core(
+    product: &impl Product,
+    path: &std::path::Path,
+    f: &ServeFlags,
+    store: Option<&edit::ProfileStore>,
+    watch: Option<nuah_kernel::upgrade::OnUpgrade>,
+) -> Result<(Core, Option<String>), Vec<nuah_kernel::Problem>> {
     // a plugin this version of the product replaced (renamed or rebuilt) gives way to its successor, settings and grants included, in
     // the saved file too, so the console and the product's settings edit the Profile as it now is
     match edit::move_to_successors(&product.catalog(), path, &product.replaced()) {
@@ -454,20 +610,49 @@ fn start_core(product: &impl Product, path: &std::path::Path, f: &ServeFlags, st
     }
     let mut profile = read_profile(path);
     // The lock is checked against the file as it was saved, before this run's command-line changes.
-    let changed = profile.contract.clone().filter(|c| *c != Core::contract_for(&Distribution { name: product.name().to_string(), catalog: product.catalog(), profile: profile.clone() }));
-    apply_http_flags(&mut profile, HttpFlags { listen: f.listen.clone(), faces_dir: f.faces.clone(), hosts: f.allow_host.clone(), secure_cookie: f.secure_cookie });
+    let changed = profile.contract.clone().filter(|c| {
+        *c != Core::contract_for(&Distribution {
+            name: product.name().to_string(),
+            catalog: product.catalog(),
+            profile: profile.clone(),
+        })
+    });
+    apply_http_flags(
+        &mut profile,
+        HttpFlags {
+            listen: f.listen.clone(),
+            faces_dir: f.faces.clone(),
+            hosts: f.allow_host.clone(),
+            secure_cookie: f.secure_cookie,
+        },
+    );
     if let Some(level) = &f.log_level {
         profile.telemetry.level = Some(level.clone());
     }
-    let listen_at = profile.settings["@nuah/http"]["listen"].as_str().unwrap_or("127.0.0.1:3000").to_string();
+    let listen_at = profile.settings["@nuah/http"]["listen"]
+        .as_str()
+        .unwrap_or("127.0.0.1:3000")
+        .to_string();
     // Who can reach the instance, when the file does not say: what the address suggests. The Resolver then checks every
     // plugin's declared limit against it (ADR 0087), so setup, the console and this start all see the same Problems.
-    let from_address = profile.enabled.iter().any(|p| p == "@nuah/http").then(|| nuah_kernel::Reach::of_listen(&listen_at));
+    let from_address = profile
+        .enabled
+        .iter()
+        .any(|p| p == "@nuah/http")
+        .then(|| nuah_kernel::Reach::of_listen(&listen_at));
     if let Some(s) = store {
         s.set_default_reach(from_address);
     }
     profile.reach = profile.reach.or(from_address);
-    Core::start_watched(&Distribution { name: product.name().to_string(), catalog: product.catalog(), profile }, watch).map(|c| {
+    Core::start_watched(
+        &Distribution {
+            name: product.name().to_string(),
+            catalog: product.catalog(),
+            profile,
+        },
+        watch,
+    )
+    .map(|c| {
         c.set_about(product.about());
         (c, changed)
     })
@@ -481,19 +666,33 @@ pub fn components_from_lock(lock: &str, wanted: &[(&str, &str)]) -> serde_json::
     for (shown, krate) in wanted {
         let mut found: Option<(String, Option<String>)> = None;
         for block in lock.split("[[package]]") {
-            let field = |k: &str| block.lines().find_map(|l| l.trim().strip_prefix(&format!("{k} = \"")).and_then(|r| r.strip_suffix('"')).map(String::from));
+            let field = |k: &str| {
+                block.lines().find_map(|l| {
+                    l.trim()
+                        .strip_prefix(&format!("{k} = \""))
+                        .and_then(|r| r.strip_suffix('"'))
+                        .map(String::from)
+                })
+            };
             if field("name").as_deref() != Some(*krate) {
                 continue;
             }
             let version = field("version").unwrap_or_default();
-            found = Some(match field("source").and_then(|s| s.strip_prefix("git+").map(String::from)) {
-                Some(src) => {
-                    let (url, commit) = src.split_once('#').map(|(u, c)| (u.to_string(), Some(c.to_string()))).unwrap_or((src.clone(), None));
-                    let tag = url.split_once("tag=").map(|(_, t)| t.split('&').next().unwrap_or(t).to_string());
-                    (tag.unwrap_or(version), commit)
-                }
-                None => (version, None),
-            });
+            found = Some(
+                match field("source").and_then(|s| s.strip_prefix("git+").map(String::from)) {
+                    Some(src) => {
+                        let (url, commit) = src
+                            .split_once('#')
+                            .map(|(u, c)| (u.to_string(), Some(c.to_string())))
+                            .unwrap_or((src.clone(), None));
+                        let tag = url
+                            .split_once("tag=")
+                            .map(|(_, t)| t.split('&').next().unwrap_or(t).to_string());
+                        (tag.unwrap_or(version), commit)
+                    }
+                    None => (version, None),
+                },
+            );
             break;
         }
         if let Some((version, commit)) = found {
@@ -504,30 +703,77 @@ pub fn components_from_lock(lock: &str, wanted: &[(&str, &str)]) -> serde_json::
 }
 
 fn home_of(identity_file: &std::path::Path) -> PathBuf {
-    std::fs::canonicalize(identity_file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."))).unwrap_or_else(|_| PathBuf::from("."))
+    std::fs::canonicalize(
+        identity_file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new(".")),
+    )
+    .unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// Find the account by login name and give it a new password, as a built-in administrator.
 pub fn reset_password(core: &Core, name: &str, password: &str) -> Result<(), String> {
     let admin = nuah_kernel::Identity::new("shell-recovery", "Recovery", &["admin"]);
-    let list = core.call_as(&admin, "auth.account.list", json!({}), None).map_err(|e| match e.category {
-        nuah_kernel::Category::NotFound | nuah_kernel::Category::Unsupported => "this instance's auth plugin has no account management (auth.account.*)".to_string(),
-        _ => e.message,
-    })?;
+    let list = core
+        .call_as(&admin, "auth.account.list", json!({}), None)
+        .map_err(|e| match e.category {
+            nuah_kernel::Category::NotFound | nuah_kernel::Category::Unsupported => {
+                "this instance's auth plugin has no account management (auth.account.*)".to_string()
+            }
+            _ => e.message,
+        })?;
     let want = name.trim().to_lowercase();
-    let subject = list.output["accounts"].as_array().into_iter().flatten().find(|a| a["username"].as_str().is_some_and(|n| n.to_lowercase() == want)).and_then(|a| a["subject"].as_str()).map(String::from).ok_or_else(|| format!("no account with the username {name}"))?;
-    core.call_as(&admin, "auth.account.set_password", json!({"subject": subject, "password": password}), None).map(|_| ()).map_err(|e| e.message)
+    let subject = list.output["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|a| {
+            a["username"]
+                .as_str()
+                .is_some_and(|n| n.to_lowercase() == want)
+        })
+        .and_then(|a| a["subject"].as_str())
+        .map(String::from)
+        .ok_or_else(|| format!("no account with the username {name}"))?;
+    core.call_as(
+        &admin,
+        "auth.account.set_password",
+        json!({"subject": subject, "password": password}),
+        None,
+    )
+    .map(|_| ())
+    .map_err(|e| e.message)
 }
 
-fn context(product: &impl Product, identity_file: PathBuf, listen: Option<String>, allow_hosts: Vec<String>, faces: Option<PathBuf>, until_saved: bool) -> SetupContext {
+fn context(
+    product: &impl Product,
+    identity_file: PathBuf,
+    listen: Option<String>,
+    allow_hosts: Vec<String>,
+    faces: Option<PathBuf>,
+    until_saved: bool,
+) -> SetupContext {
     let home = home_of(&identity_file);
-    SetupContext { product: product.name().into(), catalog: product.catalog(), starting_point: product.starting_point(&home), identity_file, listen, allow_hosts, faces_dir: faces.unwrap_or_else(|| PathBuf::from("faces")), until_saved }
+    SetupContext {
+        product: product.name().into(),
+        catalog: product.catalog(),
+        starting_point: product.starting_point(&home),
+        identity_file,
+        listen,
+        allow_hosts,
+        faces_dir: faces.unwrap_or_else(|| PathBuf::from("faces")),
+        until_saved,
+    }
 }
 
 fn read_profile(path: &std::path::Path) -> Profile {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| die(&format!("cannot read {}: {e}", path.display())));
-    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| die(&format!("{} is not JSON: {e}", path.display())));
-    nuah_kernel::setup::profile_from_json(&v).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())))
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| die(&format!("cannot read {}: {e}", path.display())));
+    let v: Value = serde_json::from_str(&text)
+        .unwrap_or_else(|e| die(&format!("{} is not JSON: {e}", path.display())));
+    nuah_kernel::setup::profile_from_json(&v)
+        .unwrap_or_else(|e| die(&format!("{}: {e}", path.display())))
 }
 
 /// The identity file: the one named with `--profile`, else `nuah.json` in `--home` (or the working directory).
@@ -536,7 +782,10 @@ pub fn identity_path(profile: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf
 }
 
 fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime")
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime")
 }
 
 /// Resolves on Ctrl-C everywhere, and on SIGTERM on Unix (what `docker stop` and systemd send).

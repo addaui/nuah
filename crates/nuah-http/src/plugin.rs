@@ -70,7 +70,8 @@ impl Plugin for Http {
         let routes = self.routes.clone();
         let core = ctx.core;
         let log = core.clone();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::result::Result<std::net::SocketAddr, String>>();
+        let (ready_tx, ready_rx) =
+            std::sync::mpsc::channel::<std::result::Result<std::net::SocketAddr, String>>();
         let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
         let thread = std::thread::Builder::new()
             .name("nuah-http".into())
@@ -105,8 +106,16 @@ impl Plugin for Http {
             .map_err(|e| Error::internal(format!("cannot start the http thread: {e}")))?;
         match ready_rx.recv() {
             Ok(Ok(addr)) => {
-                log.log(Level::Info, "@nuah/http", "http.listening", json!({"addr": addr.to_string()}));
-                Ok(Some(Box::new(Running { stop: stop_tx, thread })))
+                log.log(
+                    Level::Info,
+                    "@nuah/http",
+                    "http.listening",
+                    json!({"addr": addr.to_string()}),
+                );
+                Ok(Some(Box::new(Running {
+                    stop: stop_tx,
+                    thread,
+                })))
             }
             Ok(Err(msg)) => {
                 let _ = thread.join();

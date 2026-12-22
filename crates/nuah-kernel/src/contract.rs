@@ -41,10 +41,12 @@ pub fn openapi(describe: &Value) -> Value {
     for o in &ops(describe) {
         let name = o["name"].as_str().unwrap_or("");
         let command = o["kind"] == "command";
-        let mut params = vec![json!({"name": "X-Nuah-Face", "in": "header", "required": true, "schema": {"type": "string"},
+        let mut params = vec![
+            json!({"name": "X-Nuah-Face", "in": "header", "required": true, "schema": {"type": "string"},
             "description": "Which face is calling, for example web, cli or agent."}),
             json!({"name": "X-Nuah-Contract", "in": "header", "required": false, "schema": {"type": "string"},
-            "description": "The contract hash this client was built for; a mismatch is an incompatible error."})];
+            "description": "The contract hash this client was built for; a mismatch is an incompatible error."}),
+        ];
         if command {
             params.push(json!({"name": "Idempotency-Key", "in": "header", "required": false, "schema": {"type": "string"},
                 "description": "Repeating a call with the same key and input returns the first answer instead of doing the work twice."}));
@@ -110,9 +112,15 @@ pub fn tool_definitions(describe: &Value) -> Value {
 // ---------- TypeScript ----------
 
 fn ts_type(s: &Value) -> String {
-    let Some(o) = s.as_object() else { return "unknown".into() };
+    let Some(o) = s.as_object() else {
+        return "unknown".into();
+    };
     if let Some(options) = o.get("enum").and_then(|e| e.as_array()) {
-        return options.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" | ");
+        return options
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(" | ");
     }
     let one = |t: &str| -> String {
         match t {
@@ -120,19 +128,43 @@ fn ts_type(s: &Value) -> String {
             "integer" | "number" => "number".into(),
             "boolean" => "boolean".into(),
             "null" => "null".into(),
-            "array" => format!("{}[]", o.get("items").map(|i| paren(ts_type(i))).unwrap_or_else(|| "unknown".into())),
+            "array" => format!(
+                "{}[]",
+                o.get("items")
+                    .map(|i| paren(ts_type(i)))
+                    .unwrap_or_else(|| "unknown".into())
+            ),
             "object" => match o.get("properties").and_then(|p| p.as_object()) {
                 Some(props) => {
-                    let required: Vec<&str> = o.get("required").and_then(|r| r.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+                    let required: Vec<&str> = o
+                        .get("required")
+                        .and_then(|r| r.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                        .unwrap_or_default();
                     let fields: Vec<String> = props
                         .iter()
-                        .map(|(k, v)| format!("{}{}: {}", json!(k), if required.contains(&k.as_str()) { "" } else { "?" }, ts_type(v)))
+                        .map(|(k, v)| {
+                            format!(
+                                "{}{}: {}",
+                                json!(k),
+                                if required.contains(&k.as_str()) {
+                                    ""
+                                } else {
+                                    "?"
+                                },
+                                ts_type(v)
+                            )
+                        })
                         .collect();
                     let mut members = fields;
                     if o.get("additionalProperties") != Some(&json!(false)) {
                         members.push("[key: string]: unknown".into());
                     }
-                    if members.is_empty() { "{}".into() } else { format!("{{ {} }}", members.join("; ")) }
+                    if members.is_empty() {
+                        "{}".into()
+                    } else {
+                        format!("{{ {} }}", members.join("; "))
+                    }
                 }
                 None => "Record<string, unknown>".into(),
             },
@@ -141,13 +173,22 @@ fn ts_type(s: &Value) -> String {
     };
     match o.get("type") {
         Some(Value::String(t)) => one(t),
-        Some(Value::Array(ts)) => ts.iter().filter_map(|t| t.as_str()).map(one).collect::<Vec<_>>().join(" | "),
+        Some(Value::Array(ts)) => ts
+            .iter()
+            .filter_map(|t| t.as_str())
+            .map(one)
+            .collect::<Vec<_>>()
+            .join(" | "),
         _ => "unknown".into(),
     }
 }
 
 fn paren(t: String) -> String {
-    if t.contains(" | ") { format!("({t})") } else { t }
+    if t.contains(" | ") {
+        format!("({t})")
+    } else {
+        t
+    }
 }
 
 pub(crate) fn camel(name: &str) -> String {
@@ -171,16 +212,41 @@ pub(crate) fn camel(name: &str) -> String {
 pub fn typescript(describe: &Value) -> String {
     let list = ops(describe);
     let mut s = String::new();
-    let clean = |v: &Value| v.as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.').collect::<String>();
-    s.push_str(&format!("// Generated from the `{}` profile, contract {}. Do not edit.\n\n", clean(&describe["profile"]), clean(&describe["contract"])));
+    let clean = |v: &Value| {
+        v.as_str()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+            .collect::<String>()
+    };
+    s.push_str(&format!(
+        "// Generated from the `{}` profile, contract {}. Do not edit.\n\n",
+        clean(&describe["profile"]),
+        clean(&describe["contract"])
+    ));
     s.push_str("export interface Ops {\n");
     for o in list.iter() {
-        s.push_str(&format!("  /** {} */\n  {}: {};\n", o["description"].as_str().unwrap_or("").replace("*/", "* /"), json!(o["name"]), ts_type(&object_schema(&o["input"]))));
+        s.push_str(&format!(
+            "  /** {} */\n  {}: {};\n",
+            o["description"].as_str().unwrap_or("").replace("*/", "* /"),
+            json!(o["name"]),
+            ts_type(&object_schema(&o["input"]))
+        ));
     }
     s.push_str("}\n\n");
-    s.push_str(&format!("export const CONTRACT = {};\n", json!(clean(&describe["contract"]))));
+    s.push_str(&format!(
+        "export const CONTRACT = {};\n",
+        json!(clean(&describe["contract"]))
+    ));
     s.push_str("export const commands = [");
-    s.push_str(&list.iter().filter(|o| o["kind"] == "command").map(|o| o["name"].to_string()).collect::<Vec<_>>().join(", "));
+    s.push_str(
+        &list
+            .iter()
+            .filter(|o| o["kind"] == "command")
+            .map(|o| o["name"].to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
     s.push_str("] as const;\n\n");
     s.push_str(
         r#"export class NuahError extends Error {
@@ -208,7 +274,13 @@ export class NuahClient {
         if ["call", "constructor", "base", "token", "face"].contains(&method.as_str()) {
             continue; // reachable through call("...") only
         }
-        s.push_str(&format!("\n  /** {} */\n  {}(input: Ops[{}]) {{ return this.call({}, input); }}\n", o["description"].as_str().unwrap_or("").replace("*/", "* /"), method, json!(name), json!(name)));
+        s.push_str(&format!(
+            "\n  /** {} */\n  {}(input: Ops[{}]) {{ return this.call({}, input); }}\n",
+            o["description"].as_str().unwrap_or("").replace("*/", "* /"),
+            method,
+            json!(name),
+            json!(name)
+        ));
     }
     s.push_str("}\n");
     s
@@ -222,19 +294,25 @@ export class NuahClient {
 pub fn input_from_args(schema: &Value, args: &[String]) -> Result<Value, String> {
     if let [one] = args {
         if one.trim_start().starts_with('{') {
-            return serde_json::from_str(one).map_err(|e| format!("the JSON input is not valid: {e}"));
+            return serde_json::from_str(one)
+                .map_err(|e| format!("the JSON input is not valid: {e}"));
         }
     }
     let props = schema.get("properties").and_then(|p| p.as_object());
     let mut out = Map::new();
     for a in args {
         let Some(eq) = a.find('=') else {
-            return Err(format!("`{a}` is not key=value (use key:=<json> for non-text values)"));
+            return Err(format!(
+                "`{a}` is not key=value (use key:=<json> for non-text values)"
+            ));
         };
         let (mut k, raw) = (&a[..eq], &a[eq + 1..]);
         if let Some(stripped) = k.strip_suffix(':') {
             k = stripped;
-            out.insert(k.to_string(), serde_json::from_str(raw).map_err(|e| format!("{k}: not valid JSON ({e})"))?);
+            out.insert(
+                k.to_string(),
+                serde_json::from_str(raw).map_err(|e| format!("{k}: not valid JSON ({e})"))?,
+            );
             continue;
         }
         let prop = props.and_then(|p| p.get(k));
@@ -242,7 +320,13 @@ pub fn input_from_args(schema: &Value, args: &[String]) -> Result<Value, String>
             Some(Value::String(t)) => vec![t.as_str()],
             Some(Value::Array(a)) => a.iter().filter_map(|t| t.as_str()).collect(),
             // no type: an enum decides (all strings, or JSON values), otherwise text
-            _ if prop.and_then(|p| p.get("enum")).and_then(|e| e.as_array()).is_some_and(|e| e.iter().any(|v| !v.is_string())) => vec![],
+            _ if prop
+                .and_then(|p| p.get("enum"))
+                .and_then(|e| e.as_array())
+                .is_some_and(|e| e.iter().any(|v| !v.is_string())) =>
+            {
+                vec![]
+            }
             _ => vec!["string"],
         };
         let v = if raw == "null" && types.contains(&"null") {
@@ -250,9 +334,15 @@ pub fn input_from_args(schema: &Value, args: &[String]) -> Result<Value, String>
         } else if types.contains(&"string") {
             Value::String(raw.to_string())
         } else if types.contains(&"integer") {
-            json!(raw.parse::<i64>().map_err(|_| format!("{k}: `{raw}` is not a whole number"))?)
+            json!(raw
+                .parse::<i64>()
+                .map_err(|_| format!("{k}: `{raw}` is not a whole number"))?)
         } else if types.contains(&"number") {
-            json!(raw.parse::<f64>().ok().filter(|f| f.is_finite()).ok_or_else(|| format!("{k}: `{raw}` is not a number"))?)
+            json!(raw
+                .parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .ok_or_else(|| format!("{k}: `{raw}` is not a number"))?)
         } else if types.contains(&"boolean") {
             match raw {
                 "true" | "yes" | "1" => json!(true),
@@ -260,7 +350,8 @@ pub fn input_from_args(schema: &Value, args: &[String]) -> Result<Value, String>
                 _ => return Err(format!("{k}: `{raw}` is not true or false")),
             }
         } else {
-            serde_json::from_str(raw).map_err(|e| format!("{k}: expected JSON ({e}); write it as {k}:=<json>"))?
+            serde_json::from_str(raw)
+                .map_err(|e| format!("{k}: expected JSON ({e}); write it as {k}:=<json>"))?
         };
         out.insert(k.to_string(), v);
     }
@@ -269,19 +360,32 @@ pub fn input_from_args(schema: &Value, args: &[String]) -> Result<Value, String>
 
 /// One line per property of an operation's input, for `help`.
 pub fn describe_input(schema: &Value) -> Vec<String> {
-    let required: Vec<&str> = schema.get("required").and_then(|r| r.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(|r| r.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
     schema
         .get("properties")
         .and_then(|p| p.as_object())
         .map(|props| {
             props
                 .iter()
-                .map(|(k, v)| format!("{k}{}  {}", if required.contains(&k.as_str()) { " (required)" } else { "" }, ts_type(v)))
+                .map(|(k, v)| {
+                    format!(
+                        "{k}{}  {}",
+                        if required.contains(&k.as_str()) {
+                            " (required)"
+                        } else {
+                            ""
+                        },
+                        ts_type(v)
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default()
 }
-
 
 /// Compare what plugins put into Slots (from `describe`) with what a Face says it offers
 /// (`slots.json`: `{"face": "web", "slots": {"project.actions": {"context": ["project"], "results": ["none", "download"]}}}`).
@@ -291,32 +395,56 @@ pub fn describe_input(schema: &Value) -> Vec<String> {
 /// [ADR 0016]: https://docs.addaui.com/nuah/adr/0016-slot-items-are-declared-in-manifests-listed-by-describe-and-checked-against-each-face/
 pub fn slot_warnings(describe: &Value, declaration: &Value) -> Vec<String> {
     let face = declaration["face"].as_str().unwrap_or("this face");
-    let offered = declaration["slots"].as_object().cloned().unwrap_or_default();
+    let offered = declaration["slots"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     let mut out = vec![];
     for item in describe["slots"].as_array().cloned().unwrap_or_default() {
-        let (slot, id) = (item["slot"].as_str().unwrap_or("?"), item["id"].as_str().unwrap_or("?"));
+        let (slot, id) = (
+            item["slot"].as_str().unwrap_or("?"),
+            item["id"].as_str().unwrap_or("?"),
+        );
         let Some(decl) = offered.get(slot) else {
-            out.push(format!("{id} fills the slot {slot}, which {face} does not offer"));
+            out.push(format!(
+                "{id} fills the slot {slot}, which {face} does not offer"
+            ));
             continue;
         };
-        let context: Vec<&str> = decl["context"].as_array().map(|c| c.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-        let mut refs: Vec<&str> = item["args"].as_object().map(|a| a.values().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+        let context: Vec<&str> = decl["context"]
+            .as_array()
+            .map(|c| c.iter().filter_map(|x| x.as_str()).collect())
+            .unwrap_or_default();
+        let mut refs: Vec<&str> = item["args"]
+            .as_object()
+            .map(|a| a.values().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
         refs.extend(item["file"].as_str());
         for r in refs {
             // `$project.id`, or a file template such as `$project.name.json`: the name is the first word.
             let mut rest = r;
             while let Some(at) = rest.find('$') {
-                let name: String = rest[at + 1..].chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_').collect();
+                let name: String = rest[at + 1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+                    .collect();
                 if !context.contains(&name.as_str()) {
-                    out.push(format!("{id} reads ${name}, which the slot {slot} of {face} does not provide"));
+                    out.push(format!(
+                        "{id} reads ${name}, which the slot {slot} of {face} does not provide"
+                    ));
                 }
                 rest = &rest[at + 1..];
             }
         }
         let result = item["result"].as_str().unwrap_or("none");
-        let handles: Vec<&str> = decl["results"].as_array().map(|c| c.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        let handles: Vec<&str> = decl["results"]
+            .as_array()
+            .map(|c| c.iter().filter_map(|x| x.as_str()).collect())
+            .unwrap_or_default();
         if !handles.contains(&result) {
-            out.push(format!("{id} returns {result}, which {face} cannot handle in the slot {slot}"));
+            out.push(format!(
+                "{id} returns {result}, which {face} cannot handle in the slot {slot}"
+            ));
         }
     }
     out
@@ -340,12 +468,24 @@ mod tests {
     fn openapi_has_one_path_per_allowed_op_and_marks_idempotency() {
         let o = openapi(&sample());
         let paths = o["paths"].as_object().unwrap();
-        assert!(paths.contains_key("/link/call/tasks.create") && paths.contains_key("/link/call/tasks.list") && !paths.contains_key("/link/call/admin.wipe"));
+        assert!(
+            paths.contains_key("/link/call/tasks.create")
+                && paths.contains_key("/link/call/tasks.list")
+                && !paths.contains_key("/link/call/admin.wipe")
+        );
         let create = &paths["/link/call/tasks.create"]["post"];
         assert_eq!(create["x-permission"], "tasks.write");
         assert_eq!(create["x-reasons"], json!(["tasks.stale"]));
-        assert!(create["parameters"].as_array().unwrap().iter().any(|p| p["name"] == "Idempotency-Key"));
-        assert!(!paths["/link/call/tasks.list"]["post"]["parameters"].as_array().unwrap().iter().any(|p| p["name"] == "Idempotency-Key"));
+        assert!(create["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "Idempotency-Key"));
+        assert!(!paths["/link/call/tasks.list"]["post"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "Idempotency-Key"));
     }
 
     #[test]
@@ -356,9 +496,15 @@ mod tests {
         assert!(ts.contains(r#""tags"?: string[]"#), "{ts}");
         assert!(ts.contains(r#""status"?: "a" | "b""#), "{ts}");
         assert!(ts.contains(r#""due"?: string | null"#), "{ts}");
-        assert!(ts.contains("tasksCreate(input: Ops[\"tasks.create\"])"), "{ts}");
+        assert!(
+            ts.contains("tasksCreate(input: Ops[\"tasks.create\"])"),
+            "{ts}"
+        );
         assert!(!ts.contains("adminWipe"));
-        assert!(ts.contains(r#"export const commands = ["tasks.create"] as const"#), "{ts}");
+        assert!(
+            ts.contains(r#"export const commands = ["tasks.create"] as const"#),
+            "{ts}"
+        );
         assert!(ts.contains(r#"export const CONTRACT = "h1""#), "{ts}");
     }
 
@@ -368,7 +514,10 @@ mod tests {
             "a.b": {"kind": "query", "permission": "p", "description": "", "plugin": "a", "input": {"type": "object", "properties": {}}},
             "x.call": {"kind": "query", "permission": "p", "description": "", "plugin": "x", "input": {}}}});
         let ts = typescript(&d);
-        assert!(ts.contains("[key: string]: unknown }") && !ts.contains("{ ;"), "{ts}");
+        assert!(
+            ts.contains("[key: string]: unknown }") && !ts.contains("{ ;"),
+            "{ts}"
+        );
         assert!(!ts.contains("\nb"), "newline must not reach the comment");
         assert!(ts.contains("xCall(") && !ts.contains("  call(input"));
     }
@@ -386,11 +535,25 @@ mod tests {
     fn cli_words_become_typed_input() {
         let schema = &sample()["operations"]["tasks.create"]["input"];
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let v = input_from_args(schema, &args(&["title=7", "priority=3", "tags:=[\"a\",\"b\"]", "due=null"])).unwrap();
-        assert_eq!(v, json!({"title": "7", "priority": 3, "tags": ["a", "b"], "due": null}));
-        assert!(input_from_args(schema, &args(&["priority=high"])).unwrap_err().contains("whole number"));
-        assert!(input_from_args(schema, &args(&["oops"])).unwrap_err().contains("key=value"));
-        assert_eq!(input_from_args(schema, &args(&[r#"{"title":"x"}"#])).unwrap(), json!({"title": "x"}));
+        let v = input_from_args(
+            schema,
+            &args(&["title=7", "priority=3", "tags:=[\"a\",\"b\"]", "due=null"]),
+        )
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({"title": "7", "priority": 3, "tags": ["a", "b"], "due": null})
+        );
+        assert!(input_from_args(schema, &args(&["priority=high"]))
+            .unwrap_err()
+            .contains("whole number"));
+        assert!(input_from_args(schema, &args(&["oops"]))
+            .unwrap_err()
+            .contains("key=value"));
+        assert_eq!(
+            input_from_args(schema, &args(&[r#"{"title":"x"}"#])).unwrap(),
+            json!({"title": "x"})
+        );
         assert!(describe_input(schema).contains(&"title (required)  string".to_string()));
     }
 
@@ -405,10 +568,14 @@ mod tests {
         let face = json!({"face": "web", "slots": {"project.actions": {"context": ["project"], "results": ["none", "download"]}}});
         let w = slot_warnings(&describe, &face);
         assert_eq!(w.len(), 2, "{w:#?}");
-        assert!(w.iter().any(|m| m.contains("x.one") && m.contains("does not offer")));
+        assert!(w
+            .iter()
+            .any(|m| m.contains("x.one") && m.contains("does not offer")));
         assert!(w.iter().any(|m| m.contains("x.two") && m.contains("$task")));
         assert!(slot_warnings(&json!({"slots": []}), &face).is_empty());
         let no_download = json!({"face": "web", "slots": {"project.actions": {"context": ["project"], "results": ["none"]}}});
-        assert!(slot_warnings(&describe, &no_download).iter().any(|m| m.contains("cannot handle")));
+        assert!(slot_warnings(&describe, &no_download)
+            .iter()
+            .any(|m| m.contains("cannot handle")));
     }
 }

@@ -97,18 +97,52 @@ impl From<ProfileFile> for Profile {
                 grants.insert(id, e.grants);
             }
         }
-        Profile { name: f.name, contract: f.contract, enabled, bindings: f.bindings, settings, grants, permissions: f.permissions, telemetry: f.telemetry, reach: f.reach, accepted_risks: f.accepted_risks }
+        Profile {
+            name: f.name,
+            contract: f.contract,
+            enabled,
+            bindings: f.bindings,
+            settings,
+            grants,
+            permissions: f.permissions,
+            telemetry: f.telemetry,
+            reach: f.reach,
+            accepted_risks: f.accepted_risks,
+        }
     }
 }
 
 impl From<Profile> for ProfileFile {
     fn from(p: Profile) -> ProfileFile {
-        let ids: std::collections::BTreeSet<&String> = p.enabled.iter().chain(p.settings.keys()).chain(p.grants.keys()).collect();
+        let ids: std::collections::BTreeSet<&String> = p
+            .enabled
+            .iter()
+            .chain(p.settings.keys())
+            .chain(p.grants.keys())
+            .collect();
         let plugins = ids
             .into_iter()
-            .map(|id| (id.clone(), EntryFile { enabled: p.enabled.contains(id), grants: p.grants.get(id).cloned().unwrap_or_default(), settings: p.settings.get(id).cloned().unwrap_or(Value::Null) }))
+            .map(|id| {
+                (
+                    id.clone(),
+                    EntryFile {
+                        enabled: p.enabled.contains(id),
+                        grants: p.grants.get(id).cloned().unwrap_or_default(),
+                        settings: p.settings.get(id).cloned().unwrap_or(Value::Null),
+                    },
+                )
+            })
             .collect();
-        ProfileFile { name: p.name, contract: p.contract, plugins, bindings: p.bindings, permissions: p.permissions, telemetry: p.telemetry, reach: p.reach, accepted_risks: p.accepted_risks }
+        ProfileFile {
+            name: p.name,
+            contract: p.contract,
+            plugins,
+            bindings: p.bindings,
+            permissions: p.permissions,
+            telemetry: p.telemetry,
+            reach: p.reach,
+            accepted_risks: p.accepted_risks,
+        }
     }
 }
 
@@ -134,7 +168,12 @@ pub struct Problem {
 }
 
 fn problem(code: &str, plugins: &[&str], message: String) -> Problem {
-    Problem { code: code.into(), plugins: plugins.iter().map(|p| p.to_string()).collect(), message, details: Value::Null }
+    Problem {
+        code: code.into(),
+        plugins: plugins.iter().map(|p| p.to_string()).collect(),
+        message,
+        details: Value::Null,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -211,7 +250,11 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             ps.push(problem("bad_plugin_id", &[&id], format!("the plugin id {id} must look like @scope/name (lower case letters, digits and hyphens)")));
         }
         if catalog.insert(id.clone(), pl.clone()).is_some() {
-            ps.push(problem("duplicate_plugin", &[&id], format!("two plugins in the catalog are called {id}")));
+            ps.push(problem(
+                "duplicate_plugin",
+                &[&id],
+                format!("two plugins in the catalog are called {id}"),
+            ));
         }
     }
 
@@ -223,7 +266,11 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             continue;
         }
         match catalog.get(id) {
-            None => ps.push(problem("unknown_plugin", &[id], format!("the profile enables {id}, which is not in the catalog"))),
+            None => ps.push(problem(
+                "unknown_plugin",
+                &[id],
+                format!("the profile enables {id}, which is not in the catalog"),
+            )),
             Some(pl) => {
                 let mut m = pl.manifest();
                 normalize(&mut m);
@@ -253,22 +300,46 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     for (id, _, m) in &enabled {
         for ns in &m.namespaces {
             if let Some(other) = ns_owner.insert(ns.clone(), id.clone()) {
-                ps.push(problem("namespace_clash", &[&other, id], format!("{other} and {id} both claim the namespace {ns}")));
+                ps.push(problem(
+                    "namespace_clash",
+                    &[&other, id],
+                    format!("{other} and {id} both claim the namespace {ns}"),
+                ));
             }
         }
         for c in &m.data.collections {
             if let Some(other) = coll_owner.insert(c.clone(), id.clone()) {
-                ps.push(problem("collection_clash", &[&other, id], format!("{other} and {id} both own the collection {c}")));
+                ps.push(problem(
+                    "collection_clash",
+                    &[&other, id],
+                    format!("{other} and {id} both own the collection {c}"),
+                ));
             }
             if c.starts_with('_') {
-                ps.push(problem("reserved_name", &[id], format!("{id}: collections starting with _ belong to the kernel ({c})")));
+                ps.push(problem(
+                    "reserved_name",
+                    &[id],
+                    format!("{id}: collections starting with _ belong to the kernel ({c})"),
+                ));
             }
         }
         if !m.data.collections.is_empty() && m.data.schema.is_none() {
-            ps.push(problem("schema_missing", &[id], format!("{id} owns collections ({}) but has no schema file (`data.schema`)", m.data.collections.join(", "))));
+            ps.push(problem(
+                "schema_missing",
+                &[id],
+                format!(
+                    "{id} owns collections ({}) but has no schema file (`data.schema`)",
+                    m.data.collections.join(", ")
+                ),
+            ));
         }
         // the name rules inside the plugin's schema file (ADR 0091)
-        if let Some(file) = m.data.schema.as_ref().and_then(|s| crate::upgrade::SchemaFile::parse(s).ok()) {
+        if let Some(file) = m
+            .data
+            .schema
+            .as_ref()
+            .and_then(|s| crate::upgrade::SchemaFile::parse(s).ok())
+        {
             for u in crate::upgrade::static_problems(id, &file) {
                 ps.push(problem(&u.code, &[id], format!("{id}: {}", u.message())));
             }
@@ -289,11 +360,22 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             || !m.defines.extension_points.is_empty()
             || !m.slots.is_empty();
         if needs_ns && m.namespaces.is_empty() {
-            ps.push(problem("no_namespace", &[id], format!("{id} contributes names but declares no namespace")));
+            ps.push(problem(
+                "no_namespace",
+                &[id],
+                format!("{id} contributes names but declares no namespace"),
+            ));
         }
         let own = |what: &str, name: &str, ps: &mut Vec<Problem>| {
             if !m.owns_name(name) {
-                ps.push(problem("name_outside_namespace", &[id], format!("{id}: {what} {name} is not under one of its namespaces {:?}", m.namespaces)));
+                ps.push(problem(
+                    "name_outside_namespace",
+                    &[id],
+                    format!(
+                        "{id}: {what} {name} is not under one of its namespaces {:?}",
+                        m.namespaces
+                    ),
+                ));
             }
         };
         for c in &m.data.collections {
@@ -302,19 +384,31 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
         for n in m.operations.keys() {
             own("operation", n, &mut ps);
             if let Some(other) = plan.ops.insert(n.clone(), id.clone()) {
-                ps.push(problem("duplicate_operation", &[&other, id], format!("{other} and {id} both declare the operation {n}")));
+                ps.push(problem(
+                    "duplicate_operation",
+                    &[&other, id],
+                    format!("{other} and {id} both declare the operation {n}"),
+                ));
             }
         }
         for f in &m.slots {
             own("slot item", &f.id, &mut ps);
             if let Some(other) = slot_item_owner.insert(f.id.clone(), id.clone()) {
-                ps.push(problem("duplicate_slot_item", &[&other, id], format!("{other} and {id} both declare the slot item {}", f.id)));
+                ps.push(problem(
+                    "duplicate_slot_item",
+                    &[&other, id],
+                    format!("{other} and {id} both declare the slot item {}", f.id),
+                ));
             }
         }
         for n in m.events.keys() {
             own("event kind", n, &mut ps);
             if let Some(other) = plan.events.insert(n.clone(), id.clone()) {
-                ps.push(problem("duplicate_event_kind", &[&other, id], format!("{other} and {id} both declare the event kind {n}")));
+                ps.push(problem(
+                    "duplicate_event_kind",
+                    &[&other, id],
+                    format!("{other} and {id} both declare the event kind {n}"),
+                ));
             }
         }
         for n in m.permissions.keys() {
@@ -356,12 +450,23 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
         for (op, d) in &m.operations {
             if let Some(perm) = &d.permission {
                 if !permission_owner.contains_key(perm) {
-                    ps.push(problem("unknown_permission", &[id], format!("{op} needs permission {perm}, which no enabled plugin declares")));
+                    ps.push(problem(
+                        "unknown_permission",
+                        &[id],
+                        format!("{op} needs permission {perm}, which no enabled plugin declares"),
+                    ));
                 }
             }
             if let Some(r) = &d.resource {
                 if !resource_kinds.contains_key(&r.kind) {
-                    ps.push(problem("unknown_resource", &[id], format!("{op} acts on resource type {}, which no enabled plugin answers for", r.kind)));
+                    ps.push(problem(
+                        "unknown_resource",
+                        &[id],
+                        format!(
+                            "{op} acts on resource type {}, which no enabled plugin answers for",
+                            r.kind
+                        ),
+                    ));
                 }
             }
             if let Some(a) = &d.affordances {
@@ -378,27 +483,49 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
                 }
             }
             if d.public && (d.permission.is_some() || d.resource.is_some()) {
-                ps.push(problem("bad_operation", &[id], format!("{op} is public, so it cannot also need a permission or resource")));
+                ps.push(problem(
+                    "bad_operation",
+                    &[id],
+                    format!("{op} is public, so it cannot also need a permission or resource"),
+                ));
             }
         }
         for dep in &m.requires.plugins {
-            if split_id(id).is_some_and(|(scope, _)| scope == "nuah") && split_id(dep).is_some_and(|(scope, _)| scope != "nuah") {
+            if split_id(id).is_some_and(|(scope, _)| scope == "nuah")
+                && split_id(dep).is_some_and(|(scope, _)| scope != "nuah")
+            {
                 ps.push(problem("platform_needs_product", &[id, dep], format!("{id} is part of the platform and cannot require {dep}, which belongs to another scope")));
             }
             if !ids.contains(dep.as_str()) {
-                ps.push(problem("missing_dependency", &[id, dep], format!("{id} needs {dep}, which is not enabled")));
+                ps.push(problem(
+                    "missing_dependency",
+                    &[id, dep],
+                    format!("{id} needs {dep}, which is not enabled"),
+                ));
             }
         }
         for port in &m.requires.ports {
             if !PORTS.contains(&port.as_str()) {
-                ps.push(problem("unknown_port", &[id], format!("{id} requires the port {port}, which does not exist")));
+                ps.push(problem(
+                    "unknown_port",
+                    &[id],
+                    format!("{id} requires the port {port}, which does not exist"),
+                ));
             }
         }
         for c in &m.requires.capabilities {
             if !CAPABILITIES.contains(&c.as_str()) {
-                ps.push(problem("unknown_capability", &[id], format!("{id} asks for the capability {c}, which does not exist")));
+                ps.push(problem(
+                    "unknown_capability",
+                    &[id],
+                    format!("{id} asks for the capability {c}, which does not exist"),
+                ));
             } else if !p.grants.get(id).is_some_and(|g| g.contains(c)) {
-                ps.push(problem("capability_not_granted", &[id], format!("{id} asks for the capability {c}; the profile does not grant it")));
+                ps.push(problem(
+                    "capability_not_granted",
+                    &[id],
+                    format!("{id} asks for the capability {c}; the profile does not grant it"),
+                ));
             }
         }
         for g in p.grants.get(id).into_iter().flatten() {
@@ -416,15 +543,30 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
                 }
             };
             match plan.ext_points.get(point) {
-                None => ps.push(problem("unknown_extension_point", &[id], format!("{id} uses the extension point {point}, which no enabled plugin defines"))),
+                None => ps.push(problem(
+                    "unknown_extension_point",
+                    &[id],
+                    format!(
+                        "{id} uses the extension point {point}, which no enabled plugin defines"
+                    ),
+                )),
                 Some((owner, d)) => match range {
                     Some(r) => match semver::Version::parse(&d.version) {
                         Ok(v) if r.matches(&v) => {}
-                        _ => ps.push(problem("extension_point_version", &[id, owner], format!("{id} needs {point} at {r}, and {owner} defines it at {}", d.version))),
+                        _ => ps.push(problem(
+                            "extension_point_version",
+                            &[id, owner],
+                            format!(
+                                "{id} needs {point} at {r}, and {owner} defines it at {}",
+                                d.version
+                            ),
+                        )),
                     },
-                    None if !m.requires.plugins.contains(owner) && owner != id => {
-                        ps.push(problem("missing_dependency", &[id, owner], format!("{id} uses {point}, so it must list {owner} in requires.plugins")))
-                    }
+                    None if !m.requires.plugins.contains(owner) && owner != id => ps.push(problem(
+                        "missing_dependency",
+                        &[id, owner],
+                        format!("{id} uses {point}, so it must list {owner} in requires.plugins"),
+                    )),
                     None => {}
                 },
             }
@@ -434,7 +576,14 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
                 if pr.optional {
                     continue;
                 }
-                ps.push(problem("unknown_extension_point", &[id], format!("{id} provides {}, which no enabled plugin defines", pr.extension_point)));
+                ps.push(problem(
+                    "unknown_extension_point",
+                    &[id],
+                    format!(
+                        "{id} provides {}, which no enabled plugin defines",
+                        pr.extension_point
+                    ),
+                ));
             } else {
                 let (_, d) = &plan.ext_points[&pr.extension_point];
                 if d.browser {
@@ -449,25 +598,48 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
                 if let Some(data) = &pr.data {
                     if !d.data.is_null() {
                         if let Err(e) = schema::validate(&d.data, data) {
-                            ps.push(problem("invalid_provide_data", &[id], format!("what {id} declares to {}: {}", pr.extension_point, e.message)));
+                            ps.push(problem(
+                                "invalid_provide_data",
+                                &[id],
+                                format!(
+                                    "what {id} declares to {}: {}",
+                                    pr.extension_point, e.message
+                                ),
+                            ));
                         }
                     }
                 }
-                plan.providers.entry(pr.extension_point.clone()).or_default().push((pr.priority, id.clone()));
+                plan.providers
+                    .entry(pr.extension_point.clone())
+                    .or_default()
+                    .push((pr.priority, id.clone()));
             }
         }
         for point in m.browser.keys() {
             if !m.provides.iter().any(|pr| &pr.extension_point == point) {
-                ps.push(problem("browser_without_point", &[id], format!("{id} names a Browser module for {point}, which it does not provide")));
+                ps.push(problem(
+                    "browser_without_point",
+                    &[id],
+                    format!("{id} names a Browser module for {point}, which it does not provide"),
+                ));
             }
         }
         for (r, fields) in &m.data.reads {
             let Some(owner) = coll_owner.get(r) else {
-                ps.push(problem("unknown_collection", &[id], format!("{id} reads the collection {r}, which no enabled plugin owns")));
+                ps.push(problem(
+                    "unknown_collection",
+                    &[id],
+                    format!("{id} reads the collection {r}, which no enabled plugin owns"),
+                ));
                 continue;
             };
             // a Read declaration names fields the owner's Collection schema has (ADR 0091)
-            let props = enabled.iter().find(|(o, _, _)| o == owner).and_then(|(_, _, om)| om.data.schemas.get(r)).and_then(|s| s.get("properties")).and_then(|p| p.as_object());
+            let props = enabled
+                .iter()
+                .find(|(o, _, _)| o == owner)
+                .and_then(|(_, _, om)| om.data.schemas.get(r))
+                .and_then(|s| s.get("properties"))
+                .and_then(|p| p.as_object());
             if let Some(props) = props {
                 for f in fields.iter().filter(|f| !props.contains_key(f.as_str())) {
                     ps.push(problem("reader_breaks", &[id, owner], format!("{id} reads the field {f} of {r}, which {owner} does not have (renamed or removed); {id} needs a version that follows it")));
@@ -477,24 +649,57 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
         if !m.settings_schema.is_null() {
             let settings = p.settings.get(id).cloned().unwrap_or_else(|| json!({}));
             if let Err(e) = schema::validate(&m.settings_schema, &settings) {
-                ps.push(problem("invalid_settings", &[id], format!("settings of {id}: {}", e.message)));
+                ps.push(problem(
+                    "invalid_settings",
+                    &[id],
+                    format!("settings of {id}: {}", e.message),
+                ));
             }
         }
-        if m.runtime == Runtime::Data && (!m.operations.is_empty() || !m.hooks.is_empty() || !m.listeners.is_empty()) {
-            ps.push(problem("data_plugin_runs_code", &[id], format!("{id} is a data plugin but declares code")));
+        if m.runtime == Runtime::Data
+            && (!m.operations.is_empty() || !m.hooks.is_empty() || !m.listeners.is_empty())
+        {
+            ps.push(problem(
+                "data_plugin_runs_code",
+                &[id],
+                format!("{id} is a data plugin but declares code"),
+            ));
         }
     }
     for (point, provs) in &plan.providers {
-        if plan.ext_points.get(point).is_some_and(|(_, d)| d.policy == CallPolicy::Single) && provs.len() > 1 {
+        if plan
+            .ext_points
+            .get(point)
+            .is_some_and(|(_, d)| d.policy == CallPolicy::Single)
+            && provs.len() > 1
+        {
             let names: Vec<&str> = provs.iter().map(|(_, i)| i.as_str()).collect();
-            ps.push(problem("extension_point_ambiguous", &names, format!("{point} takes one provider, and {} are enabled", provs.len())));
+            ps.push(problem(
+                "extension_point_ambiguous",
+                &names,
+                format!(
+                    "{point} takes one provider, and {} are enabled",
+                    provs.len()
+                ),
+            ));
         }
     }
     for (id, _, m) in &enabled {
         for req in &m.requires.extension_points {
-            let point = crate::manifest::point_requirement(req).map(|(p, _)| p).unwrap_or(req.as_str());
-            if plan.ext_points.get(point).is_some_and(|(_, d)| d.policy == CallPolicy::Single) && !plan.providers.contains_key(point) {
-                ps.push(problem("extension_point_unfilled", &[id], format!("{id} needs {point}, and no enabled plugin provides it")));
+            let point = crate::manifest::point_requirement(req)
+                .map(|(p, _)| p)
+                .unwrap_or(req.as_str());
+            if plan
+                .ext_points
+                .get(point)
+                .is_some_and(|(_, d)| d.policy == CallPolicy::Single)
+                && !plan.providers.contains_key(point)
+            {
+                ps.push(problem(
+                    "extension_point_unfilled",
+                    &[id],
+                    format!("{id} needs {point}, and no enabled plugin provides it"),
+                ));
             }
         }
     }
@@ -511,18 +716,34 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     for (id, _, m) in &enabled {
         if let Some(port) = &m.fills {
             if !PORTS.contains(&port.as_str()) {
-                ps.push(problem("unknown_port", &[id], format!("{id} fills the port {port}, which does not exist")));
+                ps.push(problem(
+                    "unknown_port",
+                    &[id],
+                    format!("{id} fills the port {port}, which does not exist"),
+                ));
             } else {
                 fillers.entry(port.as_str()).or_default().push(id.as_str());
             }
         }
     }
     for (port, plugin) in &p.bindings {
-        let ok = fillers.get(port.as_str()).is_some_and(|f| f.contains(&plugin.as_str()));
+        let ok = fillers
+            .get(port.as_str())
+            .is_some_and(|f| f.contains(&plugin.as_str()));
         if !PORTS.contains(&port.as_str()) {
-            ps.push(problem("unknown_port", &[plugin], format!("the profile binds the port {port}, which does not exist")));
+            ps.push(problem(
+                "unknown_port",
+                &[plugin],
+                format!("the profile binds the port {port}, which does not exist"),
+            ));
         } else if !ok {
-            ps.push(problem("bad_binding", &[plugin], format!("the profile binds {port} to {plugin}, which is not an enabled adapter for it")));
+            ps.push(problem(
+                "bad_binding",
+                &[plugin],
+                format!(
+                    "the profile binds {port} to {plugin}, which is not an enabled adapter for it"
+                ),
+            ));
         }
     }
     // A Port is needed only by the plugins that say so (or whose declarations imply it).
@@ -539,11 +760,19 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             }
             match fillers.get(port) {
                 Some(f) => {
-                    plan.many.insert(port.into(), f.iter().map(|s| s.to_string()).collect());
+                    plan.many
+                        .insert(port.into(), f.iter().map(|s| s.to_string()).collect());
                 }
                 None => {
                     if let Some(who) = needers.get(port) {
-                        ps.push(problem("port_unfilled", who, format!("{} need the port {port}, and no enabled adapter fills it", who.join(", "))))
+                        ps.push(problem(
+                            "port_unfilled",
+                            who,
+                            format!(
+                                "{} need the port {port}, and no enabled adapter fills it",
+                                who.join(", ")
+                            ),
+                        ))
                     }
                 }
             }
@@ -555,19 +784,36 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             }
             (None, None) => {
                 if let Some(who) = needers.get(port) {
-                    ps.push(problem("port_unfilled", who, format!("{} need the port {port}, and no enabled adapter fills it", who.join(", "))))
+                    ps.push(problem(
+                        "port_unfilled",
+                        who,
+                        format!(
+                            "{} need the port {port}, and no enabled adapter fills it",
+                            who.join(", ")
+                        ),
+                    ))
                 }
             }
             (None, Some(f)) if f.len() == 1 => {
                 plan.ports.insert(port.into(), f[0].to_string());
             }
-            (None, Some(f)) => ps.push(problem("port_ambiguous", f, format!("{} adapters fill {port}; the profile must choose one", f.len()))),
+            (None, Some(f)) => ps.push(problem(
+                "port_ambiguous",
+                f,
+                format!(
+                    "{} adapters fill {port}; the profile must choose one",
+                    f.len()
+                ),
+            )),
         }
     }
     for (id, _, m) in &enabled {
         if let Some(port) = &m.fills {
             if plan.ports.get(port).is_some_and(|b| b != id) {
-                plan.inactive.insert(id.clone(), format!("the port {port} went to {}", plan.ports[port]));
+                plan.inactive.insert(
+                    id.clone(),
+                    format!("the port {port} went to {}", plan.ports[port]),
+                );
             }
         }
     }
@@ -581,11 +827,33 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
         }
         let mut b = Bindings::default();
         pl.bind(&mut b);
-        let miss = |ps: &mut Vec<Problem>, what: &str, name: &str| ps.push(problem("unbound_handler", &[id], format!("{id} declares {what} {name} but binds no handler for it")));
-        let extra = |ps: &mut Vec<Problem>, what: &str, name: &str| ps.push(problem("extra_handler", &[id], format!("{id} binds a handler for {what} {name} that its manifest does not declare")));
-        let outbound = |n: &String| m.operations.get(n).is_some_and(|d| d.kind == OpKind::Outbound);
+        let miss = |ps: &mut Vec<Problem>, what: &str, name: &str| {
+            ps.push(problem(
+                "unbound_handler",
+                &[id],
+                format!("{id} declares {what} {name} but binds no handler for it"),
+            ))
+        };
+        let extra = |ps: &mut Vec<Problem>, what: &str, name: &str| {
+            ps.push(problem(
+                "extra_handler",
+                &[id],
+                format!(
+                    "{id} binds a handler for {what} {name} that its manifest does not declare"
+                ),
+            ))
+        };
+        let outbound = |n: &String| {
+            m.operations
+                .get(n)
+                .is_some_and(|d| d.kind == OpKind::Outbound)
+        };
         for n in m.operations.keys() {
-            if !(if outbound(n) { b.outbound.contains_key(n) } else { b.ops.contains_key(n) }) {
+            if !(if outbound(n) {
+                b.outbound.contains_key(n)
+            } else {
+                b.ops.contains_key(n)
+            }) {
                 miss(&mut ps, "operation", n);
             }
         }
@@ -647,7 +915,10 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
         }
         for pr in &m.provides {
             // a browser point's Provider is its Browser module; a server handler is optional (ADR 0095)
-            let browser = plan.ext_points.get(&pr.extension_point).is_some_and(|(_, d)| d.browser);
+            let browser = plan
+                .ext_points
+                .get(&pr.extension_point)
+                .is_some_and(|(_, d)| d.browser);
             // an optional provider of a point nobody enabled defines offers nothing, so it needs no handler either
             let absent = pr.optional && !plan.ext_points.contains_key(&pr.extension_point);
             if !browser && !absent && !b.provides.contains_key(&pr.extension_point) {
@@ -665,7 +936,13 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     // 7. hooks, permission table, settings, hash
     for (id, _, m) in &enabled {
         for h in &m.hooks {
-            plan.hooks.push(HookEntry { stage: h.stage, on: h.on.clone(), order: h.order, plugin: id.clone(), handler: h.handler.clone() });
+            plan.hooks.push(HookEntry {
+                stage: h.stage,
+                on: h.on.clone(),
+                order: h.order,
+                plugin: id.clone(),
+                handler: h.handler.clone(),
+            });
         }
         for (perm, d) in &m.permissions {
             plan.table.insert(perm.clone(), d.default.clone());
@@ -679,12 +956,23 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     }
     for (perm, roles) in &p.permissions {
         if !plan.table.contains_key(perm) {
-            ps.push(problem("unknown_permission", &[], format!("the profile changes the grants of {perm}, which no enabled plugin declares")));
+            ps.push(problem(
+                "unknown_permission",
+                &[],
+                format!(
+                    "the profile changes the grants of {perm}, which no enabled plugin declares"
+                ),
+            ));
         } else {
             plan.table.insert(perm.clone(), roles.clone());
         }
     }
-    plan.hooks.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.plugin.cmp(&b.plugin)).then_with(|| a.handler.cmp(&b.handler)));
+    plan.hooks.sort_by(|a, b| {
+        a.order
+            .cmp(&b.order)
+            .then_with(|| a.plugin.cmp(&b.plugin))
+            .then_with(|| a.handler.cmp(&b.handler))
+    });
 
     let mut parts: BTreeMap<&str, Value> = BTreeMap::new();
     for (id, _, m) in &enabled {
@@ -702,7 +990,14 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
             continue;
         }
         let b = bound.remove(&id).unwrap_or_default();
-        plan.active.insert(id, ActivePlugin { plugin: pl, manifest: m, bindings: b });
+        plan.active.insert(
+            id,
+            ActivePlugin {
+                plugin: pl,
+                manifest: m,
+                bindings: b,
+            },
+        );
     }
     // Inactive plugins contribute nothing.
     plan.ops.retain(|_, pid| plan.active.contains_key(pid));
@@ -713,14 +1008,45 @@ pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
 /// Fill in defaults so the rest of the kernel can rely on them.
 /// `$name` or `$name.path.to.field`: where a Slot item's argument comes from.
 fn is_context_ref(s: &str) -> bool {
-    s.strip_prefix('$').is_some_and(|r| !r.is_empty() && r.split('.').all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')))
+    s.strip_prefix('$').is_some_and(|r| {
+        !r.is_empty()
+            && r.split('.').all(|w| {
+                !w.is_empty()
+                    && w.chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            })
+    })
 }
 
-fn check_slot_item(plugin: &str, f: &SlotFill, enabled: &[(String, Arc<dyn Plugin>, Manifest)], ps: &mut Vec<Problem>) {
-    let bad = |ps: &mut Vec<Problem>, why: String| ps.push(problem("bad_slot", &[plugin], format!("{plugin}: slot item {}: {why}", f.id)));
-    let named = |s: &str| !s.is_empty() && s.split('.').all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
+fn check_slot_item(
+    plugin: &str,
+    f: &SlotFill,
+    enabled: &[(String, Arc<dyn Plugin>, Manifest)],
+    ps: &mut Vec<Problem>,
+) {
+    let bad = |ps: &mut Vec<Problem>, why: String| {
+        ps.push(problem(
+            "bad_slot",
+            &[plugin],
+            format!("{plugin}: slot item {}: {why}", f.id),
+        ))
+    };
+    let named = |s: &str| {
+        !s.is_empty()
+            && s.split('.').all(|w| {
+                !w.is_empty()
+                    && w.chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            })
+    };
     if !named(&f.slot) {
-        bad(ps, format!("the slot name {:?} must be lowercase words joined by dots", f.slot));
+        bad(
+            ps,
+            format!(
+                "the slot name {:?} must be lowercase words joined by dots",
+                f.slot
+            ),
+        );
     }
     if f.label.get("en").map_or(true, |l| l.trim().is_empty()) {
         bad(ps, "needs an English label (`label.en`)".into());
@@ -728,22 +1054,43 @@ fn check_slot_item(plugin: &str, f: &SlotFill, enabled: &[(String, Arc<dyn Plugi
     for (name, value) in &f.args {
         if let Some(r) = value.as_str().filter(|r| r.starts_with('$')) {
             if !is_context_ref(r) {
-                bad(ps, format!("argument {name} reads {r:?}, which is not `$name` or `$name.path`"));
+                bad(
+                    ps,
+                    format!("argument {name} reads {r:?}, which is not `$name` or `$name.path`"),
+                );
             }
         }
     }
     if f.result == SlotResult::Download && f.file.as_deref().map_or(true, |t| t.trim().is_empty()) {
         bad(ps, "a download needs a `file` name".into());
     }
-    let Some(op) = enabled.iter().find_map(|(_, _, m)| m.operations.get(&f.operation)) else {
-        bad(ps, format!("names the operation {}, which no enabled plugin declares", f.operation));
+    let Some(op) = enabled
+        .iter()
+        .find_map(|(_, _, m)| m.operations.get(&f.operation))
+    else {
+        bad(
+            ps,
+            format!(
+                "names the operation {}, which no enabled plugin declares",
+                f.operation
+            ),
+        );
         return;
     };
     // The item must give the Operation what it requires, and nothing it does not know.
-    let required: Vec<&str> = op.input["required"].as_array().map(|r| r.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    let required: Vec<&str> = op.input["required"]
+        .as_array()
+        .map(|r| r.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
     for r in required {
         if !f.args.contains_key(r) {
-            bad(ps, format!("{} requires {r}, which the item does not provide", f.operation));
+            bad(
+                ps,
+                format!(
+                    "{} requires {r}, which the item does not provide",
+                    f.operation
+                ),
+            );
         }
     }
     if let Some(props) = op.input["properties"].as_object() {
@@ -772,7 +1119,11 @@ pub(crate) fn implied_ports(m: &Manifest) -> BTreeSet<&'static str> {
             out.insert(name);
         }
     }
-    if !m.data.collections.is_empty() || !m.data.reads.is_empty() || !m.data.requires.is_empty() || !m.listeners.is_empty() {
+    if !m.data.collections.is_empty()
+        || !m.data.reads.is_empty()
+        || !m.data.requires.is_empty()
+        || !m.listeners.is_empty()
+    {
         out.insert("db");
     }
     if m.requires.capabilities.iter().any(|c| c == "net") {
@@ -787,7 +1138,10 @@ pub(crate) fn implied_ports(m: &Manifest) -> BTreeSet<&'static str> {
 
 /// The (plugin, stage) of every `around` or `after` hook that names the Operation exactly. A wildcard hook
 /// (`notes.*`, `*`) simply does not apply to an outbound Operation, which has only `before` hooks.
-fn plan_hooks_on(enabled: &[(String, Arc<dyn Plugin>, Manifest)], op: &str) -> Vec<(String, Stage)> {
+fn plan_hooks_on(
+    enabled: &[(String, Arc<dyn Plugin>, Manifest)],
+    op: &str,
+) -> Vec<(String, Stage)> {
     let mut v = vec![];
     for (id, _, m) in enabled {
         for h in &m.hooks {
@@ -803,7 +1157,11 @@ fn plan_hooks_on(enabled: &[(String, Arc<dyn Plugin>, Manifest)], op: &str) -> V
 /// the pairs a product names itself (`also`: old id, successor; a product's own renames, which a reusable plugin must not know). The id
 /// in `enabled`, its settings and its grants move. Returns each move (old, new); run it before resolving a Profile that an older version
 /// of the product saved. A plugin the catalog still has is never replaced, and a second run changes nothing.
-pub fn successors(catalog: &Catalog, profile: &mut Profile, also: &[(String, String)]) -> Vec<(String, String)> {
+pub fn successors(
+    catalog: &Catalog,
+    profile: &mut Profile,
+    also: &[(String, String)],
+) -> Vec<(String, String)> {
     let mut by_old: BTreeMap<String, String> = BTreeMap::new();
     let ids: Vec<String> = catalog.0.iter().map(|p| p.manifest().id).collect();
     for (old, new) in also {
@@ -821,7 +1179,9 @@ pub fn successors(catalog: &Catalog, profile: &mut Profile, also: &[(String, Str
     }
     let mut moved = vec![];
     for old in profile.enabled.clone() {
-        let Some(new) = by_old.get(&old) else { continue };
+        let Some(new) = by_old.get(&old) else {
+            continue;
+        };
         profile.enabled.retain(|x| x != &old);
         if !profile.enabled.contains(new) {
             profile.enabled.push(new.clone());

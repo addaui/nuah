@@ -13,7 +13,11 @@ pub fn validate(schema: &Value, value: &Value) -> Result<()> {
 }
 
 fn join(path: &str, key: &str) -> String {
-    if path.is_empty() { key.to_string() } else { format!("{path}.{key}") }
+    if path.is_empty() {
+        key.to_string()
+    } else {
+        format!("{path}.{key}")
+    }
 }
 
 fn type_matches(t: &str, v: &Value) -> bool {
@@ -31,7 +35,9 @@ fn type_matches(t: &str, v: &Value) -> bool {
 }
 
 fn check(schema: &Value, v: &Value, path: &str) -> Result<()> {
-    let Some(obj) = schema.as_object() else { return Ok(()) };
+    let Some(obj) = schema.as_object() else {
+        return Ok(());
+    };
     let name = if path.is_empty() { "input" } else { path };
     if let Some(t) = obj.get("type") {
         let types: Vec<&str> = match t {
@@ -40,13 +46,19 @@ fn check(schema: &Value, v: &Value, path: &str) -> Result<()> {
             _ => vec![],
         };
         if !types.is_empty() && !types.iter().any(|t| type_matches(t, v)) {
-            return Err(Error::invalid(name, &format!("expected {}", types.join(" or "))));
+            return Err(Error::invalid(
+                name,
+                &format!("expected {}", types.join(" or ")),
+            ));
         }
     }
     if let Some(options) = obj.get("enum").and_then(|e| e.as_array()) {
         if !options.contains(v) {
             let names: Vec<String> = options.iter().map(|o| o.to_string()).collect();
-            return Err(Error::invalid(name, &format!("must be one of {}", names.join(", "))));
+            return Err(Error::invalid(
+                name,
+                &format!("must be one of {}", names.join(", ")),
+            ));
         }
     }
     match v {
@@ -87,12 +99,18 @@ fn check(schema: &Value, v: &Value, path: &str) -> Result<()> {
             let len = s.chars().count() as u64;
             if let Some(min) = obj.get("minLength").and_then(|m| m.as_u64()) {
                 if len < min {
-                    return Err(Error::invalid(name, &format!("must be at least {min} characters")));
+                    return Err(Error::invalid(
+                        name,
+                        &format!("must be at least {min} characters"),
+                    ));
                 }
             }
             if let Some(max) = obj.get("maxLength").and_then(|m| m.as_u64()) {
                 if len > max {
-                    return Err(Error::invalid(name, &format!("must be at most {max} characters")));
+                    return Err(Error::invalid(
+                        name,
+                        &format!("must be at most {max} characters"),
+                    ));
                 }
             }
         }
@@ -151,7 +169,10 @@ mod tests {
         assert!(validate(&s, &json!({"p":10,"d":null})).is_ok());
         assert!(validate(&s, &json!({"p":11})).is_err());
         assert!(validate(&s, &json!({"p":1.5})).is_err());
-        assert!(validate(&s, &json!({"p":7.0})).is_err(), "7.0 is a float, not an integer");
+        assert!(
+            validate(&s, &json!({"p":7.0})).is_err(),
+            "7.0 is a float, not an integer"
+        );
         assert!(validate(&s, &json!({"d":3})).is_err());
     }
 }

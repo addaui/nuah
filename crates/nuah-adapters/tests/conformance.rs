@@ -35,12 +35,24 @@ fn memory_and_sqlite_agree_on_random_sessions() {
             s % n
         };
         for _ in 0..300 {
-            let (id, status, pri, op) = (format!("d{}", next(12)), ["todo", "doing", "done"][next(3) as usize], next(10) as i64, next(5));
+            let (id, status, pri, op) = (
+                format!("d{}", next(12)),
+                ["todo", "doing", "done"][next(3) as usize],
+                next(10) as i64,
+                next(5),
+            );
             for db in [&a as &dyn Db, &b as &dyn Db] {
                 let _ = db.write(&mut |w| {
                     match op {
                         0 | 1 | 2 => {
-                            w.put("c", &id, "t", json!({"s": status, "p": pri, "o": {"k": pri % 3}}), Expect::Any, 5)?;
+                            w.put(
+                                "c",
+                                &id,
+                                "t",
+                                json!({"s": status, "p": pri, "o": {"k": pri % 3}}),
+                                Expect::Any,
+                                5,
+                            )?;
                         }
                         3 => {
                             w.delete("c", &id, Expect::Any, 5)?;
@@ -63,8 +75,16 @@ fn memory_and_sqlite_agree_on_random_sessions() {
         ];
         for q in &qs {
             let (mut ra, mut rb) = (None, None);
-            a.read(&mut |r| { ra = Some(r.query("c", q)?); Ok(()) }).unwrap();
-            b.read(&mut |r| { rb = Some(r.query("c", q)?); Ok(()) }).unwrap();
+            a.read(&mut |r| {
+                ra = Some(r.query("c", q)?);
+                Ok(())
+            })
+            .unwrap();
+            b.read(&mut |r| {
+                rb = Some(r.query("c", q)?);
+                Ok(())
+            })
+            .unwrap();
             assert_eq!(ra, rb, "seed {seed}, query {q:?}");
         }
     }
@@ -87,14 +107,47 @@ fn sqlite_readers_run_beside_the_writer() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("p.db");
     let db = std::sync::Arc::new(SqliteDb::open_with(path.to_str().unwrap(), 4).unwrap());
-    db.write(&mut |w| { w.put("c", "counter", "t", json!({"n": 0, "m": 0}), Expect::Any, 1).map(|_| ()) }).unwrap();
-    let writer = { let db = db.clone(); std::thread::spawn(move || for i in 1..=200 { db.write(&mut |w| { w.put("c", "counter", "t", json!({"n": i, "m": i}), Expect::Any, 1).map(|_| ()) }).unwrap(); }) };
-    let readers: Vec<_> = (0..8).map(|_| { let db = db.clone(); std::thread::spawn(move || for _ in 0..200 {
-        db.read(&mut |r| { let d = r.get("c", "counter")?.unwrap(); assert_eq!(d.body["n"], d.body["m"], "a read saw half a commit"); Ok(()) }).unwrap();
-    }) }).collect();
+    db.write(&mut |w| {
+        w.put("c", "counter", "t", json!({"n": 0, "m": 0}), Expect::Any, 1)
+            .map(|_| ())
+    })
+    .unwrap();
+    let writer = {
+        let db = db.clone();
+        std::thread::spawn(move || {
+            for i in 1..=200 {
+                db.write(&mut |w| {
+                    w.put("c", "counter", "t", json!({"n": i, "m": i}), Expect::Any, 1)
+                        .map(|_| ())
+                })
+                .unwrap();
+            }
+        })
+    };
+    let readers: Vec<_> = (0..8)
+        .map(|_| {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    db.read(&mut |r| {
+                        let d = r.get("c", "counter")?.unwrap();
+                        assert_eq!(d.body["n"], d.body["m"], "a read saw half a commit");
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            })
+        })
+        .collect();
     writer.join().unwrap();
-    for r in readers { r.join().unwrap(); }
-    db.read(&mut |r| { assert_eq!(r.get("c", "counter")?.unwrap().body["n"], 200); Ok(()) }).unwrap();
+    for r in readers {
+        r.join().unwrap();
+    }
+    db.read(&mut |r| {
+        assert_eq!(r.get("c", "counter")?.unwrap().body["n"], 200);
+        Ok(())
+    })
+    .unwrap();
     drop(db);
     std::fs::remove_dir_all(dir).ok();
 }

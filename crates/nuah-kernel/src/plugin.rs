@@ -16,11 +16,15 @@ pub type OpFn = Arc<dyn Fn(&mut Tx, Value) -> Result<Value> + Send + Sync>;
 pub type OutboundFn = Arc<dyn Fn(&mut Outbound, Value) -> Result<Value> + Send + Sync>;
 pub type BeforeFn = Arc<dyn Fn(&mut Tx, &str, &mut Value) -> Result<()> + Send + Sync>;
 pub type Next<'a> = &'a mut dyn FnMut(&mut Tx, Value) -> Result<Value>;
-pub type AroundFn = Arc<dyn for<'a, 'b, 'c> Fn(&'a mut Tx<'b>, &str, Value, Next<'c>) -> Result<Value> + Send + Sync>;
+pub type AroundFn = Arc<
+    dyn for<'a, 'b, 'c> Fn(&'a mut Tx<'b>, &str, Value, Next<'c>) -> Result<Value> + Send + Sync,
+>;
 pub type AfterFn = Arc<dyn Fn(&mut Tx, &str, &Value, &Value) -> Result<()> + Send + Sync>;
 pub type ListenerFn = Arc<dyn Fn(&mut Tx, &Delivery) -> Result<()> + Send + Sync>;
 pub type ScopeFn = Arc<dyn Fn(&dyn DbRead, &str, &str) -> Result<bool> + Send + Sync>;
-pub type ResourceFn = Arc<dyn Fn(&dyn DbRead, &crate::ports::Identity, &str) -> Result<Option<Vec<String>>> + Send + Sync>;
+pub type ResourceFn = Arc<
+    dyn Fn(&dyn DbRead, &crate::ports::Identity, &str) -> Result<Option<Vec<String>>> + Send + Sync,
+>;
 
 /// An Event handed to a Listener, with where it came from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,7 +99,10 @@ impl Bindings {
     }
     pub fn around<F>(&mut self, name: &str, f: F)
     where
-        F: for<'a, 'b, 'c> Fn(&'a mut Tx<'b>, &str, Value, Next<'c>) -> Result<Value> + Send + Sync + 'static,
+        F: for<'a, 'b, 'c> Fn(&'a mut Tx<'b>, &str, Value, Next<'c>) -> Result<Value>
+            + Send
+            + Sync
+            + 'static,
     {
         self.around.insert(name.into(), Arc::new(f));
     }
@@ -134,7 +141,10 @@ impl Bindings {
     /// [ADR 0091]: https://docs.addaui.com/nuah/adr/0091-plugins-declare-one-schema-nuah-upgrades-their-data-from-it-and-refuses-changes-that-would-lose-data/
     pub fn resource<F>(&mut self, kind: &str, f: F)
     where
-        F: Fn(&dyn DbRead, &crate::ports::Identity, &str) -> Result<Option<Vec<String>>> + Send + Sync + 'static,
+        F: Fn(&dyn DbRead, &crate::ports::Identity, &str) -> Result<Option<Vec<String>>>
+            + Send
+            + Sync
+            + 'static,
     {
         self.resources.insert(kind.into(), Arc::new(f));
     }
@@ -204,7 +214,13 @@ pub trait Plugin: Send + Sync {
     /// the new schema. The work for one batch and the runner's progress commit together.
     ///
     /// [ADR 0091]: https://docs.addaui.com/nuah/adr/0091-plugins-declare-one-schema-nuah-upgrades-their-data-from-it-and-refuses-changes-that-would-lose-data/
-    fn upgrade(&self, _to: u32, _collection: &str, _batch: &mut Vec<(String, Value)>, _tx: &mut Tx) -> Result<()> {
+    fn upgrade(
+        &self,
+        _to: u32,
+        _collection: &str,
+        _batch: &mut Vec<(String, Value)>,
+        _tx: &mut Tx,
+    ) -> Result<()> {
         Ok(())
     }
 }
@@ -255,7 +271,15 @@ impl<'a> Tx<'a> {
         let t = &self.inner.telemetry;
         if t.enabled(level, &self.plugin) {
             let fields = self.redacted(fields);
-            t.log(crate::telemetry::record(self.inner.clock.now(), level, &self.plugin, key, fields, None, Some(self.request)));
+            t.log(crate::telemetry::record(
+                self.inner.clock.now(),
+                level,
+                &self.plugin,
+                key,
+                fields,
+                None,
+                Some(self.request),
+            ));
         }
     }
     /// The Core's counters, gauges and histograms. Name a metric after the plugin (`tasks_created_total`).
@@ -264,13 +288,22 @@ impl<'a> Tx<'a> {
     }
     /// The Settings the operator gave this plugin in the Profile (null when none).
     pub fn settings(&self) -> Value {
-        self.inner.settings.get(&self.plugin).cloned().unwrap_or(Value::Null)
+        self.inner
+            .settings
+            .get(&self.plugin)
+            .cloned()
+            .unwrap_or(Value::Null)
     }
     /// Does the data Adapter provide this feature (see [`feature`](crate::feature))? For a plugin that
     /// `prefers` a feature and takes another path without it.
     /// The font data of every enabled font plugin (ADR 0090), for an operation that describes fonts to a reader.
     pub fn font_data(&self) -> Vec<Value> {
-        self.inner.plan.active.values().filter_map(|a| a.manifest.fonts.clone()).collect()
+        self.inner
+            .plan
+            .active
+            .values()
+            .filter_map(|a| a.manifest.fonts.clone())
+            .collect()
     }
     pub fn has_feature(&self, name: &str) -> bool {
         self.inner.features.has(name)
@@ -302,7 +335,14 @@ impl<'a> Tx<'a> {
 
     /// For a `per_subject` Collection, the signed-in person; `None` for any other. A caller with no subject is refused.
     fn subject_for(&self, collection: &str) -> Result<Option<String>> {
-        if self.plugin.is_empty() || !self.inner.plan.active.values().any(|a| a.manifest.data.per_subject.contains(collection)) {
+        if self.plugin.is_empty()
+            || !self
+                .inner
+                .plan
+                .active
+                .values()
+                .any(|a| a.manifest.data.per_subject.contains(collection))
+        {
             return Ok(None);
         }
         let subject = &self.who().subject;
@@ -314,7 +354,9 @@ impl<'a> Tx<'a> {
     /// Conditions and ordering may not name the reserved field.
     fn refuse_subject_paths<'p>(&self, mut paths: impl Iterator<Item = &'p str>) -> Result<()> {
         if paths.any(|f| f.split('.').next() == Some(SUBJECT)) {
-            return Err(Error::internal(format!("{SUBJECT} is kept by the Core; a plugin may not name it")));
+            return Err(Error::internal(format!(
+                "{SUBJECT} is kept by the Core; a plugin may not name it"
+            )));
         }
         Ok(())
     }
@@ -322,12 +364,20 @@ impl<'a> Tx<'a> {
     fn mine(&self, subject: &Option<String>, mut d: Doc) -> Option<Doc> {
         let Some(s) = subject else { return Some(d) };
         let o = d.body.as_object_mut()?;
-        (o.remove(SUBJECT).and_then(|v| v.as_str().map(String::from)).as_deref() == Some(s.as_str())).then_some(d)
+        (o.remove(SUBJECT)
+            .and_then(|v| v.as_str().map(String::from))
+            .as_deref()
+            == Some(s.as_str()))
+        .then_some(d)
     }
     fn with_subject(subject: &Option<String>, conds: &[Cond]) -> Vec<Cond> {
         let mut v = conds.to_vec();
         if let Some(s) = subject {
-            v.push(Cond { field: SUBJECT.into(), op: Cmp::Eq, value: Value::String(s.clone()) });
+            v.push(Cond {
+                field: SUBJECT.into(),
+                op: Cmp::Eq,
+                value: Value::String(s.clone()),
+            });
         }
         v
     }
@@ -348,7 +398,14 @@ impl<'a> Tx<'a> {
     pub fn set_secret(&mut self, name: &str, value: &str) -> Result<()> {
         let id = self.secret_id(name)?;
         let (now, plugin, subject) = (self.now(), self.plugin.clone(), self.who().subject.clone());
-        let hint: String = value.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+        let hint: String = value
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         self.wr()?.put(SECRETS, &id, &plugin, json!({"plugin": plugin, "subject": subject, "name": name, "value": value, "hint": hint}), Expect::Any, now)?;
         let mut seen = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
         if !value.is_empty() && !seen.iter().any(|x| x == value) {
@@ -365,13 +422,29 @@ impl<'a> Tx<'a> {
     /// Whether the person has this secret, and its last four characters: all a plugin can show of it.
     pub fn secret_hint(&self, name: &str) -> Result<Option<String>> {
         let id = self.secret_id(name)?;
-        Ok(self.rd().get(SECRETS, &id)?.filter(|d| !d.deleted).map(|d| d.body["hint"].as_str().unwrap_or("").to_string()))
+        Ok(self
+            .rd()
+            .get(SECRETS, &id)?
+            .filter(|d| !d.deleted)
+            .map(|d| d.body["hint"].as_str().unwrap_or("").to_string()))
     }
     fn note_secrets(&self, collection: &str, body: &Value) {
-        let Some(fields) = self.inner.plan.active.values().find_map(|a| a.manifest.data.secrets.get(collection)) else { return };
+        let Some(fields) = self
+            .inner
+            .plan
+            .active
+            .values()
+            .find_map(|a| a.manifest.data.secrets.get(collection))
+        else {
+            return;
+        };
         let mut seen = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
         for f in fields {
-            if let Some(v) = body.get(f).and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
+            if let Some(v) = body
+                .get(f)
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+            {
                 if !seen.iter().any(|x| x == v) {
                     seen.push(v.to_string());
                 }
@@ -395,7 +468,9 @@ impl<'a> Tx<'a> {
                     Value::String(s)
                 }
                 Value::Array(a) => Value::Array(a.into_iter().map(|x| go(x, secrets)).collect()),
-                Value::Object(o) => Value::Object(o.into_iter().map(|(k, x)| (k, go(x, secrets))).collect()),
+                Value::Object(o) => {
+                    Value::Object(o.into_iter().map(|(k, x)| (k, go(x, secrets))).collect())
+                }
                 other => other,
             }
         }
@@ -411,12 +486,32 @@ impl<'a> Tx<'a> {
             return Ok(());
         }
         let m = self.inner.manifest(&self.plugin);
-        let ok = m.is_some_and(|m| m.data.collections.iter().any(|c| c == collection) || m.data.reads.contains_key(collection));
-        if ok { Ok(()) } else { Err(Error::internal(format!("plugin {} did not declare collection {collection}", self.plugin))) }
+        let ok = m.is_some_and(|m| {
+            m.data.collections.iter().any(|c| c == collection)
+                || m.data.reads.contains_key(collection)
+        });
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::internal(format!(
+                "plugin {} did not declare collection {collection}",
+                self.plugin
+            )))
+        }
     }
     fn may_write(&self, collection: &str) -> Result<()> {
-        let ok = self.inner.manifest(&self.plugin).is_some_and(|m| m.data.collections.iter().any(|c| c == collection));
-        if ok { Ok(()) } else { Err(Error::internal(format!("plugin {} does not own collection {collection}", self.plugin))) }
+        let ok = self
+            .inner
+            .manifest(&self.plugin)
+            .is_some_and(|m| m.data.collections.iter().any(|c| c == collection));
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::internal(format!(
+                "plugin {} does not own collection {collection}",
+                self.plugin
+            )))
+        }
     }
 
     /// The fields this plugin declared it reads from another plugin's Collection (its Read declaration), or `None`
@@ -431,7 +526,11 @@ impl<'a> Tx<'a> {
         m.data.reads.get(collection)
     }
     /// A reader may filter and order only by fields it declared.
-    fn check_read_paths<'p>(&self, collection: &str, paths: impl Iterator<Item = &'p str>) -> Result<()> {
+    fn check_read_paths<'p>(
+        &self,
+        collection: &str,
+        paths: impl Iterator<Item = &'p str>,
+    ) -> Result<()> {
         if let Some(fields) = self.read_fields(collection) {
             for f in paths {
                 let top = f.split('.').next().unwrap_or("");
@@ -452,7 +551,12 @@ impl<'a> Tx<'a> {
     pub fn get(&self, collection: &str, id: &str) -> Result<Option<Doc>> {
         self.may_read(collection)?;
         let subject = self.subject_for(collection)?;
-        Ok(self.rd().get(collection, id)?.filter(|d| !d.deleted).and_then(|d| self.mine(&subject, d)).map(|d| self.seen(collection, self.only_declared(collection, d))))
+        Ok(self
+            .rd()
+            .get(collection, id)?
+            .filter(|d| !d.deleted)
+            .and_then(|d| self.mine(&subject, d))
+            .map(|d| self.seen(collection, self.only_declared(collection, d))))
     }
     pub fn query(&self, collection: &str, q: &Query) -> Result<Page> {
         self.may_read(collection)?;
@@ -461,15 +565,31 @@ impl<'a> Tx<'a> {
                 return Err(Error::internal(format!("bad field path {}", c.field)));
             }
         }
-        self.check_read_paths(collection, q.conds.iter().map(|c| c.field.as_str()).chain(q.order.iter().map(|(f, _)| f.as_str())))?;
+        self.check_read_paths(
+            collection,
+            q.conds
+                .iter()
+                .map(|c| c.field.as_str())
+                .chain(q.order.iter().map(|(f, _)| f.as_str())),
+        )?;
         let subject = self.subject_for(collection)?;
         let mut q = q.clone();
         if subject.is_some() {
-            self.refuse_subject_paths(q.conds.iter().map(|c| c.field.as_str()).chain(q.order.iter().map(|(f, _)| f.as_str())))?;
+            self.refuse_subject_paths(
+                q.conds
+                    .iter()
+                    .map(|c| c.field.as_str())
+                    .chain(q.order.iter().map(|(f, _)| f.as_str())),
+            )?;
             q.conds = Self::with_subject(&subject, &q.conds);
         }
         let mut page = self.rd().query(collection, &q)?;
-        page.items = page.items.into_iter().filter_map(|d| self.mine(&subject, d)).map(|d| self.seen(collection, self.only_declared(collection, d))).collect();
+        page.items = page
+            .items
+            .into_iter()
+            .filter_map(|d| self.mine(&subject, d))
+            .map(|d| self.seen(collection, self.only_declared(collection, d)))
+            .collect();
         Ok(page)
     }
     pub fn count(&self, collection: &str, conds: &[Cond]) -> Result<u64> {
@@ -479,15 +599,25 @@ impl<'a> Tx<'a> {
         if subject.is_some() {
             self.refuse_subject_paths(conds.iter().map(|c| c.field.as_str()))?;
         }
-        self.rd().count(collection, &Self::with_subject(&subject, conds))
+        self.rd()
+            .count(collection, &Self::with_subject(&subject, conds))
     }
     /// Live documents of a Collection this plugin owns whose search fields (`"search": true` in its schema) hold
     /// every word of `q`, folded as the index folds text, and that meet `conds`; newest first, at most `limit`
     /// ([ADR 0092]). A query with no words finds nothing.
     ///
     /// [ADR 0092]: https://docs.addaui.com/nuah/adr/0092-one-index-of-entities-plugins-announce-them-in-their-events-the-data-port-searches-text-and-permissions-follow-the-events-audience/
-    pub fn search(&self, collection: &str, q: &str, conds: &[Cond], limit: usize) -> Result<Vec<Doc>> {
-        let owned = self.inner.manifest(&self.plugin).is_some_and(|m| m.data.searches.contains_key(collection));
+    pub fn search(
+        &self,
+        collection: &str,
+        q: &str,
+        conds: &[Cond],
+        limit: usize,
+    ) -> Result<Vec<Doc>> {
+        let owned = self
+            .inner
+            .manifest(&self.plugin)
+            .is_some_and(|m| m.data.searches.contains_key(collection));
         if !owned {
             return Err(Error::internal(format!("plugin {} searches {collection}, which is not one of its Collections with search fields", self.plugin)));
         }
@@ -504,8 +634,17 @@ impl<'a> Tx<'a> {
         if subject.is_some() {
             self.refuse_subject_paths(conds.iter().map(|c| c.field.as_str()))?;
         }
-        let found = self.rd().search(collection, &words, &Self::with_subject(&subject, conds), limit)?;
-        Ok(found.into_iter().filter_map(|d| self.mine(&subject, d)).map(|d| self.seen(collection, d)).collect())
+        let found = self.rd().search(
+            collection,
+            &words,
+            &Self::with_subject(&subject, conds),
+            limit,
+        )?;
+        Ok(found
+            .into_iter()
+            .filter_map(|d| self.mine(&subject, d))
+            .map(|d| self.seen(collection, d))
+            .collect())
     }
     /// Would the caller receive an Event addressed to `audience`? Resolved now, as Pulse resolves it: a Scope asks the
     /// plugin that declares it; an unknown Scope holds no one.
@@ -518,8 +657,17 @@ impl<'a> Tx<'a> {
         if !body.is_object() {
             return Err(Error::internal("documents are JSON objects"));
         }
-        if let Some(schema) = self.inner.manifest(&self.plugin).and_then(|m| m.data.schemas.get(collection)) {
-            crate::schema::validate(schema, &body).map_err(|e| Error::internal(format!("a document of {collection} breaks the schema the plugin declared: {}", e.message)))?;
+        if let Some(schema) = self
+            .inner
+            .manifest(&self.plugin)
+            .and_then(|m| m.data.schemas.get(collection))
+        {
+            crate::schema::validate(schema, &body).map_err(|e| {
+                Error::internal(format!(
+                    "a document of {collection} breaks the schema the plugin declared: {}",
+                    e.message
+                ))
+            })?;
         }
         let now = self.now();
         let owner = self.plugin.clone();
@@ -535,9 +683,19 @@ impl<'a> Tx<'a> {
             body[SUBJECT] = Value::String(s.clone());
         }
         let doc = self.wr()?.put(collection, id, &owner, body, expect, now)?;
-        let kind = if doc.rev == 1 { ChangeKind::Created } else { ChangeKind::Updated };
-        self.docs.push(DocRef { collection: collection.into(), id: id.into(), rev: doc.rev, kind });
-        self.mine(&subject, doc).ok_or_else(|| Error::internal("a stored document lost its person"))
+        let kind = if doc.rev == 1 {
+            ChangeKind::Created
+        } else {
+            ChangeKind::Updated
+        };
+        self.docs.push(DocRef {
+            collection: collection.into(),
+            id: id.into(),
+            rev: doc.rev,
+            kind,
+        });
+        self.mine(&subject, doc)
+            .ok_or_else(|| Error::internal("a stored document lost its person"))
     }
     /// Create with a fresh id; fails if the id exists.
     pub fn create(&mut self, collection: &str, body: Value) -> Result<Doc> {
@@ -548,14 +706,23 @@ impl<'a> Tx<'a> {
         self.may_write(collection)?;
         let now = self.now();
         if let Some(s) = self.subject_for(collection)? {
-            let theirs = self.rd().get(collection, id)?.filter(|d| !d.deleted).is_some_and(|d| d.body.get(SUBJECT).and_then(|v| v.as_str()) != Some(s.as_str()));
+            let theirs = self
+                .rd()
+                .get(collection, id)?
+                .filter(|d| !d.deleted)
+                .is_some_and(|d| d.body.get(SUBJECT).and_then(|v| v.as_str()) != Some(s.as_str()));
             if theirs {
                 return Ok(false);
             }
         }
         let tomb = self.wr()?.delete(collection, id, Expect::Any, now)?;
         if let Some(t) = &tomb {
-            self.docs.push(DocRef { collection: collection.into(), id: id.into(), rev: t.rev, kind: ChangeKind::Deleted });
+            self.docs.push(DocRef {
+                collection: collection.into(),
+                id: id.into(),
+                rev: t.rev,
+                kind: ChangeKind::Deleted,
+            });
         }
         Ok(tomb.is_some())
     }
@@ -568,10 +735,15 @@ impl<'a> Tx<'a> {
         self.inner.check_capability(&self.plugin, "emit")?;
         let decl = self.inner.event_decl(kind, &self.plugin)?;
         if !decl.data.is_null() {
-            crate::schema::validate(&decl.data, &data).map_err(|e| Error::internal(format!("event {kind}: {}", e.message)))?;
+            crate::schema::validate(&decl.data, &data)
+                .map_err(|e| Error::internal(format!("event {kind}: {}", e.message)))?;
         }
         let data = self.redacted(data);
-        self.events.push(Event { kind: kind.into(), audience, data });
+        self.events.push(Event {
+            kind: kind.into(),
+            audience,
+            data,
+        });
         Ok(())
     }
 
@@ -583,15 +755,33 @@ impl<'a> Tx<'a> {
             return Err(Error::internal("a Query may not send Signals"));
         }
         self.inner.check_capability(&self.plugin, "emit")?;
-        let owned = self.inner.plan.active.get(&self.plugin).is_some_and(|a| a.manifest.namespaces.iter().any(|n| kind.starts_with(&format!("{n}."))));
+        let owned = self.inner.plan.active.get(&self.plugin).is_some_and(|a| {
+            a.manifest
+                .namespaces
+                .iter()
+                .any(|n| kind.starts_with(&format!("{n}.")))
+        });
         if !owned {
-            return Err(Error::internal(format!("signal {kind} is outside the namespaces of {}", self.plugin)));
+            return Err(Error::internal(format!(
+                "signal {kind} is outside the namespaces of {}",
+                self.plugin
+            )));
         }
-        if serde_json::to_vec(&data).map(|b| b.len()).unwrap_or(usize::MAX) > crate::pulse::SIGNAL_MAX {
-            return Err(Error::internal(format!("signal {kind} is larger than 16 kB")));
+        if serde_json::to_vec(&data)
+            .map(|b| b.len())
+            .unwrap_or(usize::MAX)
+            > crate::pulse::SIGNAL_MAX
+        {
+            return Err(Error::internal(format!(
+                "signal {kind} is larger than 16 kB"
+            )));
         }
         let data = self.redacted(data);
-        self.signals.push(Event { kind: kind.into(), audience, data });
+        self.signals.push(Event {
+            kind: kind.into(),
+            audience,
+            data,
+        });
         Ok(())
     }
 
@@ -601,7 +791,10 @@ impl<'a> Tx<'a> {
         if self.depth >= 8 {
             return Err(Error::internal("operations call each other too deeply"));
         }
-        let decl = self.inner.op_decl(op).ok_or_else(|| Error::internal(format!("unknown operation {op}")))?;
+        let decl = self
+            .inner
+            .op_decl(op)
+            .ok_or_else(|| Error::internal(format!("unknown operation {op}")))?;
         if self.is_query() && decl.kind == OpKind::Command {
             return Err(Error::internal("a Query may not call a Command"));
         }
@@ -620,20 +813,47 @@ impl<'a> Tx<'a> {
     /// address of its Browser module (with the file's hash), in the order the point calls them. Only for a point this plugin defines
     /// or requires.
     pub fn provided(&mut self, point: &str) -> Result<Vec<Value>> {
-        let m = self.inner.manifest(&self.plugin).ok_or_else(|| Error::internal("no manifest for the calling plugin"))?;
+        let m = self
+            .inner
+            .manifest(&self.plugin)
+            .ok_or_else(|| Error::internal("no manifest for the calling plugin"))?;
         let defines = m.defines.extension_points.contains_key(point);
-        let requires = m.requires.extension_points.iter().any(|p| crate::manifest::point_requirement(p).map(|(n, _)| n).unwrap_or(p) == point);
+        let requires = m.requires.extension_points.iter().any(|p| {
+            crate::manifest::point_requirement(p)
+                .map(|(n, _)| n)
+                .unwrap_or(p)
+                == point
+        });
         if !defines && !requires {
-            return Err(Error::internal(format!("plugin {} neither defines nor requires {point}", self.plugin)));
+            return Err(Error::internal(format!(
+                "plugin {} neither defines nor requires {point}",
+                self.plugin
+            )));
         }
-        let mut provs = self.inner.plan.providers.get(point).cloned().unwrap_or_default();
+        let mut provs = self
+            .inner
+            .plan
+            .providers
+            .get(point)
+            .cloned()
+            .unwrap_or_default();
         provs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         Ok(provs
             .into_iter()
             .filter_map(|(_, id)| {
                 let pm = self.inner.manifest(&id)?;
-                let data = pm.provides.iter().find(|p| p.extension_point == point).and_then(|p| p.data.clone()).unwrap_or(Value::Null);
-                let module = pm.browser.get(point).and_then(|f| self.inner.browser.get(&(id.clone(), f.clone())).map(|(_, h)| format!("/plugins/{}/{f}?v={h}", id.trim_start_matches('@'))));
+                let data = pm
+                    .provides
+                    .iter()
+                    .find(|p| p.extension_point == point)
+                    .and_then(|p| p.data.clone())
+                    .unwrap_or(Value::Null);
+                let module = pm.browser.get(point).and_then(|f| {
+                    self.inner
+                        .browser
+                        .get(&(id.clone(), f.clone()))
+                        .map(|(_, h)| format!("/plugins/{}/{f}?v={h}", id.trim_start_matches('@')))
+                });
                 Some(json!({"plugin": id, "data": data, "module": module}))
             })
             .collect())
@@ -641,12 +861,26 @@ impl<'a> Tx<'a> {
 
     /// Call whatever fills an Extension point this plugin requires, following the point's policy.
     pub fn extension_call(&mut self, point: &str, input: Value) -> Result<Value> {
-        let allowed = self.inner.manifest(&self.plugin).is_some_and(|m| m.requires.extension_points.iter().any(|p| crate::manifest::point_requirement(p).map(|(n, _)| n).unwrap_or(p) == point));
+        let allowed = self.inner.manifest(&self.plugin).is_some_and(|m| {
+            m.requires.extension_points.iter().any(|p| {
+                crate::manifest::point_requirement(p)
+                    .map(|(n, _)| n)
+                    .unwrap_or(p)
+                    == point
+            })
+        });
         if !allowed {
-            return Err(Error::internal(format!("plugin {} did not declare it uses {point}", self.plugin)));
+            return Err(Error::internal(format!(
+                "plugin {} did not declare it uses {point}",
+                self.plugin
+            )));
         }
-        let def = self.inner.extension_def(point).ok_or_else(|| Error::internal(format!("unknown extension point {point}")))?;
-        crate::schema::validate(&def.input, &input).map_err(|e| Error::internal(format!("{point}: {}", e.message)))?;
+        let def = self
+            .inner
+            .extension_def(point)
+            .ok_or_else(|| Error::internal(format!("unknown extension point {point}")))?;
+        crate::schema::validate(&def.input, &input)
+            .map_err(|e| Error::internal(format!("{point}: {}", e.message)))?;
         let providers = self.inner.providers_of(point);
         let caller = std::mem::take(&mut self.plugin);
         let mut results: Vec<Value> = vec![];
@@ -676,17 +910,30 @@ impl<'a> Tx<'a> {
                     break;
                 }
                 (CallPolicy::First, _) => {}
-                (CallPolicy::Many, Ok(v)) => results.push(json!({ "provider": pid, "ok": true, "output": v })),
-                (CallPolicy::Many, Err(e)) => results.push(json!({ "provider": pid, "ok": false, "error": e.message })),
+                (CallPolicy::Many, Ok(v)) => {
+                    results.push(json!({ "provider": pid, "ok": true, "output": v }))
+                }
+                (CallPolicy::Many, Err(e)) => {
+                    results.push(json!({ "provider": pid, "ok": false, "error": e.message }))
+                }
             }
         }
         self.plugin = caller;
-        Ok(if def.policy == CallPolicy::Many { Value::Array(results) } else { answer })
+        Ok(if def.policy == CallPolicy::Many {
+            Value::Array(results)
+        } else {
+            answer
+        })
     }
 
     /// Make a conflict out of a plain failure of a stale-state check.
     pub fn stale(reason: &str, what: &str) -> Error {
-        Error::new(Category::Conflict, reason, format!("{what} changed since you read it")).with_reason(reason)
+        Error::new(
+            Category::Conflict,
+            reason,
+            format!("{what} changed since you read it"),
+        )
+        .with_reason(reason)
     }
 }
 
@@ -740,12 +987,25 @@ impl<'a> Outbound<'a> {
     }
     /// The Settings the operator gave this plugin in the Profile (null when none).
     pub fn settings(&self) -> Value {
-        self.core.inner.settings.get(&self.plugin).cloned().unwrap_or(Value::Null)
+        self.core
+            .inner
+            .settings
+            .get(&self.plugin)
+            .cloned()
+            .unwrap_or(Value::Null)
     }
     pub fn log(&self, level: crate::telemetry::Level, key: &str, fields: Value) {
         let t = &self.core.inner.telemetry;
         if t.enabled(level, &self.plugin) {
-            t.log(crate::telemetry::record(self.now(), level, &self.plugin, key, fields, None, Some(self.request)));
+            t.log(crate::telemetry::record(
+                self.now(),
+                level,
+                &self.plugin,
+                key,
+                fields,
+                None,
+                Some(self.request),
+            ));
         }
     }
     /// The network. Needs the capability `net`, granted in the Profile.
@@ -758,8 +1018,14 @@ impl<'a> Outbound<'a> {
     /// must make after checking something a person cannot be trusted to (a file it just fetched). Needs the capability `call`.
     pub fn call_as_self(&self, op: &str, input: Value) -> Result<Value> {
         self.core.inner.check_capability(&self.plugin, "call")?;
-        let me = crate::ports::Identity::new(&self.plugin, &self.plugin, &[&format!("plugin:{}", self.plugin)]);
-        self.core.call_as_with(&me, op, input, None, self.correlation).map(|r| r.output)
+        let me = crate::ports::Identity::new(
+            &self.plugin,
+            &self.plugin,
+            &[&format!("plugin:{}", self.plugin)],
+        );
+        self.core
+            .call_as_with(&me, op, input, None, self.correlation)
+            .map(|r| r.output)
     }
     /// The font data of every enabled font plugin: what an outbound Operation that stores fonts may fetch (ADR 0090).
     pub fn font_data(&self) -> Vec<Value> {
@@ -768,7 +1034,13 @@ impl<'a> Outbound<'a> {
     /// The shell's services. Needs the capability `shell`, granted in the Profile.
     pub fn shell(&self) -> Result<Arc<dyn ShellServices>> {
         self.core.inner.check_capability(&self.plugin, "shell")?;
-        self.core.inner.shell.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| Error::unsupported("shell", "none"))
+        self.core
+            .inner
+            .shell
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| Error::unsupported("shell", "none"))
     }
     /// The secret the person this work is for gave this plugin ([ADR 0138]), or None. Needs the capability `secrets`.
     ///
@@ -781,7 +1053,10 @@ impl<'a> Outbound<'a> {
         let id = format!("{}\u{1f}{}\u{1f}{}", self.plugin, self.who.subject, name);
         let mut found = None;
         self.core.inner.db.read(&mut |r| {
-            found = r.get(SECRETS, &id)?.filter(|d| !d.deleted).and_then(|d| d.body["value"].as_str().map(String::from));
+            found = r
+                .get(SECRETS, &id)?
+                .filter(|d| !d.deleted)
+                .and_then(|d| d.body["value"].as_str().map(String::from));
             Ok(())
         })?;
         Ok(found)
@@ -789,6 +1064,8 @@ impl<'a> Outbound<'a> {
     /// Call an Operation as the same Subject, with the same checks as from outside, in a transaction of its own.
     pub fn call(&self, op: &str, input: Value) -> Result<Value> {
         self.core.inner.check_capability(&self.plugin, "call")?;
-        self.core.call_as_with(self.who, op, input, None, self.correlation).map(|r| r.output)
+        self.core
+            .call_as_with(self.who, op, input, None, self.correlation)
+            .map(|r| r.output)
     }
 }

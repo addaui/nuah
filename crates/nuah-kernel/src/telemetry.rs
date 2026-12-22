@@ -66,7 +66,10 @@ pub struct ErrorInfo {
 impl ErrorInfo {
     pub fn of(e: &Error, reference: Option<&str>) -> Self {
         ErrorInfo {
-            category: serde_json::to_value(e.category).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+            category: serde_json::to_value(e.category)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
             key: e.key.clone(),
             reason: e.reason.clone(),
             message: e.message.clone(),
@@ -209,12 +212,16 @@ impl TelemetrySettings {
         let mut out = vec![];
         if let Some(l) = &self.level {
             if Level::parse(l).is_none() {
-                out.push(format!("telemetry.level `{l}` is not one of error, warn, info, debug, trace"));
+                out.push(format!(
+                    "telemetry.level `{l}` is not one of error, warn, info, debug, trace"
+                ));
             }
         }
         for (t, l) in &self.levels {
             if Level::parse(l).is_none() {
-                out.push(format!("telemetry.levels.{t} `{l}` is not one of error, warn, info, debug, trace"));
+                out.push(format!(
+                    "telemetry.levels.{t} `{l}` is not one of error, warn, info, debug, trace"
+                ));
             }
         }
         if let Some(s) = self.trace_sample {
@@ -244,28 +251,41 @@ pub(crate) struct Dispatcher<T: Send + 'static> {
 }
 
 impl<T: Send + 'static> Dispatcher<T> {
-    pub(crate) fn start(name: &str, cap: usize, mut handle: impl FnMut(T) + Send + 'static, mut flush: impl FnMut() + Send + 'static) -> Self {
+    pub(crate) fn start(
+        name: &str,
+        cap: usize,
+        mut handle: impl FnMut(T) + Send + 'static,
+        mut flush: impl FnMut() + Send + 'static,
+    ) -> Self {
         let (tx, rx): (SyncSender<Msg<T>>, Receiver<Msg<T>>) = sync_channel(cap.max(1));
-        let spawned = std::thread::Builder::new().name(format!("nuah-telemetry-{name}")).spawn(move || {
-            while let Ok(m) = rx.recv() {
-                match m {
-                    Msg::Item(t) => handle(t),
-                    Msg::Flush(done) => {
-                        flush();
-                        let _ = done.send(());
+        let spawned = std::thread::Builder::new()
+            .name(format!("nuah-telemetry-{name}"))
+            .spawn(move || {
+                while let Ok(m) = rx.recv() {
+                    match m {
+                        Msg::Item(t) => handle(t),
+                        Msg::Flush(done) => {
+                            flush();
+                            let _ = done.send(());
+                        }
                     }
                 }
-            }
-            flush();
-        });
+                flush();
+            });
         // If a thread cannot be made, the Adapter simply never receives anything.
         let _ = spawned;
-        Dispatcher { name: name.into(), tx, dropped: Arc::new(AtomicU64::new(0)) }
+        Dispatcher {
+            name: name.into(),
+            tx,
+            dropped: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     /// Never blocks. A full queue drops the signal and counts it.
     pub(crate) fn send(&self, t: T) {
-        if let Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) = self.tx.try_send(Msg::Item(t)) {
+        if let Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) =
+            self.tx.try_send(Msg::Item(t))
+        {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -295,7 +315,9 @@ impl<T: Send + 'static> Dispatcher<T> {
 
 // ---- metrics the Core keeps ------------------------------------------------------------------------------
 
-const BUCKETS: [f64; 12] = [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0];
+const BUCKETS: [f64; 12] = [
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0,
+];
 
 #[derive(Clone)]
 struct Cell {
@@ -312,7 +334,10 @@ pub struct Metrics {
 }
 
 fn key(name: &str, labels: &[(&str, &str)]) -> (String, Vec<(String, String)>) {
-    let mut l: Vec<(String, String)> = labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let mut l: Vec<(String, String)> = labels
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
     l.sort();
     (name.into(), l)
 }
@@ -320,7 +345,12 @@ fn key(name: &str, labels: &[(&str, &str)]) -> (String, Vec<(String, String)>) {
 impl Metrics {
     fn cell(&self, name: &str, labels: &[(&str, &str)], kind: Kind, f: impl FnOnce(&mut Cell)) {
         let mut g = self.cells.lock().unwrap_or_else(|e| e.into_inner());
-        let c = g.entry(key(name, labels)).or_insert(Cell { kind, value: 0.0, buckets: [0; 12], count: 0 });
+        let c = g.entry(key(name, labels)).or_insert(Cell {
+            kind,
+            value: 0.0,
+            buckets: [0; 12],
+            count: 0,
+        });
         f(c);
     }
     /// Add to a counter.
@@ -352,7 +382,15 @@ impl Metrics {
                 kind: c.kind,
                 labels: labels.iter().cloned().collect(),
                 value: c.value,
-                buckets: if c.kind == Kind::Histogram { BUCKETS.iter().cloned().zip(c.buckets.iter().cloned()).collect() } else { vec![] },
+                buckets: if c.kind == Kind::Histogram {
+                    BUCKETS
+                        .iter()
+                        .cloned()
+                        .zip(c.buckets.iter().cloned())
+                        .collect()
+                } else {
+                    vec![]
+                },
                 count: c.count,
             })
             .collect();
@@ -382,35 +420,74 @@ impl Telemetry {
         beats: Vec<Arc<dyn HeartbeatAdapter>>,
     ) -> Self {
         let cap = s.queue.unwrap_or(1024);
-        let default = s.level.as_deref().and_then(Level::parse).unwrap_or(Level::Info);
-        let targets = s.levels.iter().filter_map(|(t, l)| Level::parse(l).map(|l| (t.clone(), l))).collect();
+        let default = s
+            .level
+            .as_deref()
+            .and_then(Level::parse)
+            .unwrap_or(Level::Info);
+        let targets = s
+            .levels
+            .iter()
+            .filter_map(|(t, l)| Level::parse(l).map(|l| (t.clone(), l)))
+            .collect();
         let logs = logs
             .into_iter()
             .map(|a| {
                 let min = a.min_level();
                 let (a2, a3) = (a.clone(), a.clone());
-                (Dispatcher::start(a.name(), cap, move |r: Arc<Record>| a2.record(&r), move || a3.flush()), min)
+                (
+                    Dispatcher::start(
+                        a.name(),
+                        cap,
+                        move |r: Arc<Record>| a2.record(&r),
+                        move || a3.flush(),
+                    ),
+                    min,
+                )
             })
             .collect();
         let traces = traces
             .into_iter()
             .map(|a| {
                 let (a2, a3) = (a.clone(), a.clone());
-                Dispatcher::start(a.name(), cap, move |s: Arc<Span>| a2.span(&s), move || a3.flush())
+                Dispatcher::start(
+                    a.name(),
+                    cap,
+                    move |s: Arc<Span>| a2.span(&s),
+                    move || a3.flush(),
+                )
             })
             .collect();
         let metric_out = metric
             .into_iter()
             .map(|a| {
                 let (a2, a3, secs) = (a.clone(), a.clone(), a.interval_secs());
-                (Dispatcher::start(a.name(), 2, move |s: Arc<Snapshot>| a2.export(&s), move || a3.flush()), secs, Mutex::new(Instant::now()))
+                (
+                    Dispatcher::start(
+                        a.name(),
+                        2,
+                        move |s: Arc<Snapshot>| a2.export(&s),
+                        move || a3.flush(),
+                    ),
+                    secs,
+                    Mutex::new(Instant::now()),
+                )
             })
             .collect();
         let beat_out = beats
             .into_iter()
             .map(|a| {
                 let (a2, a3, secs) = (a.clone(), a.clone(), a.interval_secs());
-                (Dispatcher::start(a.name(), 2, move |h: Arc<Health>| a2.beat(&h), move || a3.flush()), secs, Mutex::new(Instant::now()))
+                (
+                    Dispatcher::start(
+                        a.name(),
+                        2,
+                        move |h: Arc<Health>| a2.beat(&h),
+                        move || a3.flush(),
+                    ),
+                    secs,
+                    Mutex::new(Instant::now()),
+                )
             })
             .collect();
         let now = Instant::now();
@@ -469,7 +546,9 @@ impl Telemetry {
         if self.sample >= 1.0 {
             return true;
         }
-        let h = request.bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
+        let h = request.bytes().fold(14695981039346656037u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(1099511628211)
+        });
         (h % 10_000) as f64 / 10_000.0 < self.sample
     }
 
@@ -501,9 +580,17 @@ impl Telemetry {
     pub(crate) fn tick(&self, now_ms: Millis, health: impl FnOnce() -> Health) {
         let health: Box<dyn FnOnce() -> Health> = Box::new(health);
         for (name, n) in self.dropped_total() {
-            self.metrics.set("nuah_telemetry_dropped_total", &[("adapter", &name)], n as f64);
+            self.metrics.set(
+                "nuah_telemetry_dropped_total",
+                &[("adapter", &name)],
+                n as f64,
+            );
         }
-        self.metrics.set("nuah_uptime_seconds", &[], self.started.elapsed().as_secs_f64());
+        self.metrics.set(
+            "nuah_uptime_seconds",
+            &[],
+            self.started.elapsed().as_secs_f64(),
+        );
         let now = Instant::now();
         // Each Adapter has its own interval: it is handed a snapshot when its own time has passed.
         let mut snap: Option<Arc<Snapshot>> = None;
@@ -511,7 +598,10 @@ impl Telemetry {
             let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
             if *secs > 0 && now.duration_since(*last).as_secs() >= *secs {
                 *last = now;
-                d.send(snap.get_or_insert_with(|| Arc::new(self.metrics.snapshot(now_ms))).clone());
+                d.send(
+                    snap.get_or_insert_with(|| Arc::new(self.metrics.snapshot(now_ms)))
+                        .clone(),
+                );
             }
         }
         let mut health = Some(health);
@@ -550,7 +640,12 @@ impl Telemetry {
 }
 
 fn fallback_line(r: &Record) -> String {
-    let mut s = format!("{} [{}] {}", r.level.as_str().to_uppercase(), r.target, r.key);
+    let mut s = format!(
+        "{} [{}] {}",
+        r.level.as_str().to_uppercase(),
+        r.target,
+        r.key
+    );
     if !r.fields.is_null() {
         s.push(' ');
         s.push_str(&r.fields.to_string());
@@ -564,8 +659,24 @@ fn fallback_line(r: &Record) -> String {
     s
 }
 
-pub(crate) fn record(time: Millis, level: Level, target: &str, key: &str, fields: Value, error: Option<ErrorInfo>, request: Option<&str>) -> Record {
-    Record { time, level, target: target.into(), key: key.into(), fields, error, request: request.map(String::from) }
+pub(crate) fn record(
+    time: Millis,
+    level: Level,
+    target: &str,
+    key: &str,
+    fields: Value,
+    error: Option<ErrorInfo>,
+    request: Option<&str>,
+) -> Record {
+    Record {
+        time,
+        level,
+        target: target.into(),
+        key: key.into(),
+        fields,
+        error,
+        request: request.map(String::from),
+    }
 }
 
 /// A health snapshot with no checks beyond readiness; the Core adds its own.

@@ -39,7 +39,10 @@ impl Core {
             let d = &inner.manifest(owner).unwrap().operations[name];
             let mut reasons = d.reasons.clone();
             for h in inner.plan.hooks.iter().filter(|h| h.matches(name)) {
-                if let Some(hd) = inner.manifest(&h.plugin).and_then(|m| m.hooks.iter().find(|x| x.handler == h.handler)) {
+                if let Some(hd) = inner
+                    .manifest(&h.plugin)
+                    .and_then(|m| m.hooks.iter().find(|x| x.handler == h.handler))
+                {
                     reasons.extend(hd.reasons.clone());
                 }
             }
@@ -56,14 +59,40 @@ impl Core {
         let mut events = Map::new();
         for (kind, owner) in &inner.plan.events {
             let d = &inner.manifest(owner).unwrap().events[kind];
-            events.insert(kind.clone(), json!({"plugin": owner, "description": d.description, "data": d.data}));
+            events.insert(
+                kind.clone(),
+                json!({"plugin": owner, "description": d.description, "data": d.data}),
+            );
         }
         let mut perms = Map::new();
         for (p, roles) in &inner.plan.table {
-            perms.insert(p.clone(), json!({"roles": roles, "held": roles.iter().any(|r| who.has_role(r))}));
+            perms.insert(
+                p.clone(),
+                json!({"roles": roles, "held": roles.iter().any(|r| who.has_role(r))}),
+            );
         }
-        let themes: Vec<Value> = inner.plan.active.iter().filter_map(|(id, a)| a.manifest.theme.as_ref().map(|t| json!({"id": id, "name": a.manifest.name, "tokens": t}))).collect();
-        let fonts: Vec<Value> = inner.plan.active.iter().filter_map(|(id, a)| a.manifest.fonts.as_ref().map(|f| json!({"id": id, "name": a.manifest.name, "families": f}))).collect();
+        let themes: Vec<Value> = inner
+            .plan
+            .active
+            .iter()
+            .filter_map(|(id, a)| {
+                a.manifest
+                    .theme
+                    .as_ref()
+                    .map(|t| json!({"id": id, "name": a.manifest.name, "tokens": t}))
+            })
+            .collect();
+        let fonts: Vec<Value> = inner
+            .plan
+            .active
+            .iter()
+            .filter_map(|(id, a)| {
+                a.manifest
+                    .fonts
+                    .as_ref()
+                    .map(|f| json!({"id": id, "name": a.manifest.name, "families": f}))
+            })
+            .collect();
         let points: Map<String, Value> = inner.plan.ext_points.iter().map(|(n, (owner, d))| {
             let providers: Vec<&String> = inner.plan.providers.get(n).map(|v| v.iter().map(|(_, p)| p).collect()).unwrap_or_default();
             (n.clone(), json!({"owner": owner, "policy": d.policy, "version": d.version, "browser": d.browser, "providers": providers}))
@@ -80,14 +109,24 @@ impl Core {
                 }
             }
         }
-        slots.sort_by(|a, b| (a["slot"].as_str(), a["order"].as_i64(), a["id"].as_str()).cmp(&(b["slot"].as_str(), b["order"].as_i64(), b["id"].as_str())));
+        slots.sort_by(|a, b| {
+            (a["slot"].as_str(), a["order"].as_i64(), a["id"].as_str()).cmp(&(
+                b["slot"].as_str(),
+                b["order"].as_i64(),
+                b["id"].as_str(),
+            ))
+        });
         let mut d = json!({
             "envelope": ENVELOPE_VERSION, "contract": inner.plan.hash, "profile": inner.profile_name,
             "who": who, "plugins": plugins, "operations": ops, "events": events,
             "permissions": perms, "themes": themes, "fonts": fonts, "extension_points": points, "slots": slots, "browser": self.browser_modules(),
         });
         // what the instance is built from, for a signed-in person (ADR 0100)
-        let about = inner.about.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let about = inner
+            .about
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if !about.is_null() {
             d["about"] = about;
         }

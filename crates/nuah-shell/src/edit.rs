@@ -6,7 +6,7 @@
 
 use nuah_adapters::AuthPassword;
 use nuah_kernel::setup::{catalog_info, profile_from_json, restore_profile};
-use nuah_kernel::{Catalog, Core, Distribution, ShellServices, Problem, Profile};
+use nuah_kernel::{Catalog, Core, Distribution, Problem, Profile, ShellServices};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +30,16 @@ pub struct ProfileStore {
 
 impl ProfileStore {
     pub fn new(product: &str, catalog: Catalog, starting_point: Profile, path: PathBuf) -> Self {
-        ProfileStore { product: product.into(), catalog, starting_point, path, saved: Arc::new(tokio::sync::Notify::new()), restart: Arc::new(tokio::sync::Notify::new()), notice: std::sync::Mutex::new(None), default_reach: std::sync::Mutex::new(None) }
+        ProfileStore {
+            product: product.into(),
+            catalog,
+            starting_point,
+            path,
+            saved: Arc::new(tokio::sync::Notify::new()),
+            restart: Arc::new(tokio::sync::Notify::new()),
+            notice: std::sync::Mutex::new(None),
+            default_reach: std::sync::Mutex::new(None),
+        }
     }
 
     /// Remember a message for the next `state` (the shell sets it when a saved file did not start).
@@ -49,7 +58,11 @@ impl ProfileStore {
     pub fn dist(&self, mut profile: Profile) -> Distribution {
         // a draft is checked as the next start would check it; the file keeps only what the operator chose
         profile.reach = profile.reach.or_else(|| self.default_reach());
-        Distribution { name: self.product.clone(), catalog: self.catalog.clone(), profile }
+        Distribution {
+            name: self.product.clone(),
+            catalog: self.catalog.clone(),
+            profile,
+        }
     }
 
     /// The Profile on disk, or why it could not be read.
@@ -58,7 +71,8 @@ impl ProfileStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("cannot read {}: {e}", self.path.display())),
             Ok(text) => {
-                let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", self.path.display()))?;
+                let v: Value = serde_json::from_str(&text)
+                    .map_err(|e| format!("{} is not JSON: {e}", self.path.display()))?;
                 profile_from_json(&v).map(Some)
             }
         }
@@ -74,7 +88,11 @@ impl ProfileStore {
     }
 
     /// Lock the contract and write the draft if it has no Problems; otherwise the Problems, and nothing is written.
-    pub fn commit(&self, mut p: Profile, mut problems: Vec<Problem>) -> Result<Vec<Problem>, String> {
+    pub fn commit(
+        &self,
+        mut p: Profile,
+        mut problems: Vec<Problem>,
+    ) -> Result<Vec<Problem>, String> {
         let dist = self.dist(p.clone());
         p.contract = Some(Core::contract_for(&dist));
         problems.extend(Core::check_for_setup(&dist));
@@ -85,7 +103,8 @@ impl ProfileStore {
         if self.path.exists() {
             let _ = std::fs::copy(&self.path, self.path.with_extension("json.bak"));
         }
-        write_profile(&self.path, &p).map_err(|e| format!("could not write {}: {e}", self.path.display()))?;
+        write_profile(&self.path, &p)
+            .map_err(|e| format!("could not write {}: {e}", self.path.display()))?;
         self.saved.notify_one();
         Ok(vec![])
     }
@@ -105,7 +124,11 @@ impl ShellServices for ProfileStore {
         body["file_exists"] = json!(exists);
         body["load_error"] = json!(load_error);
         body["reach_default"] = json!(self.default_reach());
-        body["notice"] = json!(self.notice.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        body["notice"] = json!(self
+            .notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone());
         Ok(body)
     }
     fn check(&self, draft: &Value) -> Result<Vec<Problem>, String> {
@@ -123,7 +146,15 @@ impl ShellServices for ProfileStore {
 /// The enabled plugin that keeps accounts and wants a first one made at setup (`x-first-account` on its
 /// `accounts` setting names how the password is stored; `password-hash` is the one understood here).
 pub fn first_account_plugin(catalog: &Catalog, p: &Profile) -> Option<String> {
-    catalog.0.iter().map(|pl| pl.manifest()).find(|m| p.enabled.contains(&m.id) && m.settings_schema["properties"]["accounts"]["x-first-account"] == "password-hash").map(|m| m.id)
+    catalog
+        .0
+        .iter()
+        .map(|pl| pl.manifest())
+        .find(|m| {
+            p.enabled.contains(&m.id)
+                && m.settings_schema["properties"]["accounts"]["x-first-account"] == "password-hash"
+        })
+        .map(|m| m.id)
 }
 
 /// Does the Profile already hold accounts for that plugin (a hidden secret stands for accounts already saved)?
@@ -147,7 +178,10 @@ pub fn first_account_problem(plugin: &str, username: &str, password: &str) -> Op
 pub fn put_first_account(p: &mut Profile, plugin: &str, username: &str, password: &str) {
     let name = username.trim();
     let acc = json!([{"username": name, "display": name, "password_hash": AuthPassword::hash_password(password), "roles": ["admin"]}]);
-    let slot = p.settings.entry(plugin.to_string()).or_insert_with(|| json!({}));
+    let slot = p
+        .settings
+        .entry(plugin.to_string())
+        .or_insert_with(|| json!({}));
     if let Some(o) = slot.as_object_mut() {
         o.insert("accounts".into(), acc);
     }
@@ -156,9 +190,21 @@ pub fn put_first_account(p: &mut Profile, plugin: &str, username: &str, password
 /// The enabled plugin with a setting that holds the hash of a password the person picks in the wizard (`x-wizard-password` on the
 /// setting), as the plugin and the setting's name. The wizard asks for the password, hashes it and stores the hash there.
 pub fn settings_password_slot(catalog: &Catalog, p: &Profile) -> Option<(String, String)> {
-    catalog.0.iter().map(|pl| pl.manifest()).filter(|m| p.enabled.contains(&m.id)).find_map(|m| {
-        m.settings_schema["properties"].as_object().and_then(|props| props.iter().find(|(_, v)| v["x-wizard-password"] == true).map(|(k, _)| (m.id.clone(), k.clone())))
-    })
+    catalog
+        .0
+        .iter()
+        .map(|pl| pl.manifest())
+        .filter(|m| p.enabled.contains(&m.id))
+        .find_map(|m| {
+            m.settings_schema["properties"]
+                .as_object()
+                .and_then(|props| {
+                    props
+                        .iter()
+                        .find(|(_, v)| v["x-wizard-password"] == true)
+                        .map(|(k, _)| (m.id.clone(), k.clone()))
+                })
+        })
 }
 
 /// Is there a password hash (or a hidden one that stands for it) in that setting already?
@@ -172,12 +218,22 @@ pub fn has_settings_password(p: &Profile, plugin: &str, key: &str) -> bool {
 
 /// The Problem for a settings password that was not given properly, or None when it is fine.
 pub fn settings_password_problem(plugin: &str, password: &str) -> Option<Problem> {
-    (password.chars().count() < MIN_PASSWORD).then(|| Problem { code: "settings_password_missing".into(), plugins: vec![plugin.into()], message: format!("Choose a password of at least {MIN_PASSWORD} characters for the settings area."), details: Default::default() })
+    (password.chars().count() < MIN_PASSWORD).then(|| Problem {
+        code: "settings_password_missing".into(),
+        plugins: vec![plugin.into()],
+        message: format!(
+            "Choose a password of at least {MIN_PASSWORD} characters for the settings area."
+        ),
+        details: Default::default(),
+    })
 }
 
 /// Put the hash of the password into that setting.
 pub fn put_settings_password(p: &mut Profile, plugin: &str, key: &str, password: &str) {
-    let slot = p.settings.entry(plugin.to_string()).or_insert_with(|| json!({}));
+    let slot = p
+        .settings
+        .entry(plugin.to_string())
+        .or_insert_with(|| json!({}));
     if let Some(o) = slot.as_object_mut() {
         o.insert(key.into(), json!(AuthPassword::hash_password(password)));
     }
@@ -199,7 +255,11 @@ pub fn write_profile(path: &Path, p: &Profile) -> std::io::Result<()> {
     if let Ok(meta) = std::fs::metadata(path) {
         let _ = f.set_permissions(meta.permissions());
     }
-    f.write_all(serde_json::to_string_pretty(p).expect("a Profile serialises").as_bytes())?;
+    f.write_all(
+        serde_json::to_string_pretty(p)
+            .expect("a Profile serialises")
+            .as_bytes(),
+    )?;
     f.write_all(b"\n")?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)
@@ -217,17 +277,36 @@ pub fn without(catalog: &Catalog, p: &Profile, plugin: &str) -> (Profile, Vec<St
     // a plugin that needs an Extension point by version names no plugin (ADR 0095): it goes when the point it needs went with
     // the plugins taken out, which shows as a problem the Profile did not have before
     let stranded = |q: &Profile| -> Vec<(String, String)> {
-        let dist = Distribution { name: String::new(), catalog: Catalog(catalog.0.clone()), profile: q.clone() };
-        Core::check(&dist).into_iter().filter(|pr| pr.code == "unknown_extension_point").filter_map(|pr| pr.plugins.first().map(|x| (x.clone(), pr.message.clone()))).collect()
+        let dist = Distribution {
+            name: String::new(),
+            catalog: Catalog(catalog.0.clone()),
+            profile: q.clone(),
+        };
+        Core::check(&dist)
+            .into_iter()
+            .filter(|pr| pr.code == "unknown_extension_point")
+            .filter_map(|pr| pr.plugins.first().map(|x| (x.clone(), pr.message.clone())))
+            .collect()
     };
     let before = stranded(p);
     loop {
         q.enabled.retain(|x| !gone.contains(x));
-        let dist = Distribution { name: String::new(), catalog: Catalog(catalog.0.clone()), profile: q.clone() };
-        let points: Vec<String> = stranded(&q).into_iter().filter(|x| !before.contains(x)).map(|(id, _)| id).collect();
+        let dist = Distribution {
+            name: String::new(),
+            catalog: Catalog(catalog.0.clone()),
+            profile: q.clone(),
+        };
+        let points: Vec<String> = stranded(&q)
+            .into_iter()
+            .filter(|x| !before.contains(x))
+            .map(|(id, _)| id)
+            .collect();
         let next: Vec<String> = Core::check(&dist)
             .into_iter()
-            .filter(|pr| pr.code == "missing_dependency" && pr.plugins.get(1).is_some_and(|d| gone.contains(d)))
+            .filter(|pr| {
+                pr.code == "missing_dependency"
+                    && pr.plugins.get(1).is_some_and(|d| gone.contains(d))
+            })
             .filter_map(|pr| pr.plugins.first().cloned())
             .chain(points)
             .filter(|x| !gone.contains(x))
@@ -247,7 +326,11 @@ pub fn without(catalog: &Catalog, p: &Profile, plugin: &str) -> (Profile, Vec<St
 /// Moves the saved Profile off plugins the catalog no longer has onto their successors (`replaces`, and the product's own renames),
 /// and saves it, so the console and a product's settings edit the Profile as it now is. Returns each move; with none, the file is not
 /// touched.
-pub fn move_to_successors(catalog: &Catalog, path: &Path, also: &[(String, String)]) -> std::io::Result<Vec<(String, String)>> {
+pub fn move_to_successors(
+    catalog: &Catalog,
+    path: &Path,
+    also: &[(String, String)],
+) -> std::io::Result<Vec<(String, String)>> {
     let text = std::fs::read_to_string(path)?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(std::io::Error::other)?;
     let mut p = nuah_kernel::setup::profile_from_json(&v).map_err(std::io::Error::other)?;
@@ -261,7 +344,10 @@ pub fn move_to_successors(catalog: &Catalog, path: &Path, also: &[(String, Strin
 /// Lets the product bring an older saved Profile up to what this version needs ([`crate::Product::upgrade_profile`]). When it
 /// changed something the earlier file is kept as `<file>.before-upgrade` and the new one saved; with nothing to do the file is not
 /// touched. Returns what the product said it did.
-pub fn upgrade_saved(path: &Path, f: &mut dyn FnMut(&mut Profile) -> Vec<String>) -> std::io::Result<Vec<String>> {
+pub fn upgrade_saved(
+    path: &Path,
+    f: &mut dyn FnMut(&mut Profile) -> Vec<String>,
+) -> std::io::Result<Vec<String>> {
     let text = std::fs::read_to_string(path)?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(std::io::Error::other)?;
     let mut p = nuah_kernel::setup::profile_from_json(&v).map_err(std::io::Error::other)?;

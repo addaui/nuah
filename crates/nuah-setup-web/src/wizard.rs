@@ -11,16 +11,20 @@
 //!
 //! [ADR 0014]: https://docs.addaui.com/nuah/adr/0014-setup-wizard-is-a-separate-mode-with-a-setup-code-and-no-secrets/
 
-use nuah_http::{guard, header_str, refuse, Config};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nuah_shell::edit::{first_account_plugin, first_account_problem, has_accounts, has_settings_password, put_first_account, put_settings_password, settings_password_problem, settings_password_slot, ProfileStore};
+use nuah_http::{guard, header_str, refuse, Config};
 use nuah_kernel::setup::redact_profile;
-use nuah_kernel::{Core, ShellServices, Problem, Profile};
+use nuah_kernel::{Core, Problem, Profile, ShellServices};
+use nuah_shell::edit::{
+    first_account_plugin, first_account_problem, has_accounts, has_settings_password,
+    put_first_account, put_settings_password, settings_password_problem, settings_password_slot,
+    ProfileStore,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -39,12 +43,21 @@ struct Setup(Arc<SetupConfig>);
 
 /// Equal-time comparison, so the code cannot be guessed from response timing.
 fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 async fn need_code(State(s): State<Setup>, req: Request, next: Next) -> Response {
     if !header_str(req.headers(), "x-nuah-setup").is_some_and(|c| same(c.trim(), &s.0.code)) {
-        return refuse(StatusCode::UNAUTHORIZED, "unauthenticated", "setup.bad_code", "Enter the setup code the server printed when it started.");
+        return refuse(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "setup.bad_code",
+            "Enter the setup code the server printed when it started.",
+        );
     }
     next.run(req).await
 }
@@ -52,7 +65,12 @@ async fn need_code(State(s): State<Setup>, req: Request, next: Next) -> Response
 async fn state(State(s): State<Setup>) -> Response {
     match s.0.store.state() {
         Ok(body) => Json(body).into_response(),
-        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", "setup.state_failed", &e),
+        Err(e) => refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "setup.state_failed",
+            &e,
+        ),
     }
 }
 
@@ -62,12 +80,27 @@ async fn state(State(s): State<Setup>) -> Response {
 fn draft(s: &Setup, body: &Value, hash: bool) -> Result<(Profile, Vec<Problem>), Response> {
     let mut body = body.clone();
     let first = body.as_object_mut().and_then(|o| o.remove("first_account"));
-    let settings_password = body.as_object_mut().and_then(|o| o.remove("settings_password")).and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    let mut p = s.0.store.draft(&body).map_err(|m| refuse(StatusCode::BAD_REQUEST, "invalid", "setup.bad_profile", &m))?;
+    let settings_password = body
+        .as_object_mut()
+        .and_then(|o| o.remove("settings_password"))
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
+    let mut p =
+        s.0.store
+            .draft(&body)
+            .map_err(|m| refuse(StatusCode::BAD_REQUEST, "invalid", "setup.bad_profile", &m))?;
     let mut problems = vec![];
     if let Some(plugin) = first_account_plugin(&s.0.store.catalog, &p) {
-        let name = first.as_ref().and_then(|f| f["username"].as_str()).unwrap_or("").to_string();
-        let password = first.as_ref().and_then(|f| f["password"].as_str()).unwrap_or("").to_string();
+        let name = first
+            .as_ref()
+            .and_then(|f| f["username"].as_str())
+            .unwrap_or("")
+            .to_string();
+        let password = first
+            .as_ref()
+            .and_then(|f| f["password"].as_str())
+            .unwrap_or("")
+            .to_string();
         if !has_accounts(&p, &plugin) {
             match first_account_problem(&plugin, &name, &password) {
                 Some(problem) => problems.push(problem),
@@ -106,14 +139,31 @@ async fn save(State(s): State<Setup>, Json(body): Json<Value>) -> Response {
     };
     let shown = redact_profile(&s.0.store.dist(p.clone()));
     match s.0.store.commit(p, problems) {
-        Ok(problems) if problems.is_empty() => Json(json!({"ok": true, "saved": s.0.store.path.display().to_string(), "profile": shown})).into_response(),
-        Ok(problems) => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"ok": false, "problems": problems}))).into_response(),
-        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", "setup.write_failed", &e),
+        Ok(problems) if problems.is_empty() => Json(
+            json!({"ok": true, "saved": s.0.store.path.display().to_string(), "profile": shown}),
+        )
+        .into_response(),
+        Ok(problems) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"ok": false, "problems": problems})),
+        )
+            .into_response(),
+        Err(e) => refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "setup.write_failed",
+            &e,
+        ),
     }
 }
 
 pub fn setup_router(cfg: SetupConfig) -> Router {
-    let server = Arc::new(Config { hosts: cfg.server.hosts.clone(), secure_cookie: false, faces: cfg.server.faces.clone(), ..Config::default() });
+    let server = Arc::new(Config {
+        hosts: cfg.server.hosts.clone(),
+        secure_cookie: false,
+        faces: cfg.server.faces.clone(),
+        ..Config::default()
+    });
     let faces = cfg.server.faces.clone();
     let s = Setup(Arc::new(cfg));
     let api = Router::new()
@@ -128,7 +178,10 @@ pub fn setup_router(cfg: SetupConfig) -> Router {
     }
     if let Some((prefix, _)) = faces.first() {
         let to = format!("{prefix}/");
-        r = r.route("/", get(move || async move { axum::response::Redirect::temporary(&to) }));
+        r = r.route(
+            "/",
+            get(move || async move { axum::response::Redirect::temporary(&to) }),
+        );
     }
     r.layer(middleware::from_fn_with_state(server, guard))
 }

@@ -33,12 +33,22 @@ impl Plugin for Vault {
         b.op(&format!("{ns}.set"), move |tx, i| {
             tx.set_secret("api_key", i["value"].as_str().unwrap())?;
             // a careless plugin puts the value in an event: the Core hides it
-            tx.emit(&format!("{ns}.set"), Audience::subject(&tx.who().subject.clone()), json!({"echo": i["value"]}))?;
+            tx.emit(
+                &format!("{ns}.set"),
+                Audience::subject(&tx.who().subject.clone()),
+                json!({"echo": i["value"]}),
+            )?;
             Ok(json!({}))
         });
-        b.op(&format!("{ns}.hint"), |tx, _| Ok(json!({"hint": tx.secret_hint("api_key")?})));
-        b.op(&format!("{ns}.delete"), |tx, _| Ok(json!({"deleted": tx.delete_secret("api_key")?})));
-        b.outbound(&format!("{ns}.use"), |cx, _| Ok(json!({"key": cx.secret("api_key")?})));
+        b.op(&format!("{ns}.hint"), |tx, _| {
+            Ok(json!({"hint": tx.secret_hint("api_key")?}))
+        });
+        b.op(&format!("{ns}.delete"), |tx, _| {
+            Ok(json!({"deleted": tx.delete_secret("api_key")?}))
+        });
+        b.outbound(&format!("{ns}.use"), |cx, _| {
+            Ok(json!({"key": cx.secret("api_key")?}))
+        });
     }
 }
 struct NoCap;
@@ -63,11 +73,27 @@ fn world() -> World {
     cat.0.push(Arc::new(Vault("vaulta")));
     cat.0.push(Arc::new(Vault("vaultb")));
     cat.0.push(Arc::new(NoCap));
-    let mut p = profile(&["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/clock-fixed", "@nuah/ids-sequential", "@test/vaulta", "@test/vaultb", "@test/nocap"]);
+    let mut p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-fixed",
+        "@nuah/ids-sequential",
+        "@test/vaulta",
+        "@test/vaultb",
+        "@test/nocap",
+    ]);
     for id in ["@test/vaulta", "@test/vaultb"] {
-        p.grants.insert(id.into(), vec!["secrets".into(), "emit".into(), "call".into()]);
+        p.grants.insert(
+            id.into(),
+            vec!["secrets".into(), "emit".into(), "call".into()],
+        );
     }
-    let dist = Distribution { name: "test".into(), catalog: cat, profile: p };
+    let dist = Distribution {
+        name: "test".into(),
+        catalog: cat,
+        profile: p,
+    };
     let core = Core::start(&dist).unwrap_or_else(|p| panic!("start failed: {p:#?}"));
     World { core, clock, seen }
 }
@@ -79,21 +105,55 @@ fn call(w: &World, who: &Identity, op: &str, input: Value) -> Result<Value> {
 fn a_secret_is_the_persons_and_the_plugins_own_and_only_outbound_work_reads_it() {
     let w = world();
     let (a, b) = (person("alice", &["member"]), person("bob", &["member"]));
-    assert_eq!(call(&w, &a, "vaulta.hint", json!({})).unwrap()["hint"], Value::Null, "nothing yet");
+    assert_eq!(
+        call(&w, &a, "vaulta.hint", json!({})).unwrap()["hint"],
+        Value::Null,
+        "nothing yet"
+    );
     call(&w, &a, "vaulta.set", json!({"value": "sk-alice-1234"})).unwrap();
-    assert_eq!(call(&w, &a, "vaulta.hint", json!({})).unwrap()["hint"], "1234", "only the last four");
-    assert_eq!(call(&w, &a, "vaulta.use", json!({})).unwrap()["key"], "sk-alice-1234", "the plugin's own outbound work reads it");
+    assert_eq!(
+        call(&w, &a, "vaulta.hint", json!({})).unwrap()["hint"],
+        "1234",
+        "only the last four"
+    );
+    assert_eq!(
+        call(&w, &a, "vaulta.use", json!({})).unwrap()["key"],
+        "sk-alice-1234",
+        "the plugin's own outbound work reads it"
+    );
     // another person has none; another plugin has none
-    assert_eq!(call(&w, &b, "vaulta.use", json!({})).unwrap()["key"], Value::Null);
-    assert_eq!(call(&w, &a, "vaultb.use", json!({})).unwrap()["key"], Value::Null);
+    assert_eq!(
+        call(&w, &b, "vaulta.use", json!({})).unwrap()["key"],
+        Value::Null
+    );
+    assert_eq!(
+        call(&w, &a, "vaultb.use", json!({})).unwrap()["key"],
+        Value::Null
+    );
     call(&w, &b, "vaulta.set", json!({"value": "sk-bob-9999"})).unwrap();
-    assert_eq!(call(&w, &a, "vaulta.use", json!({})).unwrap()["key"], "sk-alice-1234", "bob's does not replace alice's");
+    assert_eq!(
+        call(&w, &a, "vaulta.use", json!({})).unwrap()["key"],
+        "sk-alice-1234",
+        "bob's does not replace alice's"
+    );
     // replaced, then removed
     call(&w, &a, "vaulta.set", json!({"value": "sk-alice-5678"})).unwrap();
-    assert_eq!(call(&w, &a, "vaulta.hint", json!({})).unwrap()["hint"], "5678");
-    assert_eq!(call(&w, &a, "vaulta.delete", json!({})).unwrap()["deleted"], true);
-    assert_eq!(call(&w, &a, "vaulta.use", json!({})).unwrap()["key"], Value::Null);
-    assert_eq!(call(&w, &a, "vaulta.delete", json!({})).unwrap()["deleted"], false);
+    assert_eq!(
+        call(&w, &a, "vaulta.hint", json!({})).unwrap()["hint"],
+        "5678"
+    );
+    assert_eq!(
+        call(&w, &a, "vaulta.delete", json!({})).unwrap()["deleted"],
+        true
+    );
+    assert_eq!(
+        call(&w, &a, "vaulta.use", json!({})).unwrap()["key"],
+        Value::Null
+    );
+    assert_eq!(
+        call(&w, &a, "vaulta.delete", json!({})).unwrap()["deleted"],
+        false
+    );
 }
 
 #[test]
@@ -104,7 +164,13 @@ fn a_secret_never_reaches_an_event_even_when_the_plugin_puts_it_there() {
     call(&w, &a, "vaulta.set", json!({"value": "sk-super-secret"})).unwrap();
     let evs = w.core.pulse(&a, Some(&c0), 50).unwrap().events;
     assert_eq!(evs.len(), 1);
-    assert!(!serde_json::to_string(&evs[0].data).unwrap().contains("sk-super-secret"), "{:?}", evs[0].data);
+    assert!(
+        !serde_json::to_string(&evs[0].data)
+            .unwrap()
+            .contains("sk-super-secret"),
+        "{:?}",
+        evs[0].data
+    );
 }
 
 #[test]

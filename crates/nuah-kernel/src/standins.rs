@@ -19,7 +19,10 @@ impl DbRead for Empty {
         Ok(None)
     }
     fn query(&self, _: &str, _: &Query) -> Result<Page> {
-        Ok(Page { items: vec![], next: None })
+        Ok(Page {
+            items: vec![],
+            next: None,
+        })
     }
     fn count(&self, _: &str, _: &[Cond]) -> Result<u64> {
         Ok(0)
@@ -92,7 +95,10 @@ impl Policy for DenyAll {
 pub struct SystemTime;
 impl Clock for SystemTime {
     fn now(&self) -> Millis {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
     }
 }
 
@@ -101,8 +107,14 @@ impl Clock for SystemTime {
 pub struct CounterIds(AtomicU64);
 impl Ids for CounterIds {
     fn new_id(&self) -> String {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        format!("{:x}{:04x}", t, self.0.fetch_add(1, Ordering::Relaxed) & 0xffff)
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!(
+            "{:x}{:04x}",
+            t,
+            self.0.fetch_add(1, Ordering::Relaxed) & 0xffff
+        )
     }
 }
-

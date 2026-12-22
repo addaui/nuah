@@ -6,9 +6,9 @@ use crate::error::{Category, Error, Result};
 use crate::manifest::*;
 use crate::plugin::*;
 use crate::ports::*;
+use crate::resolver::*;
 use crate::telemetry::{Check, ErrorInfo, Health, Level, Metrics, Snapshot};
 use crate::telemetry::{HeartbeatAdapter, LogAdapter, MetricAdapter, TraceAdapter};
-use crate::resolver::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -56,8 +56,18 @@ impl Core {
     /// `$env` or `$file` reference that does not resolve here is not a Problem yet (it is when the Core starts).
     pub fn check_for_setup(dist: &Distribution) -> Vec<Problem> {
         let all = resolve(dist).0;
-        let unresolved: Vec<String> = all.iter().filter(|p| p.code == "bad_secret_ref").flat_map(|p| p.plugins.clone()).collect();
-        all.into_iter().filter(|p| p.code != "bad_secret_ref" && !(p.code == "invalid_settings" && p.plugins.iter().any(|id| unresolved.contains(id)))).collect()
+        let unresolved: Vec<String> = all
+            .iter()
+            .filter(|p| p.code == "bad_secret_ref")
+            .flat_map(|p| p.plugins.clone())
+            .collect();
+        all.into_iter()
+            .filter(|p| {
+                p.code != "bad_secret_ref"
+                    && !(p.code == "invalid_settings"
+                        && p.plugins.iter().any(|id| unresolved.contains(id)))
+            })
+            .collect()
     }
 
     /// The contract hash this Distribution would have, without starting anything (for the lock in a saved Profile).
@@ -86,7 +96,10 @@ impl Core {
 
     /// [`Core::start`], telling `watch` how far each data upgrade has come, so the program running the Core can show
     /// a "starting" page while it is not answering yet.
-    pub fn start_watched(dist: &Distribution, watch: Option<crate::upgrade::OnUpgrade>) -> std::result::Result<Core, Vec<Problem>> {
+    pub fn start_watched(
+        dist: &Distribution,
+        watch: Option<crate::upgrade::OnUpgrade>,
+    ) -> std::result::Result<Core, Vec<Problem>> {
         let (mut problems, plan) = resolve(dist);
         if !problems.is_empty() {
             return Err(problems);
@@ -94,70 +107,189 @@ impl Core {
         let mut ports: BTreeMap<&str, PortImpl> = BTreeMap::new();
         for (port, adapter) in &plan.ports {
             let ap = &plan.active[adapter];
-            let settings = plan.settings.get(adapter).cloned().unwrap_or_else(|| json!({}));
+            let settings = plan
+                .settings
+                .get(adapter)
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             match ap.plugin.fill(&settings) {
                 Ok(Some(imp)) => {
                     ports.insert(port.as_str(), imp);
                 }
-                Ok(None) => problems.push(Problem { code: "adapter_filled_nothing".into(), plugins: vec![adapter.clone()], message: format!("{adapter} fills no {port}"), details: Default::default() }),
-                Err(e) => problems.push(Problem { code: "adapter_failed".into(), plugins: vec![adapter.clone()], message: format!("{adapter} could not start: {}", e.message), details: Default::default() }),
+                Ok(None) => problems.push(Problem {
+                    code: "adapter_filled_nothing".into(),
+                    plugins: vec![adapter.clone()],
+                    message: format!("{adapter} fills no {port}"),
+                    details: Default::default(),
+                }),
+                Err(e) => problems.push(Problem {
+                    code: "adapter_failed".into(),
+                    plugins: vec![adapter.clone()],
+                    message: format!("{adapter} could not start: {}", e.message),
+                    details: Default::default(),
+                }),
             }
         }
         // The Ports that take every enabled Adapter (telemetry), in plugin id order.
-        let (mut logs, mut traces, mut metric, mut beats): (Vec<Arc<dyn LogAdapter>>, Vec<Arc<dyn TraceAdapter>>, Vec<Arc<dyn MetricAdapter>>, Vec<Arc<dyn HeartbeatAdapter>>) = (vec![], vec![], vec![], vec![]);
+        let (mut logs, mut traces, mut metric, mut beats): (
+            Vec<Arc<dyn LogAdapter>>,
+            Vec<Arc<dyn TraceAdapter>>,
+            Vec<Arc<dyn MetricAdapter>>,
+            Vec<Arc<dyn HeartbeatAdapter>>,
+        ) = (vec![], vec![], vec![], vec![]);
         for (port, adapters) in &plan.many {
             for adapter in adapters {
                 let ap = &plan.active[adapter];
-                let settings = plan.settings.get(adapter).cloned().unwrap_or_else(|| json!({}));
+                let settings = plan
+                    .settings
+                    .get(adapter)
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 match ap.plugin.fill(&settings) {
                     Ok(Some(PortImpl::Log(a))) if port == "log" => logs.push(a),
                     Ok(Some(PortImpl::Trace(a))) if port == "trace" => traces.push(a),
                     Ok(Some(PortImpl::Metric(a))) if port == "metric" => metric.push(a),
                     Ok(Some(PortImpl::Heartbeat(a))) if port == "heartbeat" => beats.push(a),
-                    Ok(Some(_)) => problems.push(Problem { code: "wrong_port_type".into(), plugins: vec![adapter.clone()], message: format!("{adapter} returned the wrong kind of port for {port}"), details: Default::default() }),
-                    Ok(None) => problems.push(Problem { code: "adapter_filled_nothing".into(), plugins: vec![adapter.clone()], message: format!("{adapter} fills no {port}"), details: Default::default() }),
-                    Err(e) => problems.push(Problem { code: "adapter_failed".into(), plugins: vec![adapter.clone()], message: format!("{adapter} could not start: {}", e.message), details: Default::default() }),
+                    Ok(Some(_)) => problems.push(Problem {
+                        code: "wrong_port_type".into(),
+                        plugins: vec![adapter.clone()],
+                        message: format!("{adapter} returned the wrong kind of port for {port}"),
+                        details: Default::default(),
+                    }),
+                    Ok(None) => problems.push(Problem {
+                        code: "adapter_filled_nothing".into(),
+                        plugins: vec![adapter.clone()],
+                        message: format!("{adapter} fills no {port}"),
+                        details: Default::default(),
+                    }),
+                    Err(e) => problems.push(Problem {
+                        code: "adapter_failed".into(),
+                        plugins: vec![adapter.clone()],
+                        message: format!("{adapter} could not start: {}", e.message),
+                        details: Default::default(),
+                    }),
                 }
             }
         }
         if !problems.is_empty() {
             return Err(problems);
         }
-        let telemetry = crate::telemetry::Telemetry::new(&plan.telemetry, logs, traces, metric, beats);
+        let telemetry =
+            crate::telemetry::Telemetry::new(&plan.telemetry, logs, traces, metric, beats);
         macro_rules! take {
             ($port:literal, $variant:ident) => {
                 match ports.remove($port) {
                     Some(PortImpl::$variant(x)) => x,
                     _ => {
-                        return Err(vec![Problem { code: "wrong_port_type".into(), plugins: vec![plan.ports[$port].clone()], message: format!("the adapter for {} returned the wrong kind of port", $port), details: Default::default() }])
+                        return Err(vec![Problem {
+                            code: "wrong_port_type".into(),
+                            plugins: vec![plan.ports[$port].clone()],
+                            message: format!(
+                                "the adapter for {} returned the wrong kind of port",
+                                $port
+                            ),
+                            details: Default::default(),
+                        }])
                     }
                 }
             };
         }
-        let db: Arc<dyn Db> = if plan.ports.contains_key("db") { take!("db", Db) } else { Arc::new(crate::standins::NoDb) };
-        let auth: Arc<dyn Auth> = if plan.ports.contains_key("auth") { take!("auth", Auth) } else { Arc::new(crate::standins::NoAuth) };
-        let policy: Arc<dyn Policy> = if plan.ports.contains_key("policy") { take!("policy", Policy) } else { Arc::new(crate::standins::DenyAll) };
-        let clock: Arc<dyn Clock> = if plan.ports.contains_key("clock") { take!("clock", Clock) } else { Arc::new(crate::standins::SystemTime) };
-        let ids: Arc<dyn Ids> = if plan.ports.contains_key("ids") { take!("ids", Ids) } else { Arc::new(crate::standins::CounterIds::default()) };
-        let net: Arc<dyn Net> = if plan.ports.contains_key("net") { take!("net", Net) } else { Arc::new(crate::standins::NoNet) };
+        let db: Arc<dyn Db> = if plan.ports.contains_key("db") {
+            take!("db", Db)
+        } else {
+            Arc::new(crate::standins::NoDb)
+        };
+        let auth: Arc<dyn Auth> = if plan.ports.contains_key("auth") {
+            take!("auth", Auth)
+        } else {
+            Arc::new(crate::standins::NoAuth)
+        };
+        let policy: Arc<dyn Policy> = if plan.ports.contains_key("policy") {
+            take!("policy", Policy)
+        } else {
+            Arc::new(crate::standins::DenyAll)
+        };
+        let clock: Arc<dyn Clock> = if plan.ports.contains_key("clock") {
+            take!("clock", Clock)
+        } else {
+            Arc::new(crate::standins::SystemTime)
+        };
+        let ids: Arc<dyn Ids> = if plan.ports.contains_key("ids") {
+            take!("ids", Ids)
+        } else {
+            Arc::new(crate::standins::CounterIds::default())
+        };
+        let net: Arc<dyn Net> = if plan.ports.contains_key("net") {
+            take!("net", Net)
+        } else {
+            Arc::new(crate::standins::NoNet)
+        };
         let (wake, _) = watch::channel(0u64);
         let settings = plan.settings.clone();
         let features = db.features();
         let browser = browser_files(&plan);
-        let inner = Arc::new(Inner { db, features, auth, policy, clock, ids, net, plan, settings, wake, signals: Default::default(), profile_name: dist.profile.name.clone(), telemetry, shell: std::sync::RwLock::new(None), about: std::sync::RwLock::new(Value::Null), browser, draining: Default::default(), inflight: Default::default(), probes: Default::default() });
+        let inner = Arc::new(Inner {
+            db,
+            features,
+            auth,
+            policy,
+            clock,
+            ids,
+            net,
+            plan,
+            settings,
+            wake,
+            signals: Default::default(),
+            profile_name: dist.profile.name.clone(),
+            telemetry,
+            shell: std::sync::RwLock::new(None),
+            about: std::sync::RwLock::new(Value::Null),
+            browser,
+            draining: Default::default(),
+            inflight: Default::default(),
+            probes: Default::default(),
+        });
         if inner.plan.ports.contains_key("db") {
             if let Err(e) = inner.prepare_storage(watch) {
                 if e.key == "kernel.upgrade_refused" {
-                    let details = json!({"problems": e.params["upgrade"], "plugins": e.params["plugins"]});
-                    let mut plugins: Vec<String> = e.params["upgrade"].as_array().into_iter().flatten().filter_map(|p| p["plugin"].as_str().map(String::from)).collect();
+                    let details =
+                        json!({"problems": e.params["upgrade"], "plugins": e.params["plugins"]});
+                    let mut plugins: Vec<String> = e.params["upgrade"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| p["plugin"].as_str().map(String::from))
+                        .collect();
                     plugins.dedup();
-                    return Err(vec![Problem { code: "upgrade_refused".into(), plugins, message: e.message, details }]);
+                    return Err(vec![Problem {
+                        code: "upgrade_refused".into(),
+                        plugins,
+                        message: e.message,
+                        details,
+                    }]);
                 }
-                let code = if e.category == Category::Unsupported { "unsupported" } else { "storage" };
-                return Err(vec![Problem { code: code.into(), plugins: e.params["plugin"].as_str().map(|p| vec![p.to_string()]).unwrap_or_default(), message: e.message, details: Default::default() }]);
+                let code = if e.category == Category::Unsupported {
+                    "unsupported"
+                } else {
+                    "storage"
+                };
+                return Err(vec![Problem {
+                    code: code.into(),
+                    plugins: e.params["plugin"]
+                        .as_str()
+                        .map(|p| vec![p.to_string()])
+                        .unwrap_or_default(),
+                    message: e.message,
+                    details: Default::default(),
+                }]);
             }
             if let Err(e) = inner.init_listener_cursors() {
-                return Err(vec![Problem { code: "storage".into(), plugins: vec![], message: e.message, details: Default::default() }]);
+                return Err(vec![Problem {
+                    code: "storage".into(),
+                    plugins: vec![],
+                    message: e.message,
+                    details: Default::default(),
+                }]);
             }
         }
         let latest = {
@@ -177,13 +309,37 @@ impl Core {
     /// Write a log record. The level is checked first, so a record nobody wants costs one comparison.
     pub fn log(&self, level: Level, target: &str, key: &str, fields: Value) {
         if self.inner.telemetry.enabled(level, target) {
-            self.inner.telemetry.log(crate::telemetry::record(self.inner.clock.now(), level, target, key, fields, None, None));
+            self.inner.telemetry.log(crate::telemetry::record(
+                self.inner.clock.now(),
+                level,
+                target,
+                key,
+                fields,
+                None,
+                None,
+            ));
         }
     }
     /// Write a log record about an error; the reference is what the caller was shown.
-    pub fn log_error(&self, level: Level, target: &str, key: &str, fields: Value, error: &Error, reference: Option<&str>) {
+    pub fn log_error(
+        &self,
+        level: Level,
+        target: &str,
+        key: &str,
+        fields: Value,
+        error: &Error,
+        reference: Option<&str>,
+    ) {
         if self.inner.telemetry.enabled(level, target) {
-            self.inner.telemetry.log(crate::telemetry::record(self.inner.clock.now(), level, target, key, fields, Some(ErrorInfo::of(error, reference)), reference));
+            self.inner.telemetry.log(crate::telemetry::record(
+                self.inner.clock.now(),
+                level,
+                target,
+                key,
+                fields,
+                Some(ErrorInfo::of(error, reference)),
+                reference,
+            ));
         }
     }
     pub fn log_enabled(&self, level: Level, target: &str) -> bool {
@@ -198,7 +354,10 @@ impl Core {
         &self.inner.telemetry.metrics
     }
     pub fn metrics_snapshot(&self) -> Snapshot {
-        self.inner.telemetry.metrics.snapshot(self.inner.clock.now())
+        self.inner
+            .telemetry
+            .metrics
+            .snapshot(self.inner.clock.now())
     }
     /// How the Core is doing: ready, and whether it can read its database.
     pub fn health(&self) -> Health {
@@ -208,11 +367,19 @@ impl Core {
             db_ok = false;
             detail = e.message;
         }
-        let mut checks = vec![Check { name: "db".into(), ok: db_ok, detail }];
+        let mut checks = vec![Check {
+            name: "db".into(),
+            ok: db_ok,
+            detail,
+        }];
         let probes: Vec<_> = self.inner.probes.lock().unwrap().clone();
         for (id, probe) in probes {
             let (ok, detail) = probe();
-            checks.push(Check { name: id, ok, detail });
+            checks.push(Check {
+                name: id,
+                ok,
+                detail,
+            });
         }
         let well = checks.iter().all(|c| c.ok);
         Health {
@@ -245,7 +412,12 @@ impl Core {
     }
     /// The Faces the enabled plugins publish, as (face name, plugin id), by plugin id.
     pub fn faces(&self) -> Vec<(String, String)> {
-        self.inner.plan.active.iter().filter_map(|(id, a)| a.manifest.face.clone().map(|f| (f, id.clone()))).collect()
+        self.inner
+            .plan
+            .active
+            .iter()
+            .filter_map(|(id, a)| a.manifest.face.clone().map(|f| (f, id.clone())))
+            .collect()
     }
 
     /// One of an enabled plugin's browser files, with the hash its address carries; `None` when the plugin is not enabled or has no
@@ -253,7 +425,10 @@ impl Core {
     ///
     /// [ADR 0095]: https://docs.addaui.com/nuah/adr/0095-plugins-ship-browser-modules-for-another-plugins-host-and-require-an-extension-point-at-a-version-never-a-plugin-by-id/
     pub fn browser_file(&self, plugin: &str, path: &str) -> Option<(&'static [u8], String)> {
-        self.inner.browser.get(&(plugin.to_string(), path.to_string())).map(|(b, h)| (*b, h.clone()))
+        self.inner
+            .browser
+            .get(&(plugin.to_string(), path.to_string()))
+            .map(|(b, h)| (*b, h.clone()))
     }
 
     /// The Browser modules of the enabled plugins: which plugin, for which point, at which address (with the file's hash), and
@@ -263,8 +438,16 @@ impl Core {
         let mut out = vec![];
         for (id, a) in &inner.plan.active {
             for (point, file) in &a.manifest.browser {
-                let Some((_, hash)) = inner.browser.get(&(id.clone(), file.clone())) else { continue };
-                let data = a.manifest.provides.iter().find(|p| &p.extension_point == point).and_then(|p| p.data.clone()).unwrap_or(Value::Null);
+                let Some((_, hash)) = inner.browser.get(&(id.clone(), file.clone())) else {
+                    continue;
+                };
+                let data = a
+                    .manifest
+                    .provides
+                    .iter()
+                    .find(|p| &p.extension_point == point)
+                    .and_then(|p| p.data.clone())
+                    .unwrap_or(Value::Null);
                 out.push(json!({"plugin": id, "point": point, "file": file, "url": format!("/plugins/{}/{file}?v={hash}", id.trim_start_matches('@')), "data": data}));
             }
         }
@@ -273,7 +456,14 @@ impl Core {
 
     /// The origins the enabled plugins ask the browser to allow a Face to call (sorted, each once). One that is not a valid origin is left out.
     pub fn connect_origins(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.inner.plan.active.values().flat_map(|a| a.manifest.connect.iter().cloned()).filter(|o| crate::manifest::valid_connect_origin(o)).collect();
+        let mut out: Vec<String> = self
+            .inner
+            .plan
+            .active
+            .values()
+            .flat_map(|a| a.manifest.connect.iter().cloned())
+            .filter(|o| crate::manifest::valid_connect_origin(o))
+            .collect();
         out.sort();
         out.dedup();
         out
@@ -281,7 +471,14 @@ impl Core {
 
     /// The origins the enabled plugins ask the browser to load pictures and media from (sorted, each once), ADR 0077.
     pub fn image_origins(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.inner.plan.active.values().flat_map(|a| a.manifest.images.iter().cloned()).filter(|o| crate::manifest::valid_connect_origin(o)).collect();
+        let mut out: Vec<String> = self
+            .inner
+            .plan
+            .active
+            .values()
+            .flat_map(|a| a.manifest.images.iter().cloned())
+            .filter(|o| crate::manifest::valid_connect_origin(o))
+            .collect();
         out.sort();
         out.dedup();
         out
@@ -289,7 +486,14 @@ impl Core {
 
     /// The origins the enabled plugins ask the browser to load font files from (sorted, each once), ADR 0090.
     pub fn font_origins(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.inner.plan.active.values().flat_map(|a| a.manifest.font_origins.iter().cloned()).filter(|o| crate::manifest::valid_connect_origin(o)).collect();
+        let mut out: Vec<String> = self
+            .inner
+            .plan
+            .active
+            .values()
+            .flat_map(|a| a.manifest.font_origins.iter().cloned())
+            .filter(|o| crate::manifest::valid_connect_origin(o))
+            .collect();
         out.sort();
         out.dedup();
         out
@@ -297,7 +501,12 @@ impl Core {
 
     /// The font data of every enabled font plugin (`Manifest::fonts`), so a plugin that stores fonts knows which addresses it may fetch.
     pub fn font_data(&self) -> Vec<Value> {
-        self.inner.plan.active.values().filter_map(|a| a.manifest.fonts.clone()).collect()
+        self.inner
+            .plan
+            .active
+            .values()
+            .filter_map(|a| a.manifest.fonts.clone())
+            .collect()
     }
 
     pub fn plugin_ids(&self) -> Vec<String> {
@@ -350,7 +559,8 @@ impl Services {
         if let Some(h) = self.housekeeping.take() {
             let _ = h.join();
         }
-        self.core.log(Level::Info, "nuah.kernel", "core.stopped", json!({}));
+        self.core
+            .log(Level::Info, "nuah.kernel", "core.stopped", json!({}));
         self.core.flush_telemetry(std::time::Duration::from_secs(2));
     }
 }
@@ -370,9 +580,18 @@ fn housekeeping(core: Core, stop: Arc<std::sync::atomic::AtomicBool>) {
     while !stop.load(SeqCst) {
         rounds += 1;
         if let Err(e) = core.drain_listeners() {
-            core.log_error(Level::Error, "nuah.kernel", "listener.failed", json!({}), &e, None);
+            core.log_error(
+                Level::Error,
+                "nuah.kernel",
+                "listener.failed",
+                json!({}),
+                &e,
+                None,
+            );
         }
-        core.inner.telemetry.tick(core.inner.clock.now(), || core.health());
+        core.inner
+            .telemetry
+            .tick(core.inner.clock.now(), || core.health());
         if rounds % 600 == 0 {
             let _ = core.prune_log(crate::pipeline::CHANGE_RETENTION);
         }
@@ -417,7 +636,12 @@ impl Core {
                     let _ = tx.send(());
                 });
                 if rx.recv_timeout(std::time::Duration::from_secs(5)).is_err() {
-                    self.log(Level::Warn, "nuah.kernel", "plugin.dispose_timeout", json!({"plugin": id}));
+                    self.log(
+                        Level::Warn,
+                        "nuah.kernel",
+                        "plugin.dispose_timeout",
+                        json!({"plugin": id}),
+                    );
                 }
             }
         }
@@ -428,14 +652,33 @@ impl Core {
     pub fn start_services(&self) -> Result<Services> {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (c, s) = (self.clone(), stop.clone());
-        let housekeeping = std::thread::Builder::new().name("nuah-housekeeping".into()).spawn(move || housekeeping(c, s)).map_err(|e| Error::internal(format!("cannot start housekeeping: {e}")))?;
-        let mut services = Services { core: self.clone(), done: false, started: vec![], stop, housekeeping: Some(housekeeping), drain_limit: std::time::Duration::from_secs(10) };
+        let housekeeping = std::thread::Builder::new()
+            .name("nuah-housekeeping".into())
+            .spawn(move || housekeeping(c, s))
+            .map_err(|e| Error::internal(format!("cannot start housekeeping: {e}")))?;
+        let mut services = Services {
+            core: self.clone(),
+            done: false,
+            started: vec![],
+            stop,
+            housekeeping: Some(housekeeping),
+            drain_limit: std::time::Duration::from_secs(10),
+        };
         for (id, a) in &self.inner.plan.active {
-            if !a.manifest.requires.capabilities.iter().any(|c| c == "serve") {
+            if !a
+                .manifest
+                .requires
+                .capabilities
+                .iter()
+                .any(|c| c == "serve")
+            {
                 continue;
             }
             let settings = self.inner.settings.get(id).cloned().unwrap_or(Value::Null);
-            match a.plugin.serve(ServiceContext { core: self.clone(), settings }) {
+            match a.plugin.serve(ServiceContext {
+                core: self.clone(),
+                settings,
+            }) {
                 Ok(Some(svc)) => {
                     if let Some(p) = svc.health_probe() {
                         self.inner.probes.lock().unwrap().push((id.clone(), p));
@@ -443,7 +686,12 @@ impl Core {
                     services.started.push((id.clone(), svc))
                 }
                 Ok(None) => {}
-                Err(e) => return Err(Error::internal(format!("{id} could not start its service: {}", e.message))),
+                Err(e) => {
+                    return Err(Error::internal(format!(
+                        "{id} could not start its service: {}",
+                        e.message
+                    )))
+                }
             }
         }
         Ok(services)
@@ -471,17 +719,28 @@ impl Inner {
         self.manifest(owner)?.operations.get(op)
     }
     pub(crate) fn check_capability(&self, plugin: &str, cap: &str) -> Result<()> {
-        if self.plan.grants.get(plugin).is_some_and(|g| g.iter().any(|c| c == cap)) {
+        if self
+            .plan
+            .grants
+            .get(plugin)
+            .is_some_and(|g| g.iter().any(|c| c == cap))
+        {
             Ok(())
         } else {
-            Err(Error::internal(format!("plugin {plugin} was not granted the capability {cap}")))
+            Err(Error::internal(format!(
+                "plugin {plugin} was not granted the capability {cap}"
+            )))
         }
     }
     pub(crate) fn event_decl(&self, kind: &str, plugin: &str) -> Result<&EventDecl> {
         match self.plan.events.get(kind) {
             Some(owner) if owner == plugin => Ok(&self.manifest(owner).unwrap().events[kind]),
-            Some(owner) => Err(Error::internal(format!("event kind {kind} belongs to {owner}, not {plugin}"))),
-            None => Err(Error::internal(format!("event kind {kind} is not declared"))),
+            Some(owner) => Err(Error::internal(format!(
+                "event kind {kind} belongs to {owner}, not {plugin}"
+            ))),
+            None => Err(Error::internal(format!(
+                "event kind {kind} is not declared"
+            ))),
         }
     }
     pub(crate) fn extension_def(&self, point: &str) -> Option<ExtensionPointDef> {
@@ -492,7 +751,13 @@ impl Inner {
         provs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         provs
             .into_iter()
-            .filter_map(|(_, id)| self.plan.active.get(&id).and_then(|a| a.bindings.provides.get(point).cloned()).map(|f| (id, f)))
+            .filter_map(|(_, id)| {
+                self.plan
+                    .active
+                    .get(&id)
+                    .and_then(|a| a.bindings.provides.get(point).cloned())
+                    .map(|f| (id, f))
+            })
             .collect()
     }
 
@@ -521,14 +786,25 @@ impl Inner {
             for f in data.prefers.iter().filter(|f| !self.features.has(f)) {
                 let t = &self.telemetry;
                 if t.enabled(Level::Warn, "nuah.kernel") {
-                    t.log(crate::telemetry::record(self.clock.now(), Level::Warn, "nuah.kernel", "data.feature_missing", json!({"plugin": id, "feature": f, "adapter": self.db.name()}), None, None));
+                    t.log(crate::telemetry::record(
+                        self.clock.now(),
+                        Level::Warn,
+                        "nuah.kernel",
+                        "data.feature_missing",
+                        json!({"plugin": id, "feature": f, "adapter": self.db.name()}),
+                        None,
+                        None,
+                    ));
                 }
             }
             for ix in &data.indexes {
                 let spec = ix.spec();
                 spec.check()?;
                 if !data.collections.contains(&spec.collection) {
-                    return Err(Error::internal(format!("the plugin {id} declares an index on {}, which it does not own", spec.collection)));
+                    return Err(Error::internal(format!(
+                        "the plugin {id} declares an index on {}, which it does not own",
+                        spec.collection
+                    )));
                 }
                 if spec.unique && !self.features.has(feature::INDEX_UNIQUE) {
                     return Err(Error::unsupported(feature::INDEX_UNIQUE, self.db.name()));
@@ -541,15 +817,22 @@ impl Inner {
             let mut foreign = None;
             let (mut stored, mut progress) = (None, None);
             self.db.read(&mut |r| {
-                let meta = |k: String| r.get("_meta", &k).map(|d| d.filter(|d| !d.deleted).map(|d| d.body));
-                have = meta(format!("version:{id}"))?.and_then(|b| b["version"].as_u64()).unwrap_or(0) as u32;
+                let meta = |k: String| {
+                    r.get("_meta", &k)
+                        .map(|d| d.filter(|d| !d.deleted).map(|d| d.body))
+                };
+                have = meta(format!("version:{id}"))?
+                    .and_then(|b| b["version"].as_u64())
+                    .unwrap_or(0) as u32;
                 stored = meta(format!("schema:{id}"))?;
                 progress = meta(format!("upgrade:{id}"))?;
                 for c in &data.collections {
                     if let Some(d) = meta(format!("collection:{c}"))? {
                         let owner = d["owner"].as_str().unwrap_or("");
                         if owner != id {
-                            foreign = Some(format!("the collection {c} belongs to the plugin {owner}, not {id}"));
+                            foreign = Some(format!(
+                                "the collection {c} belongs to the plugin {owner}, not {id}"
+                            ));
                         }
                     }
                 }
@@ -562,7 +845,10 @@ impl Inner {
             let Some(raw) = &data.schema else {
                 // a plugin with no schema file: only its Data version is recorded
                 if have > data.version {
-                    return Err(Error::internal(format!("the data of {id} is at version {have}, newer than the plugin's {}", data.version)));
+                    return Err(Error::internal(format!(
+                        "the data of {id} is at version {have}, newer than the plugin's {}",
+                        data.version
+                    )));
                 }
                 if have > 0 && have < data.version {
                     upgrading.push(format!("{id} v{have} to v{}", data.version));
@@ -570,25 +856,47 @@ impl Inner {
                 continue;
             };
             let new = crate::upgrade::SchemaFile::parse(raw).map_err(Error::internal)?;
-            let name = if a.manifest.name.is_empty() { id.clone() } else { a.manifest.name.clone() };
+            let name = if a.manifest.name.is_empty() {
+                id.clone()
+            } else {
+                a.manifest.name.clone()
+            };
             versions.insert(id.clone(), json!({"name": name, "from_release": stored.as_ref().map(|s| s["release"].clone()).unwrap_or(Value::Null), "to_release": a.manifest.version,
                 "from_version": stored.as_ref().map(|s| s["version"].clone()).unwrap_or(json!(have)), "to_version": new.version}));
             let Some(stored) = stored else {
                 if have > 0 {
-                    refused.push(crate::upgrade::UpgradeProblem { plugin: id.clone(), collection: String::new(), path: String::new(), code: "data_without_schema".into(), params: json!({"stored": have}) });
+                    refused.push(crate::upgrade::UpgradeProblem {
+                        plugin: id.clone(),
+                        collection: String::new(),
+                        path: String::new(),
+                        code: "data_without_schema".into(),
+                        params: json!({"stored": have}),
+                    });
                 }
                 continue;
             };
-            let old = crate::upgrade::SchemaFile::parse(&stored["file"]).map_err(|e| Error::internal(format!("the stored schema of {id}: {e}")))?;
+            let old = crate::upgrade::SchemaFile::parse(&stored["file"])
+                .map_err(|e| Error::internal(format!("the stored schema of {id}: {e}")))?;
             if let Some(p) = &progress {
                 if p["to"].as_u64() != Some(new.version as u64) {
-                    refused.push(crate::upgrade::UpgradeProblem { plugin: id.clone(), collection: String::new(), path: String::new(), code: "interrupted_upgrade".into(), params: json!({"to": p["to"], "version": new.version}) });
+                    refused.push(crate::upgrade::UpgradeProblem {
+                        plugin: id.clone(),
+                        collection: String::new(),
+                        path: String::new(),
+                        code: "interrupted_upgrade".into(),
+                        params: json!({"to": p["to"], "version": new.version}),
+                    });
                     continue;
                 }
             }
             match crate::upgrade::plan(id, &old, &new) {
                 Ok(plan) => {
-                    let stepped = new.steps.iter().copied().filter(|s| *s > old.version && *s <= new.version).collect::<Vec<u32>>();
+                    let stepped = new
+                        .steps
+                        .iter()
+                        .copied()
+                        .filter(|s| *s > old.version && *s <= new.version)
+                        .collect::<Vec<u32>>();
                     // with no Upgrade step to fix values up, every stored Document must fit after the declared changes
                     if old.version < new.version && stepped.is_empty() {
                         let found = self.dry_run(id, &old, &new, &plan, watch)?;
@@ -599,22 +907,47 @@ impl Inner {
                     }
                     if old.version < new.version {
                         upgrading.push(format!("{id} v{} to v{}", old.version, new.version));
-                        work.insert(id, Upgrade { to: new.version, plan, stepped, stored: old.live_collections(), file: raw.clone() });
+                        work.insert(
+                            id,
+                            Upgrade {
+                                to: new.version,
+                                plan,
+                                stepped,
+                                stored: old.live_collections(),
+                                file: raw.clone(),
+                            },
+                        );
                     }
                 }
                 Err(ps) => refused.extend(ps),
             }
         }
         if !refused.is_empty() {
-            let message = refused.iter().map(|p| format!("{}: {}", p.plugin, p.message())).collect::<Vec<_>>().join("; ");
-            let named: std::collections::BTreeSet<&str> = refused.iter().map(|p| p.plugin.as_str()).collect();
+            let message = refused
+                .iter()
+                .map(|p| format!("{}: {}", p.plugin, p.message()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let named: std::collections::BTreeSet<&str> =
+                refused.iter().map(|p| p.plugin.as_str()).collect();
             versions.retain(|k, _| named.contains(k.as_str()));
-            return Err(Error::new(Category::Invalid, "kernel.upgrade_refused", message).with_params(json!({"upgrade": refused, "plugins": versions})));
+            return Err(
+                Error::new(Category::Invalid, "kernel.upgrade_refused", message)
+                    .with_params(json!({"upgrade": refused, "plugins": versions})),
+            );
         }
         // before any change to data that already exists, let the Adapter take a copy
         if !upgrading.is_empty() {
             if let Some(f) = watch {
-                f(&crate::upgrade::UpgradeProgress { phase: "copying".into(), plugin: String::new(), collection: String::new(), done: 0, total: 0, collection_number: 0, collections: 0 });
+                f(&crate::upgrade::UpgradeProgress {
+                    phase: "copying".into(),
+                    plugin: String::new(),
+                    collection: String::new(),
+                    done: 0,
+                    total: 0,
+                    collection_number: 0,
+                    collections: 0,
+                });
             }
             self.db.before_migration(&upgrading.join(", "))?;
         }
@@ -626,11 +959,21 @@ impl Inner {
                     let key = format!("collection:{c}");
                     match w.get("_meta", &key)?.filter(|d| !d.deleted) {
                         Some(d) if d.body["owner"].as_str() != Some(id.as_str()) => {
-                            return Err(Error::internal(format!("the collection {c} belongs to the plugin {}, not {id}", d.body["owner"].as_str().unwrap_or(""))));
+                            return Err(Error::internal(format!(
+                                "the collection {c} belongs to the plugin {}, not {id}",
+                                d.body["owner"].as_str().unwrap_or("")
+                            )));
                         }
                         Some(_) => {}
                         None => {
-                            w.put("_meta", &key, "kernel", json!({"owner": id}), Expect::Any, now)?;
+                            w.put(
+                                "_meta",
+                                &key,
+                                "kernel",
+                                json!({"owner": id}),
+                                Expect::Any,
+                                now,
+                            )?;
                         }
                     }
                 }
@@ -645,12 +988,19 @@ impl Inner {
             }
             if data.schema.is_some() {
                 for c in &data.collections {
-                    let keep: Vec<IndexSpec> = data.indexes.iter().map(|i| i.spec()).filter(|s| &s.collection == c).collect();
+                    let keep: Vec<IndexSpec> = data
+                        .indexes
+                        .iter()
+                        .map(|i| i.spec())
+                        .filter(|s| &s.collection == c)
+                        .collect();
                     self.db.retain_indexes(c, &keep)?;
                     // the text index follows the schema too: new search fields fill it, none empties it
                     match data.searches.get(c) {
                         Some(fields) => self.db.ensure_search(c, fields)?,
-                        None if self.features.has(feature::TEXT_SEARCH) => self.db.ensure_search(c, &[])?,
+                        None if self.features.has(feature::TEXT_SEARCH) => {
+                            self.db.ensure_search(c, &[])?
+                        }
                         None => {}
                     }
                 }
@@ -662,9 +1012,23 @@ impl Inner {
                     a.plugin.init_data(tx)?;
                     let now = tx.now();
                     let w = tx.wr()?;
-                    w.put("_meta", &format!("version:{id}"), "kernel", json!({"version": want}), Expect::Any, now)?;
+                    w.put(
+                        "_meta",
+                        &format!("version:{id}"),
+                        "kernel",
+                        json!({"version": want}),
+                        Expect::Any,
+                        now,
+                    )?;
                     if let Some(file) = &data.schema {
-                        w.put("_meta", &format!("schema:{id}"), "kernel", json!({"version": want, "release": a.manifest.version, "file": file}), Expect::Any, now)?;
+                        w.put(
+                            "_meta",
+                            &format!("schema:{id}"),
+                            "kernel",
+                            json!({"version": want, "release": a.manifest.version, "file": file}),
+                            Expect::Any,
+                            now,
+                        )?;
                     }
                     Ok(())
                 })?;
@@ -675,7 +1039,10 @@ impl Inner {
                     let now = tx.now();
                     let w = tx.wr()?;
                     let key = format!("schema:{id}");
-                    if let Some(mut d) = w.get("_meta", &key)?.filter(|d| !d.deleted && d.body["release"] != json!(release)) {
+                    if let Some(mut d) = w
+                        .get("_meta", &key)?
+                        .filter(|d| !d.deleted && d.body["release"] != json!(release))
+                    {
                         d.body["release"] = json!(release);
                         w.put("_meta", &key, "kernel", d.body, Expect::Any, now)?;
                     }
@@ -684,7 +1051,14 @@ impl Inner {
             } else if have < want {
                 self.run_kernel(id, &mut |tx| {
                     let now = tx.now();
-                    tx.wr()?.put("_meta", &format!("version:{id}"), "kernel", json!({"version": want}), Expect::Any, now)?;
+                    tx.wr()?.put(
+                        "_meta",
+                        &format!("version:{id}"),
+                        "kernel",
+                        json!({"version": want}),
+                        Expect::Any,
+                        now,
+                    )?;
                     Ok(())
                 })?;
             }
@@ -695,7 +1069,14 @@ impl Inner {
     /// Before an upgrade with no Upgrade step: apply the declared changes to every stored Document in memory and check
     /// each against the new Collection schema and the new unique indexes. Each Collection with misfits gives one problem
     /// with how many Documents break and one example, so the person sees it in the Upgrade report and nothing is written.
-    fn dry_run(&self, id: &str, old: &crate::upgrade::SchemaFile, new: &crate::upgrade::SchemaFile, plan: &crate::upgrade::UpgradePlan, watch: Option<crate::upgrade::OnUpgrade>) -> Result<Vec<crate::upgrade::UpgradeProblem>> {
+    fn dry_run(
+        &self,
+        id: &str,
+        old: &crate::upgrade::SchemaFile,
+        new: &crate::upgrade::SchemaFile,
+        plan: &crate::upgrade::UpgradePlan,
+        watch: Option<crate::upgrade::OnUpgrade>,
+    ) -> Result<Vec<crate::upgrade::UpgradeProblem>> {
         use crate::upgrade::{apply, index_specs, strict, UpgradeProblem, BATCH};
         let mut out = vec![];
         let live = old.live_collections();
@@ -708,7 +1089,15 @@ impl Inner {
             let mut checked = 0u64;
             let report = |done: u64| {
                 if let Some(f) = watch {
-                    f(&crate::upgrade::UpgradeProgress { phase: "checking".into(), plugin: id.to_string(), collection: from.clone(), done, total, collection_number: number + 1, collections: live.len() });
+                    f(&crate::upgrade::UpgradeProgress {
+                        phase: "checking".into(),
+                        plugin: id.to_string(),
+                        collection: from.clone(),
+                        done,
+                        total,
+                        collection_number: number + 1,
+                        collections: live.len(),
+                    });
                 }
             };
             report(0);
@@ -717,20 +1106,37 @@ impl Inner {
                 Some(c) => (c.to.clone(), c.ops.clone()),
                 None => (from.clone(), vec![]),
             };
-            let Some(raw) = new.collections.get(&to) else { continue };
+            let Some(raw) = new.collections.get(&to) else {
+                continue;
+            };
             let schema = strict(raw);
             let per_subject = crate::upgrade::is_per_subject(raw);
-            let uniques: Vec<IndexSpec> = index_specs(&to, raw).into_iter().filter(|s| s.unique).collect();
-            let mut seen: Vec<std::collections::BTreeSet<String>> = vec![Default::default(); uniques.len()];
-            let (mut misfits, mut example, mut clashes, mut clash_example) = (0u64, None::<(String, String)>, vec![0u64; uniques.len()], vec![None::<String>; uniques.len()]);
+            let uniques: Vec<IndexSpec> = index_specs(&to, raw)
+                .into_iter()
+                .filter(|s| s.unique)
+                .collect();
+            let mut seen: Vec<std::collections::BTreeSet<String>> =
+                vec![Default::default(); uniques.len()];
+            let (mut misfits, mut example, mut clashes, mut clash_example) = (
+                0u64,
+                None::<(String, String)>,
+                vec![0u64; uniques.len()],
+                vec![None::<String>; uniques.len()],
+            );
             let mut after = String::new();
             loop {
                 let mut batch: Vec<Doc> = vec![];
                 self.db.read(&mut |r| {
-                    batch = r.scan(&from, &after, BATCH)?.into_iter().take_while(|d| d.collection == from).collect();
+                    batch = r
+                        .scan(&from, &after, BATCH)?
+                        .into_iter()
+                        .take_while(|d| d.collection == from)
+                        .collect();
                     Ok(())
                 })?;
-                let Some(last) = batch.last().map(|d| d.id.clone()) else { break };
+                let Some(last) = batch.last().map(|d| d.id.clone()) else {
+                    break;
+                };
                 let alive: Vec<Doc> = batch.into_iter().filter(|d| !d.deleted).collect();
                 checked += alive.len() as u64;
                 for d in alive {
@@ -747,7 +1153,11 @@ impl Inner {
                         example.get_or_insert((d.id.clone(), e.message.clone()));
                     }
                     for (n, u) in uniques.iter().enumerate() {
-                        let vals: Vec<&Value> = u.fields.iter().map(|f| f.split('.').fold(&b, |v, k| &v[k])).collect();
+                        let vals: Vec<&Value> = u
+                            .fields
+                            .iter()
+                            .map(|f| f.split('.').fold(&b, |v, k| &v[k]))
+                            .collect();
                         if vals.iter().any(|v| v.is_null()) {
                             continue;
                         }
@@ -761,7 +1171,13 @@ impl Inner {
                 report(checked);
             }
             if let Some((doc, reason)) = example {
-                out.push(UpgradeProblem { plugin: id.into(), collection: to.clone(), path: String::new(), code: "documents_do_not_fit".into(), params: json!({"count": misfits, "example": doc, "reason": reason}) });
+                out.push(UpgradeProblem {
+                    plugin: id.into(),
+                    collection: to.clone(),
+                    path: String::new(),
+                    code: "documents_do_not_fit".into(),
+                    params: json!({"count": misfits, "example": doc, "reason": reason}),
+                });
             }
             for (n, u) in uniques.iter().enumerate() {
                 if clashes[n] > 0 {
@@ -777,13 +1193,24 @@ impl Inner {
     /// that stops half-way continues where it stopped. The new schema and Data version are recorded last.
     ///
     /// [ADR 0091]: https://docs.addaui.com/nuah/adr/0091-plugins-declare-one-schema-nuah-upgrades-their-data-from-it-and-refuses-changes-that-would-lose-data/
-    fn upgrade(&self, id: &str, a: &crate::resolver::ActivePlugin, u: &Upgrade, watch: Option<crate::upgrade::OnUpgrade>) -> Result<()> {
+    fn upgrade(
+        &self,
+        id: &str,
+        a: &crate::resolver::ActivePlugin,
+        u: &Upgrade,
+        watch: Option<crate::upgrade::OnUpgrade>,
+    ) -> Result<()> {
         use crate::upgrade::{apply, CollectionPlan, BATCH};
         let mut work = u.plan.collections.clone();
         if !u.stepped.is_empty() {
             for c in &u.stored {
                 if !work.iter().any(|w| &w.from == c) {
-                    work.push(CollectionPlan { from: c.clone(), to: c.clone(), removed: false, ops: vec![] });
+                    work.push(CollectionPlan {
+                        from: c.clone(),
+                        to: c.clone(),
+                        removed: false,
+                        ops: vec![],
+                    });
                 }
             }
         }
@@ -796,35 +1223,70 @@ impl Inner {
             }
             Ok(())
         })?;
-        let stopped = |c: &str, e: Error| Error::internal(format!("upgrading {id} to version {} stopped in {c}: {}; the next start continues where it stopped", u.to, e.message));
+        let stopped = |c: &str, e: Error| {
+            Error::internal(format!("upgrading {id} to version {} stopped in {c}: {}; the next start continues where it stopped", u.to, e.message))
+        };
         for (number, w) in work.iter().enumerate() {
-            if progress["done"].as_array().is_some_and(|d| d.iter().any(|x| x == w.from.as_str())) {
+            if progress["done"]
+                .as_array()
+                .is_some_and(|d| d.iter().any(|x| x == w.from.as_str()))
+            {
                 continue;
             }
             let resuming = progress["collection"] == w.from.as_str();
-            let mut after = if resuming { progress["after"].as_str().unwrap_or("").to_string() } else { String::new() };
+            let mut after = if resuming {
+                progress["after"].as_str().unwrap_or("").to_string()
+            } else {
+                String::new()
+            };
             // how many are done counts across an interruption; what has moved away is no longer counted where it was
-            let mut done = if resuming { progress["count"].as_u64().unwrap_or(0) } else { 0 };
+            let mut done = if resuming {
+                progress["count"].as_u64().unwrap_or(0)
+            } else {
+                0
+            };
             let mut left = 0;
             self.db.read(&mut |r| {
                 left = r.count(&w.from, &[])?;
                 Ok(())
             })?;
-            let total = if w.removed || w.to != w.from { left + done } else { left };
+            let total = if w.removed || w.to != w.from {
+                left + done
+            } else {
+                left
+            };
             let report = |done: u64| {
                 if let Some(f) = watch {
-                    f(&crate::upgrade::UpgradeProgress { phase: "upgrading".into(), plugin: id.to_string(), collection: w.from.clone(), done, total, collection_number: number + 1, collections: work.len() });
+                    f(&crate::upgrade::UpgradeProgress {
+                        phase: "upgrading".into(),
+                        plugin: id.to_string(),
+                        collection: w.from.clone(),
+                        done,
+                        total,
+                        collection_number: number + 1,
+                        collections: work.len(),
+                    });
                 }
             };
             report(done);
             loop {
                 let mut batch: Vec<Doc> = vec![];
                 self.db.read(&mut |r| {
-                    batch = r.scan(&w.from, &after, BATCH)?.into_iter().take_while(|d| d.collection == w.from).collect();
+                    batch = r
+                        .scan(&w.from, &after, BATCH)?
+                        .into_iter()
+                        .take_while(|d| d.collection == w.from)
+                        .collect();
                     Ok(())
                 })?;
-                let Some(last) = batch.last().map(|d| d.id.clone()) else { break };
-                let live: Vec<(String, Value)> = batch.into_iter().filter(|d| !d.deleted).map(|d| (d.id, d.body)).collect();
+                let Some(last) = batch.last().map(|d| d.id.clone()) else {
+                    break;
+                };
+                let live: Vec<(String, Value)> = batch
+                    .into_iter()
+                    .filter(|d| !d.deleted)
+                    .map(|d| (d.id, d.body))
+                    .collect();
                 self.run_kernel(id, &mut |tx| {
                     let now = tx.now();
                     let mut items = live.clone();
@@ -873,13 +1335,17 @@ impl Inner {
                 after = last;
                 report(done);
             }
-            progress["done"].as_array_mut().expect("a list").push(json!(w.from));
+            progress["done"]
+                .as_array_mut()
+                .expect("a list")
+                .push(json!(w.from));
             progress["collection"] = json!("");
             progress["after"] = json!("");
             progress["count"] = json!(0);
             self.run_kernel(id, &mut |tx| {
                 let now = tx.now();
-                tx.wr()?.put("_meta", &key, "kernel", progress.clone(), Expect::Any, now)?;
+                tx.wr()?
+                    .put("_meta", &key, "kernel", progress.clone(), Expect::Any, now)?;
                 Ok(())
             })?;
         }
@@ -889,8 +1355,22 @@ impl Inner {
             for w in work.iter().filter(|w| w.removed || w.to != w.from) {
                 wr.delete("_meta", &format!("collection:{}", w.from), Expect::Any, now)?;
             }
-            wr.put("_meta", &format!("schema:{id}"), "kernel", json!({"version": u.to, "release": a.manifest.version, "file": u.file}), Expect::Any, now)?;
-            wr.put("_meta", &format!("version:{id}"), "kernel", json!({"version": u.to}), Expect::Any, now)?;
+            wr.put(
+                "_meta",
+                &format!("schema:{id}"),
+                "kernel",
+                json!({"version": u.to, "release": a.manifest.version, "file": u.file}),
+                Expect::Any,
+                now,
+            )?;
+            wr.put(
+                "_meta",
+                &format!("version:{id}"),
+                "kernel",
+                json!({"version": u.to}),
+                Expect::Any,
+                now,
+            )?;
             wr.delete("_meta", &key, Expect::Any, now)?;
             Ok(())
         })?;
@@ -902,20 +1382,42 @@ impl Inner {
     }
 
     /// Run kernel-internal work as a plugin, in a write transaction, with no Subject.
-    pub(crate) fn run_kernel(&self, plugin: &str, f: &mut dyn FnMut(&mut Tx) -> Result<()>) -> Result<()> {
-        let system = Identity { subject: "kernel".into(), display: "kernel".into(), roles: vec![], via: None, limits: None };
+    pub(crate) fn run_kernel(
+        &self,
+        plugin: &str,
+        f: &mut dyn FnMut(&mut Tx) -> Result<()>,
+    ) -> Result<()> {
+        let system = Identity {
+            subject: "kernel".into(),
+            display: "kernel".into(),
+            roles: vec![],
+            via: None,
+            limits: None,
+        };
         let mut out = Ok(());
-        self.db.write(&mut |w| {
-            let mut events = vec![];
-            let mut docs = vec![];
-            let mut tx = Tx { inner: self, plugin: plugin.into(), who: &system, request: "kernel", h: Handle::W(w), events: &mut events, docs: &mut docs, signals: vec![], depth: 0, secrets: Default::default() };
-            out = f(&mut tx);
-            if out.is_err() {
-                return Err(Error::internal("rolled back"));
-            }
-            Ok(())
-        })
-        .or_else(|e| if out.is_err() { Ok(()) } else { Err(e) })?;
+        self.db
+            .write(&mut |w| {
+                let mut events = vec![];
+                let mut docs = vec![];
+                let mut tx = Tx {
+                    inner: self,
+                    plugin: plugin.into(),
+                    who: &system,
+                    request: "kernel",
+                    h: Handle::W(w),
+                    events: &mut events,
+                    docs: &mut docs,
+                    signals: vec![],
+                    depth: 0,
+                    secrets: Default::default(),
+                };
+                out = f(&mut tx);
+                if out.is_err() {
+                    return Err(Error::internal("rolled back"));
+                }
+                Ok(())
+            })
+            .or_else(|e| if out.is_err() { Ok(()) } else { Err(e) })?;
         out
     }
 }

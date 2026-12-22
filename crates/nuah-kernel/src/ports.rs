@@ -36,7 +36,13 @@ pub struct Identity {
 
 impl Identity {
     pub fn new(subject: &str, display: &str, roles: &[&str]) -> Self {
-        Identity { subject: subject.into(), display: display.into(), roles: roles.iter().map(|r| r.to_string()).collect(), via: None, limits: None }
+        Identity {
+            subject: subject.into(),
+            display: display.into(),
+            roles: roles.iter().map(|r| r.to_string()).collect(),
+            via: None,
+            limits: None,
+        }
     }
     pub fn has_role(&self, r: &str) -> bool {
         self.roles.iter().any(|x| x == r)
@@ -47,7 +53,12 @@ pub trait Auth: Send + Sync {
     fn name(&self) -> &str;
     /// Who does this credential belong to? `None` means nobody (unknown, expired). Sessions live in
     /// data the Adapter owns, so it reads through the handle it is given.
-    fn authenticate(&self, db: &dyn DbRead, credential: &str, now: Millis) -> Result<Option<Identity>>;
+    fn authenticate(
+        &self,
+        db: &dyn DbRead,
+        credential: &str,
+        now: Millis,
+    ) -> Result<Option<Identity>>;
     /// Find a person by the name they sign in with, so another plugin can refer to them (share a project with
     /// "bob") without reading the Adapter's data. The answer carries the stable `subject`. An Adapter with no
     /// such names (a single-user one) answers `None`.
@@ -79,7 +90,13 @@ pub type PermissionTable = BTreeMap<String, Vec<String>>;
 pub trait Policy: Send + Sync {
     fn name(&self) -> &str;
     /// May `who` use `permission`, given what they hold on the resource (if there is one)?
-    fn allows(&self, who: &Identity, permission: &str, grant: Option<&Grant>, table: &PermissionTable) -> bool;
+    fn allows(
+        &self,
+        who: &Identity,
+        permission: &str,
+        grant: Option<&Grant>,
+        table: &PermissionTable,
+    ) -> bool;
 }
 
 pub trait Clock: Send + Sync {
@@ -106,7 +123,14 @@ pub struct NetRequest {
 
 impl NetRequest {
     pub fn get(url: &str) -> Self {
-        NetRequest { method: "GET".into(), url: url.into(), headers: vec![], body: None, max_bytes: 1 << 20, timeout_ms: 5000 }
+        NetRequest {
+            method: "GET".into(),
+            url: url.into(),
+            headers: vec![],
+            body: None,
+            max_bytes: 1 << 20,
+            timeout_ms: 5000,
+        }
     }
     pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.into(), value.into()));
@@ -128,7 +152,10 @@ pub struct NetResponse {
 
 impl NetResponse {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -143,7 +170,11 @@ pub trait Net: Send + Sync {
     /// that cannot stream still works ([ADR 0134]).
     ///
     /// [ADR 0134]: https://madar.addaui.com/#/p/c732d1c1f2a8405da02ddc3cf964557c?tab=knowledge&page=82c570e033cd4320b15a65255dc11955
-    fn fetch_stream(&self, req: &NetRequest, on_chunk: &mut dyn FnMut(&[u8]) -> bool) -> Result<NetResponse> {
+    fn fetch_stream(
+        &self,
+        req: &NetRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<NetResponse> {
         let mut r = self.fetch(req)?;
         if (200..300).contains(&r.status) {
             let body = std::mem::take(&mut r.body);
@@ -197,9 +228,23 @@ pub const PORT_SPECS: [PortSpec; 10] = [
     spec("heartbeat", Cardinality::Many(Routing::Broadcast)),
 ];
 
-pub const PORTS: [&str; 10] = ["db", "auth", "policy", "clock", "ids", "net", "log", "trace", "metric", "heartbeat"];
+pub const PORTS: [&str; 10] = [
+    "db",
+    "auth",
+    "policy",
+    "clock",
+    "ids",
+    "net",
+    "log",
+    "trace",
+    "metric",
+    "heartbeat",
+];
 
 /// How many Adapters fill this Port; `None` for a name that is not a Port.
 pub fn cardinality(port: &str) -> Option<Cardinality> {
-    PORT_SPECS.iter().find(|s| s.name == port).map(|s| s.cardinality)
+    PORT_SPECS
+        .iter()
+        .find(|s| s.name == port)
+        .map(|s| s.cardinality)
 }

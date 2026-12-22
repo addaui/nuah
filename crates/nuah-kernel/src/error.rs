@@ -63,7 +63,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn new(category: Category, key: &str, message: impl Into<String>) -> Self {
-        Error { category, reason: None, key: key.into(), params: Value::Null, message: message.into() }
+        Error {
+            category,
+            reason: None,
+            key: key.into(),
+            params: Value::Null,
+            message: message.into(),
+        }
     }
     pub fn with_reason(mut self, reason: &str) -> Self {
         self.reason = Some(reason.into());
@@ -74,25 +80,46 @@ impl Error {
         self
     }
     pub fn invalid(field: &str, message: &str) -> Self {
-        Error::new(Category::Invalid, "kernel.invalid", format!("{field}: {message}"))
-            .with_params(json!({ "field": field, "problem": message }))
+        Error::new(
+            Category::Invalid,
+            "kernel.invalid",
+            format!("{field}: {message}"),
+        )
+        .with_params(json!({ "field": field, "problem": message }))
     }
     pub fn not_found(what: &str) -> Self {
-        Error::new(Category::NotFound, "kernel.not_found", format!("{what} not found")).with_params(json!({ "what": what }))
+        Error::new(
+            Category::NotFound,
+            "kernel.not_found",
+            format!("{what} not found"),
+        )
+        .with_params(json!({ "what": what }))
     }
     pub fn denied(permission: &str) -> Self {
-        Error::new(Category::Denied, "kernel.denied", format!("not allowed: {permission}"))
-            .with_params(json!({ "permission": permission }))
+        Error::new(
+            Category::Denied,
+            "kernel.denied",
+            format!("not allowed: {permission}"),
+        )
+        .with_params(json!({ "permission": permission }))
     }
     pub fn unauthenticated() -> Self {
-        Error::new(Category::Unauthenticated, "kernel.unauthenticated", "sign in first")
+        Error::new(
+            Category::Unauthenticated,
+            "kernel.unauthenticated",
+            "sign in first",
+        )
     }
     pub fn conflict(reason: &str, message: &str) -> Self {
         Error::new(Category::Conflict, reason, message).with_reason(reason)
     }
     pub fn unsupported(feature: &str, adapter: &str) -> Self {
-        Error::new(Category::Unsupported, "kernel.unsupported", format!("the data Adapter {adapter} does not provide {feature}"))
-            .with_params(json!({ "feature": feature, "adapter": adapter }))
+        Error::new(
+            Category::Unsupported,
+            "kernel.unsupported",
+            format!("the data Adapter {adapter} does not provide {feature}"),
+        )
+        .with_params(json!({ "feature": feature, "adapter": adapter }))
     }
     pub fn internal(message: impl Into<String>) -> Self {
         Error::new(Category::Internal, "kernel.internal", message)

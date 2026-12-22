@@ -21,12 +21,18 @@ pub fn iso(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// One record as one JSON object on one line.
 pub fn json_line(r: &Record) -> String {
-    let mut o = json!({"time": iso(r.time), "level": r.level.as_str(), "target": r.target, "key": r.key});
+    let mut o =
+        json!({"time": iso(r.time), "level": r.level.as_str(), "target": r.target, "key": r.key});
     if !r.fields.is_null() {
         o["fields"] = r.fields.clone();
     }
@@ -65,15 +71,32 @@ pub fn pretty_line(r: &Record, color: bool) -> String {
         Level::Debug => ("36", "DEBUG"),
         Level::Trace => ("90", "TRACE"),
     };
-    let paint = |c: &str, s: &str| if color { format!("\x1b[{c}m{s}\x1b[0m") } else { s.to_string() };
-    let mut s = format!("{} {} {} {}", paint("90", &iso(r.time)), paint(code, name), paint("1", &r.target), r.key);
+    let paint = |c: &str, s: &str| {
+        if color {
+            format!("\x1b[{c}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    };
+    let mut s = format!(
+        "{} {} {} {}",
+        paint("90", &iso(r.time)),
+        paint(code, name),
+        paint("1", &r.target),
+        r.key
+    );
     let f = fields_text(&r.fields);
     if !f.is_empty() {
         s.push(' ');
         s.push_str(&f);
     }
     if let Some(e) = &r.error {
-        s.push_str(&format!(" {} {} ({})", paint("31", "error:"), e.message, e.category));
+        s.push_str(&format!(
+            " {} {} ({})",
+            paint("31", "error:"),
+            e.message,
+            e.category
+        ));
         if let Some(x) = &e.reference {
             s.push_str(&format!(" ref={x}"));
         }
@@ -83,7 +106,11 @@ pub fn pretty_line(r: &Record, color: bool) -> String {
 
 /// The Adapter's own minimum, which only narrows what the Core's level lets through.
 fn level_of(settings: &Value, default: Level) -> Level {
-    settings.get("level").and_then(|l| l.as_str()).and_then(Level::parse).unwrap_or(default)
+    settings
+        .get("level")
+        .and_then(|l| l.as_str())
+        .and_then(Level::parse)
+        .unwrap_or(default)
 }
 
 // ---- console ---------------------------------------------------------------------------------------------
@@ -103,7 +130,11 @@ impl LogAdapter for ConsoleLog {
         self.min
     }
     fn record(&self, r: &Record) {
-        let line = if self.json { json_line(r) } else { pretty_line(r, self.color) };
+        let line = if self.json {
+            json_line(r)
+        } else {
+            pretty_line(r, self.color)
+        };
         if self.stdout {
             let _ = writeln!(std::io::stdout().lock(), "{line}");
         } else {
@@ -132,7 +163,11 @@ impl Plugin for LogConsole {
     }
     fn fill(&self, s: &Value) -> Result<Option<PortImpl>> {
         let stdout = s.get("stream").and_then(|v| v.as_str()) == Some("stdout");
-        let tty = if stdout { std::io::stdout().is_terminal() } else { std::io::stderr().is_terminal() };
+        let tty = if stdout {
+            std::io::stdout().is_terminal()
+        } else {
+            std::io::stderr().is_terminal()
+        };
         let json = match s.get("format").and_then(|v| v.as_str()).unwrap_or("auto") {
             "json" => true,
             "pretty" => false,
@@ -143,7 +178,12 @@ impl Plugin for LogConsole {
             "never" => false,
             _ => tty && std::env::var_os("NO_COLOR").is_none(),
         };
-        Ok(Some(PortImpl::Log(Arc::new(ConsoleLog { min: level_of(s, Level::Trace), json, color, stdout }))))
+        Ok(Some(PortImpl::Log(Arc::new(ConsoleLog {
+            min: level_of(s, Level::Trace),
+            json,
+            color,
+            stdout,
+        }))))
     }
 }
 
@@ -235,12 +275,18 @@ impl Plugin for LogFile {
         })).unwrap()
     }
     fn fill(&self, s: &Value) -> Result<Option<PortImpl>> {
-        let path = std::path::PathBuf::from(s.get("path").and_then(|p| p.as_str()).unwrap_or("nuah.log"));
-        let state = FileLog::open(&path).map_err(|e| Error::internal(format!("cannot open the log file {}: {e}", path.display())))?;
+        let path =
+            std::path::PathBuf::from(s.get("path").and_then(|p| p.as_str()).unwrap_or("nuah.log"));
+        let state = FileLog::open(&path).map_err(|e| {
+            Error::internal(format!("cannot open the log file {}: {e}", path.display()))
+        })?;
         Ok(Some(PortImpl::Log(Arc::new(FileLog {
             path,
             min: level_of(s, Level::Trace),
-            max_bytes: s.get("max_bytes").and_then(|v| v.as_u64()).unwrap_or(10 * 1024 * 1024),
+            max_bytes: s
+                .get("max_bytes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(10 * 1024 * 1024),
             keep: s.get("keep").and_then(|v| v.as_u64()).unwrap_or(5) as usize,
             state: Mutex::new(state),
         }))))

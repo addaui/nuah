@@ -39,7 +39,9 @@ pub fn searchable(body: &Value, fields: &[String]) -> String {
     for f in fields {
         match body.get(f) {
             Some(Value::String(s)) => parts.push(fold(s)),
-            Some(Value::Array(items)) => parts.extend(items.iter().filter_map(|i| i.as_str()).map(fold)),
+            Some(Value::Array(items)) => {
+                parts.extend(items.iter().filter_map(|i| i.as_str()).map(fold))
+            }
             _ => {}
         }
     }
@@ -59,7 +61,11 @@ mod tests {
     #[test]
     fn arabic_is_found_as_people_type_it() {
         assert_eq!(fold("مُحَمَّد"), "محمد", "diacritics go");
-        assert_eq!(fold("أحمد إبراهيم آمنة ٱلله"), "احمد ابراهيم امنه الله", "every alef is one alef, final taa marbuta is haa");
+        assert_eq!(
+            fold("أحمد إبراهيم آمنة ٱلله"),
+            "احمد ابراهيم امنه الله",
+            "every alef is one alef, final taa marbuta is haa"
+        );
         assert_eq!(fold("مصطفى"), "مصطفي");
         assert_eq!(fold("جـــميل"), "جميل", "tatweel goes");
     }
@@ -68,14 +74,26 @@ mod tests {
     fn any_case_and_repeated_words() {
         assert_eq!(fold("Release PLAN"), "release plan");
         assert_eq!(fold("İstanbul ΣΟΦΙΑ"), "i̇stanbul σοφια");
-        assert_eq!(words("  Plan  plan release "), vec!["plan".to_string(), "release".to_string()]);
+        assert_eq!(
+            words("  Plan  plan release "),
+            vec!["plan".to_string(), "release".to_string()]
+        );
     }
 
     #[test]
     fn searchable_text_takes_strings_and_lists_of_strings() {
         let b = json!({"title": "Release Plan", "aliases": ["RP", 3, "خطة"], "n": 4});
-        assert_eq!(searchable(&b, &["title".into(), "aliases".into(), "n".into(), "gone".into()]), "release plan\nrp\nخطه");
-        assert!(holds_all(&searchable(&b, &["title".into()]), &words("plan REL")));
+        assert_eq!(
+            searchable(
+                &b,
+                &["title".into(), "aliases".into(), "n".into(), "gone".into()]
+            ),
+            "release plan\nrp\nخطه"
+        );
+        assert!(holds_all(
+            &searchable(&b, &["title".into()]),
+            &words("plan REL")
+        ));
         assert!(!holds_all("release plan", &words("plan x")));
     }
 }

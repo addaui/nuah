@@ -15,12 +15,12 @@ pub mod std_ports;
 pub mod transfer;
 
 pub use auth::{valid_username, AuthLocal, AuthOpen, AuthPassword};
-pub use log::{LogConsole, LogFile};
 pub use db_plugins::{AdapterMemory, AdapterPostgres, AdapterSqlite};
+pub use log::{LogConsole, LogFile};
 pub use memory::MemoryDb;
 pub use net::{is_public, NetPublic};
 pub use pg::PgDb;
 pub use policy::{PolicyAllowAll, PolicyRoles};
 pub use sqlite::SqliteDb;
-pub use transfer::{export, import};
 pub use std_ports::*;
+pub use transfer::{export, import};

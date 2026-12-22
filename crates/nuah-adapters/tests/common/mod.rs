@@ -72,34 +72,53 @@ impl Plugin for Notes {
 
     fn bind(&self, b: &mut Bindings) {
         b.resource("notes.book", |db, who, id| {
-            let Some(d) = db.get("notes.books", id)?.filter(|d| !d.deleted) else { return Ok(None) };
+            let Some(d) = db.get("notes.books", id)?.filter(|d| !d.deleted) else {
+                return Ok(None);
+            };
             if d.body["owner"] == who.subject.as_str() {
                 return Ok(Some(vec!["notes.read".into(), "notes.write".into()]));
             }
-            if d.body["readers"].as_array().is_some_and(|r| r.iter().any(|x| x == who.subject.as_str())) {
+            if d.body["readers"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|x| x == who.subject.as_str()))
+            {
                 return Ok(Some(vec!["notes.read".into()]));
             }
             Ok(None)
         });
         b.scope("notes.readers", |db, id, subject| {
-            let Some(d) = db.get("notes.books", id)?.filter(|d| !d.deleted) else { return Ok(false) };
-            Ok(d.body["owner"] == subject || d.body["readers"].as_array().is_some_and(|r| r.iter().any(|x| x == subject)))
+            let Some(d) = db.get("notes.books", id)?.filter(|d| !d.deleted) else {
+                return Ok(false);
+            };
+            Ok(d.body["owner"] == subject
+                || d.body["readers"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|x| x == subject)))
         });
         b.op("notes.book.create", |tx, i| {
-            let d = tx.create("notes.books", json!({"title": i["title"], "owner": tx.who().subject, "readers": []}))?;
+            let d = tx.create(
+                "notes.books",
+                json!({"title": i["title"], "owner": tx.who().subject, "readers": []}),
+            )?;
             Ok(json!({"id": d.id}))
         });
         b.op("notes.book.share", |tx, i| {
             let d = tx.get("notes.books", i["book"].as_str().unwrap())?.unwrap();
             let mut body = d.body.clone();
-            body["readers"].as_array_mut().unwrap().push(i["with"].clone());
+            body["readers"]
+                .as_array_mut()
+                .unwrap()
+                .push(i["with"].clone());
             tx.put("notes.books", &d.id, body, Expect::Rev(d.rev))?;
             Ok(json!({}))
         });
         b.op("notes.book.unshare", |tx, i| {
             let d = tx.get("notes.books", i["book"].as_str().unwrap())?.unwrap();
             let mut body = d.body.clone();
-            body["readers"].as_array_mut().unwrap().retain(|x| x != &i["with"]);
+            body["readers"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|x| x != &i["with"]);
             tx.put("notes.books", &d.id, body, Expect::Rev(d.rev))?;
             Ok(json!({}))
         });
@@ -110,16 +129,42 @@ impl Plugin for Notes {
         b.op("notes.book.list", |tx, _| {
             let all = tx.query("notes.books", &Query::new())?;
             let me = tx.who().subject.clone();
-            let mine: Vec<Value> = all.items.iter().filter(|d| d.body["owner"] == me.as_str() || d.body["readers"].as_array().is_some_and(|r| r.iter().any(|x| x == me.as_str()))).map(|d| json!({"id": d.id, "title": d.body["title"]})).collect();
+            let mine: Vec<Value> = all
+                .items
+                .iter()
+                .filter(|d| {
+                    d.body["owner"] == me.as_str()
+                        || d.body["readers"]
+                            .as_array()
+                            .is_some_and(|r| r.iter().any(|x| x == me.as_str()))
+                })
+                .map(|d| json!({"id": d.id, "title": d.body["title"]}))
+                .collect();
             Ok(json!({"books": mine}))
         });
         b.op("notes.add", |tx, i| {
             let book = i["book"].as_str().unwrap();
-            if tx.count("notes.notes", &[Cond { field: "book".into(), op: Cmp::Eq, value: json!(book) }])? >= 3 {
-                return Err(Error::reason(Category::Conflict, "notes.too_many", "A book holds at most 3 notes"));
+            if tx.count(
+                "notes.notes",
+                &[Cond {
+                    field: "book".into(),
+                    op: Cmp::Eq,
+                    value: json!(book),
+                }],
+            )? >= 3
+            {
+                return Err(Error::reason(
+                    Category::Conflict,
+                    "notes.too_many",
+                    "A book holds at most 3 notes",
+                ));
             }
             let d = tx.create("notes.notes", json!({"book": book, "text": i["text"]}))?;
-            tx.emit("notes.added", Audience::scope("notes.readers", book), json!({"id": d.id, "book": book}))?;
+            tx.emit(
+                "notes.added",
+                Audience::scope("notes.readers", book),
+                json!({"id": d.id, "book": book}),
+            )?;
             Ok(json!({"id": d.id, "text": i["text"]}))
         });
         b.op("notes.add_two", |tx, i| {
@@ -129,7 +174,11 @@ impl Plugin for Notes {
         });
         b.op("notes.add_then_fail", |tx, i| {
             tx.create("notes.notes", json!({"book": i["book"], "text": "ghost"}))?;
-            tx.emit("notes.added", Audience::scope("notes.readers", i["book"].as_str().unwrap()), json!({"id": "x", "book": i["book"]}))?;
+            tx.emit(
+                "notes.added",
+                Audience::scope("notes.readers", i["book"].as_str().unwrap()),
+                json!({"id": "x", "book": i["book"]}),
+            )?;
             Err(Error::internal("failed after writing"))
         });
         b.op("notes.panic", |_tx, _| panic!("a bug in a plugin"));
@@ -138,7 +187,10 @@ impl Plugin for Notes {
             Ok(json!({}))
         });
         b.op("notes.list", |tx, i| {
-            let p = tx.query("notes.notes", &Query::new().eq("book", i["book"].clone()).asc("text"))?;
+            let p = tx.query(
+                "notes.notes",
+                &Query::new().eq("book", i["book"].clone()).asc("text"),
+            )?;
             Ok(json!({"notes": p.items.iter().map(|d| d.body["text"].clone()).collect::<Vec<_>>()}))
         });
         // A Signal (ADR 0093): who is looking at a book right now, not stored.
@@ -146,7 +198,11 @@ impl Plugin for Notes {
             let book = i["book"].as_str().unwrap();
             let kind = i["kind"].as_str().unwrap_or("notes.here");
             let pad = "x".repeat(i["size"].as_u64().unwrap_or(0) as usize);
-            tx.signal(kind, Audience::scope("notes.readers", book), json!({"book": book, "pad": pad}))?;
+            tx.signal(
+                kind,
+                Audience::scope("notes.readers", book),
+                json!({"book": book, "pad": pad}),
+            )?;
             if i["fail"] == true {
                 return Err(Error::invalid("fail", "asked to fail"));
             }
@@ -156,7 +212,12 @@ impl Plugin for Notes {
             tx.signal("notes.here", Audience::subject("x"), json!({}))?;
             Ok(json!({}))
         });
-        b.op("notes.tell_all", |tx, i| tx.extension_call("tell.channel", json!({"text": i.get("text").cloned().unwrap_or(json!("hi"))})));
+        b.op("notes.tell_all", |tx, i| {
+            tx.extension_call(
+                "tell.channel",
+                json!({"text": i.get("text").cloned().unwrap_or(json!("hi"))}),
+            )
+        });
         b.before("notes.no_spam", |_tx, _op, input| {
             if input["text"] == "spam" {
                 return Err(Error::invalid("text", "looks like spam"));
@@ -180,8 +241,10 @@ impl Plugin for Notes {
 pub struct Tell;
 impl Plugin for Tell {
     fn manifest(&self) -> Manifest {
-        m(json!({"id": "@test/tell", "version": "1.0.0", "namespaces": ["tell"],
-            "defines": {"extension_points": {"tell.channel": {"policy": "many", "input": {"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}}}}}))
+        m(
+            json!({"id": "@test/tell", "version": "1.0.0", "namespaces": ["tell"],
+            "defines": {"extension_points": {"tell.channel": {"policy": "many", "input": {"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}}}}}),
+        )
     }
 }
 pub struct TellA {
@@ -189,11 +252,19 @@ pub struct TellA {
 }
 impl Plugin for TellA {
     fn manifest(&self) -> Manifest {
-        m(json!({"id": if self.fail { "@test/tell-bad" } else { "@test/tell-a" }, "version": "1.0.0", "requires": {"plugins": ["@test/tell"]}, "provides": [{"extension_point": "tell.channel"}]}))
+        m(
+            json!({"id": if self.fail { "@test/tell-bad" } else { "@test/tell-a" }, "version": "1.0.0", "requires": {"plugins": ["@test/tell"]}, "provides": [{"extension_point": "tell.channel"}]}),
+        )
     }
     fn bind(&self, b: &mut Bindings) {
         let fail = self.fail;
-        b.provide("tell.channel", move |_tx, i| if fail { Err(Error::internal("channel down")) } else { Ok(json!({"told": i["text"]})) });
+        b.provide("tell.channel", move |_tx, i| {
+            if fail {
+                Err(Error::internal("channel down"))
+            } else {
+                Ok(json!({"told": i["text"]}))
+            }
+        });
     }
 }
 
@@ -201,11 +272,13 @@ impl Plugin for TellA {
 pub struct Wrapper;
 impl Plugin for Wrapper {
     fn manifest(&self) -> Manifest {
-        m(json!({"id": "@test/wrapper", "version": "1.0.0", "namespaces": ["wrapper"],
+        m(
+            json!({"id": "@test/wrapper", "version": "1.0.0", "namespaces": ["wrapper"],
             "hooks": [
                 {"stage": "around", "on": "notes.add", "order": 0, "handler": "wrapper.shout"},
                 {"stage": "before", "on": "notes.add", "order": 5, "handler": "wrapper.first"}
-            ]}))
+            ]}),
+        )
     }
     fn bind(&self, b: &mut Bindings) {
         b.around("wrapper.shout", |tx, _op, mut input, next| {
@@ -230,16 +303,29 @@ pub struct World {
 }
 
 pub fn profile(enabled: &[&str]) -> Profile {
-    let mut p = Profile { name: "test".into(), enabled: enabled.iter().map(|s| s.to_string()).collect(), ..Default::default() };
-    p.grants.insert("@test/notes".into(), vec!["emit".into(), "call".into()]);
+    let mut p = Profile {
+        name: "test".into(),
+        enabled: enabled.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    p.grants
+        .insert("@test/notes".into(), vec!["emit".into(), "call".into()]);
     p
 }
 
 pub fn catalog(clock: &Arc<FixedClock>, seen: &Arc<Mutex<Vec<String>>>) -> Catalog {
     let list: Vec<Arc<dyn Plugin>> = vec![
-        Arc::new(AdapterMemory), Arc::new(AuthLocal), Arc::new(PolicyRoles), Arc::new(PolicyAllowAll),
-        Arc::new(TestClock(clock.clone())), Arc::new(TestIds),
-        Arc::new(Notes { seen: seen.clone() }), Arc::new(Tell), Arc::new(TellA { fail: false }), Arc::new(TellA { fail: true }), Arc::new(Wrapper),
+        Arc::new(AdapterMemory),
+        Arc::new(AuthLocal),
+        Arc::new(PolicyRoles),
+        Arc::new(PolicyAllowAll),
+        Arc::new(TestClock(clock.clone())),
+        Arc::new(TestIds),
+        Arc::new(Notes { seen: seen.clone() }),
+        Arc::new(Tell),
+        Arc::new(TellA { fail: false }),
+        Arc::new(TellA { fail: true }),
+        Arc::new(Wrapper),
     ];
     Catalog(list)
 }
@@ -247,9 +333,22 @@ pub fn catalog(clock: &Arc<FixedClock>, seen: &Arc<Mutex<Vec<String>>>) -> Catal
 pub fn world_with(extra: &[&str]) -> World {
     let clock = FixedClock::at(1_000_000);
     let seen = Arc::new(Mutex::new(vec![]));
-    let mut enabled = vec!["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/clock-fixed", "@nuah/ids-sequential", "@test/notes", "@test/tell", "@test/tell-a"];
+    let mut enabled = vec![
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-fixed",
+        "@nuah/ids-sequential",
+        "@test/notes",
+        "@test/tell",
+        "@test/tell-a",
+    ];
     enabled.extend_from_slice(extra);
-    let dist = Distribution { name: "test".into(), catalog: catalog(&clock, &seen), profile: profile(&enabled) };
+    let dist = Distribution {
+        name: "test".into(),
+        catalog: catalog(&clock, &seen),
+        profile: profile(&enabled),
+    };
     let core = Core::start(&dist).unwrap_or_else(|p| panic!("start failed: {p:#?}"));
     World { core, clock, seen }
 }

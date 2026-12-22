@@ -4,11 +4,20 @@
 //!
 //! [ADR 0014]: https://docs.addaui.com/nuah/adr/0014-setup-wizard-is-a-separate-mode-with-a-setup-code-and-no-secrets/
 
-use crate::resolver::{Distribution, Profile};
 use crate::ports::PORTS;
+use crate::resolver::{Distribution, Profile};
 use serde_json::{json, Map, Value};
 
-const PROFILE_KEYS: [&str; 8] = ["name", "contract", "plugins", "bindings", "permissions", "telemetry", "reach", "accepted_risks"];
+const PROFILE_KEYS: [&str; 8] = [
+    "name",
+    "contract",
+    "plugins",
+    "bindings",
+    "permissions",
+    "telemetry",
+    "reach",
+    "accepted_risks",
+];
 
 /// Read a Profile strictly: an unknown key or a wrong shape is an error, so a typo does not
 /// silently switch a plugin off.
@@ -16,10 +25,17 @@ pub fn profile_from_json(v: &Value) -> Result<Profile, String> {
     let obj = v.as_object().ok_or("a profile must be a JSON object")?;
     for k in obj.keys() {
         if !PROFILE_KEYS.contains(&k.as_str()) {
-            return Err(format!("profile has an unknown key `{k}` (known: {})", PROFILE_KEYS.join(", ")));
+            return Err(format!(
+                "profile has an unknown key `{k}` (known: {})",
+                PROFILE_KEYS.join(", ")
+            ));
         }
     }
-    if obj.get("name").and_then(|n| n.as_str()).map_or(true, |n| n.trim().is_empty()) {
+    if obj
+        .get("name")
+        .and_then(|n| n.as_str())
+        .map_or(true, |n| n.trim().is_empty())
+    {
         return Err("profile needs a `name`".into());
     }
     serde_json::from_value(v.clone()).map_err(|e| format!("profile is malformed: {e}"))
@@ -29,7 +45,10 @@ pub fn profile_from_json(v: &Value) -> Result<Profile, String> {
 /// Works with container secrets, and a Profile with references can be shared or kept in a repository.
 pub fn is_ref(v: &Value) -> bool {
     match v.as_object() {
-        Some(o) if o.len() == 1 => o.get("$env").or_else(|| o.get("$file")).is_some_and(|x| x.is_string()),
+        Some(o) if o.len() == 1 => o
+            .get("$env")
+            .or_else(|| o.get("$file"))
+            .is_some_and(|x| x.is_string()),
         _ => false,
     }
 }
@@ -39,14 +58,26 @@ pub fn resolve_refs(v: &Value) -> Result<Value, String> {
     if is_ref(v) {
         let o = v.as_object().unwrap();
         if let Some(name) = o.get("$env").and_then(|x| x.as_str()) {
-            return std::env::var(name).map(Value::String).map_err(|_| format!("the environment variable {name} is not set"));
+            return std::env::var(name)
+                .map(Value::String)
+                .map_err(|_| format!("the environment variable {name} is not set"));
         }
         let path = o.get("$file").and_then(|x| x.as_str()).unwrap_or_default();
-        return std::fs::read_to_string(path).map(|s| Value::String(s.trim_end_matches(['\r', '\n']).to_string())).map_err(|e| format!("cannot read {path}: {e}"));
+        return std::fs::read_to_string(path)
+            .map(|s| Value::String(s.trim_end_matches(['\r', '\n']).to_string()))
+            .map_err(|e| format!("cannot read {path}: {e}"));
     }
     match v {
-        Value::Object(o) => o.iter().map(|(k, x)| resolve_refs(x).map(|x| (k.clone(), x))).collect::<Result<Map<_, _>, _>>().map(Value::Object),
-        Value::Array(a) => a.iter().map(resolve_refs).collect::<Result<Vec<_>, _>>().map(Value::Array),
+        Value::Object(o) => o
+            .iter()
+            .map(|(k, x)| resolve_refs(x).map(|x| (k.clone(), x)))
+            .collect::<Result<Map<_, _>, _>>()
+            .map(Value::Object),
+        Value::Array(a) => a
+            .iter()
+            .map(resolve_refs)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
         x => Ok(x.clone()),
     }
 }
@@ -58,7 +89,12 @@ pub fn resolve_profile_refs(p: &Profile, problems: &mut Vec<crate::resolver::Pro
     for (id, v) in out.settings.iter_mut() {
         match resolve_refs(v) {
             Ok(r) => *v = r,
-            Err(m) => problems.push(crate::resolver::Problem { code: "bad_secret_ref".into(), plugins: vec![id.clone()], message: format!("settings of {id}: {m}"), details: Default::default() }),
+            Err(m) => problems.push(crate::resolver::Problem {
+                code: "bad_secret_ref".into(),
+                plugins: vec![id.clone()],
+                message: format!("settings of {id}: {m}"),
+                details: Default::default(),
+            }),
         }
     }
     out
@@ -70,15 +106,21 @@ pub fn resolve_profile_refs(p: &Profile, problems: &mut Vec<crate::resolver::Pro
 /// test can keep its schema honest.
 pub fn settings_annotation_problems(schema: &Value) -> Vec<String> {
     let mut out = vec![];
-    let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else { return out };
+    let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
+        return out;
+    };
     for (name, p) in props {
         match p.get("x-tier").and_then(|t| t.as_str()) {
             Some("bootstrap") | Some("operator") | Some("owner") => {}
-            other => out.push(format!("{name}: x-tier must be bootstrap, operator or owner, not {other:?}")),
+            other => out.push(format!(
+                "{name}: x-tier must be bootstrap, operator or owner, not {other:?}"
+            )),
         }
         match p.get("x-apply").and_then(|t| t.as_str()) {
             Some("live") | Some("service") | Some("restart") => {}
-            other => out.push(format!("{name}: x-apply must be live, service or restart, not {other:?}")),
+            other => out.push(format!(
+                "{name}: x-apply must be live, service or restart, not {other:?}"
+            )),
         }
     }
     out
@@ -110,7 +152,16 @@ pub fn redact(value: &Value, schema: &Value) -> Value {
     match value {
         Value::Object(o) => {
             let props = schema.get("properties");
-            Value::Object(o.iter().map(|(k, v)| (k.clone(), redact(v, props.and_then(|p| p.get(k)).unwrap_or(&Value::Null)))).collect())
+            Value::Object(
+                o.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            redact(v, props.and_then(|p| p.get(k)).unwrap_or(&Value::Null)),
+                        )
+                    })
+                    .collect(),
+            )
         }
         Value::Array(a) => {
             let items = schema.get("items").unwrap_or(&Value::Null);
@@ -131,12 +182,30 @@ pub fn restore(draft: &Value, stored: &Value, schema: &Value) -> Value {
             let props = schema.get("properties");
             let empty = Map::new();
             let st = stored.as_object().unwrap_or(&empty);
-            Value::Object(o.iter().map(|(k, v)| (k.clone(), restore(v, st.get(k).unwrap_or(&Value::Null), props.and_then(|p| p.get(k)).unwrap_or(&Value::Null)))).collect())
+            Value::Object(
+                o.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            restore(
+                                v,
+                                st.get(k).unwrap_or(&Value::Null),
+                                props.and_then(|p| p.get(k)).unwrap_or(&Value::Null),
+                            ),
+                        )
+                    })
+                    .collect(),
+            )
         }
         Value::Array(a) => {
             let items = schema.get("items").unwrap_or(&Value::Null);
             let st = stored.as_array().cloned().unwrap_or_default();
-            Value::Array(a.iter().enumerate().map(|(i, v)| restore(v, st.get(i).unwrap_or(&Value::Null), items)).collect())
+            Value::Array(
+                a.iter()
+                    .enumerate()
+                    .map(|(i, v)| restore(v, st.get(i).unwrap_or(&Value::Null), items))
+                    .collect(),
+            )
         }
         v => v.clone(),
     }
@@ -147,7 +216,9 @@ pub fn redact_profile(dist: &Distribution) -> Value {
     let mut p = serde_json::to_value(&dist.profile).unwrap_or(Value::Null);
     if let Some(entries) = p.get_mut("plugins").and_then(|s| s.as_object_mut()) {
         for (id, entry) in entries.iter_mut() {
-            let Some(v) = entry.get_mut("settings") else { continue };
+            let Some(v) = entry.get_mut("settings") else {
+                continue;
+            };
             if let Some(pl) = dist.catalog.0.iter().find(|pl| pl.manifest().id == *id) {
                 *v = redact(v, &pl.manifest().settings_schema);
             }
@@ -159,7 +230,13 @@ pub fn redact_profile(dist: &Distribution) -> Value {
 /// Restore the markers in a draft Profile from the stored one.
 pub fn restore_profile(draft: &mut Profile, stored: &Profile, dist: &Distribution) {
     for (id, v) in draft.settings.iter_mut() {
-        let schema = dist.catalog.0.iter().find(|pl| pl.manifest().id == *id).map(|pl| pl.manifest().settings_schema).unwrap_or(Value::Null);
+        let schema = dist
+            .catalog
+            .0
+            .iter()
+            .find(|pl| pl.manifest().id == *id)
+            .map(|pl| pl.manifest().settings_schema)
+            .unwrap_or(Value::Null);
         *v = restore(v, stored.settings.get(id).unwrap_or(&Value::Null), &schema);
     }
 }
@@ -171,7 +248,12 @@ pub fn catalog_info(dist: &Distribution) -> Value {
     // who owns a Collection: the enabled plugin that does, else any in the catalog
     let owner_of = |c: &str| {
         let owns = |m: &&crate::manifest::Manifest| m.data.collections.iter().any(|x| x == c);
-        manifests.iter().filter(owns).find(|m| dist.profile.enabled.contains(&m.id)).or_else(|| manifests.iter().find(owns)).map(|m| m.id.clone())
+        manifests
+            .iter()
+            .filter(owns)
+            .find(|m| dist.profile.enabled.contains(&m.id))
+            .or_else(|| manifests.iter().find(owns))
+            .map(|m| m.id.clone())
     };
     let mut plugins: Vec<Value> = dist
         .catalog
@@ -203,11 +285,20 @@ mod tests {
 
     #[test]
     fn strict_profiles() {
-        assert!(profile_from_json(&json!({"name":"a","enabeld":[]})).unwrap_err().contains("enabeld"));
+        assert!(profile_from_json(&json!({"name":"a","enabeld":[]}))
+            .unwrap_err()
+            .contains("enabeld"));
         assert!(profile_from_json(&json!({"plugins":{}})).is_err());
         assert!(profile_from_json(&json!({"name":"a","plugins":"x"})).is_err());
-        assert!(profile_from_json(&json!({"name":"a","enabled":["x"]})).unwrap_err().contains("enabled"));
-        assert_eq!(profile_from_json(&json!({"name":"a","plugins":{"@a/x":{}}})).unwrap().enabled, vec!["@a/x"]);
+        assert!(profile_from_json(&json!({"name":"a","enabled":["x"]}))
+            .unwrap_err()
+            .contains("enabled"));
+        assert_eq!(
+            profile_from_json(&json!({"name":"a","plugins":{"@a/x":{}}}))
+                .unwrap()
+                .enabled,
+            vec!["@a/x"]
+        );
     }
 
     #[test]

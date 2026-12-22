@@ -31,31 +31,58 @@ fn every_id_the_console_script_asks_for_is_in_its_page() {
     let js = read("console/app.js");
     // ids the script makes itself (dialog fields, per plugin switches) are built with a prefix or concatenation
     for id in ids_asked_for(&js) {
-        let made_by_script = js.contains(&format!("id: '{id}'")) || js.contains(&format!("id: \"{id}\""));
+        let made_by_script =
+            js.contains(&format!("id: '{id}'")) || js.contains(&format!("id: \"{id}\""));
         if id.is_empty() || made_by_script || id.starts_with("tab-") || id.starts_with("d-") {
             continue;
         }
-        assert!(html.contains(&format!("id=\"{id}\"")), "console: the script asks for #{id}, which the page does not have");
+        assert!(
+            html.contains(&format!("id=\"{id}\"")),
+            "console: the script asks for #{id}, which the page does not have"
+        );
     }
     for t in ["overview", "config", "accounts", "ops", "live"] {
-        assert!(html.contains(&format!("id=\"tab-{t}\"")), "console: no panel for the {t} tab");
+        assert!(
+            html.contains(&format!("id=\"tab-{t}\"")),
+            "console: no panel for the {t} tab"
+        );
     }
 }
 
 #[test]
 fn the_built_setup_face_loads_its_own_files_and_has_nothing_inline() {
     let html = read("setup-web/index.html");
-    assert!(html.contains("<div id=\"root\">"), "the page has the place the app mounts");
+    assert!(
+        html.contains("<div id=\"root\">"),
+        "the page has the place the app mounts"
+    );
     for tag in ["src=\"/faces/setup/assets/", "href=\"/faces/setup/assets/"] {
-        assert!(html.contains(tag), "the page loads its files from /faces/setup/assets/ ({tag})");
+        assert!(
+            html.contains(tag),
+            "the page loads its files from /faces/setup/assets/ ({tag})"
+        );
     }
     // each file the page names is there
-    for part in html.split('"').filter(|p| p.starts_with("/faces/setup/assets/")) {
+    for part in html
+        .split('"')
+        .filter(|p| p.starts_with("/faces/setup/assets/"))
+    {
         let file = part.trim_start_matches("/faces/setup/");
-        assert!(faces().join("setup-web").join(file).is_file(), "{file} is named by the page but missing: run `bun run build` in faces-src/setup");
+        assert!(
+            faces().join("setup-web").join(file).is_file(),
+            "{file} is named by the page but missing: run `bun run build` in faces-src/setup"
+        );
     }
-    assert!(!html.contains("<style"), "no inline style: the server's policy forbids it");
+    assert!(
+        !html.contains("<style"),
+        "no inline style: the server's policy forbids it"
+    );
     assert!(!html.contains("style=\""), "no inline style attribute");
     let scripts = html.matches("<script").count();
-    assert_eq!(scripts, html.matches("<script type=\"module\" crossorigin src=").count(), "every script is a file, none inline");
+    assert_eq!(
+        scripts,
+        html.matches("<script type=\"module\" crossorigin src=")
+            .count(),
+        "every script is a file, none inline"
+    );
 }

@@ -7,7 +7,10 @@
 //! [ADR 0039]: https://docs.addaui.com/nuah/adr/0039-accounts-belong-to-the-auth-plugin-and-live-in-the-database-faces-setup-and-console-are-plugins/
 //! [ADR 0041]: https://docs.addaui.com/nuah/adr/0041-the-console-edits-the-identity-file-through-a-host-capability-and-an-operator-can-recover-a-locked-out-instance/
 
-use nuah_shell::edit::{first_account_plugin, first_account_problem, has_accounts, put_first_account, ProfileStore, MIN_PASSWORD};
+use nuah_shell::edit::{
+    first_account_plugin, first_account_problem, has_accounts, put_first_account, ProfileStore,
+    MIN_PASSWORD,
+};
 use nuah_shell::{Bootstrap, SetupContext};
 use serde_json::json;
 use std::io::{BufRead, IsTerminal, Write};
@@ -28,11 +31,26 @@ pub struct SetupCli {
 impl SetupCli {
     pub fn new() -> Self {
         let hidden = std::io::stdin().is_terminal();
-        SetupCli { io: Mutex::new(Io { input: Box::new(std::io::BufReader::new(std::io::stdin())), output: Box::new(std::io::stderr()), hidden }) }
+        SetupCli {
+            io: Mutex::new(Io {
+                input: Box::new(std::io::BufReader::new(std::io::stdin())),
+                output: Box::new(std::io::stderr()),
+                hidden,
+            }),
+        }
     }
     /// Answers from `input`, questions to `output`; passwords are read as ordinary lines.
-    pub fn with_io(input: impl BufRead + Send + 'static, output: impl Write + Send + 'static) -> Self {
-        SetupCli { io: Mutex::new(Io { input: Box::new(input), output: Box::new(output), hidden: false }) }
+    pub fn with_io(
+        input: impl BufRead + Send + 'static,
+        output: impl Write + Send + 'static,
+    ) -> Self {
+        SetupCli {
+            io: Mutex::new(Io {
+                input: Box::new(input),
+                output: Box::new(output),
+                hidden: false,
+            }),
+        }
     }
 }
 
@@ -57,13 +75,23 @@ impl Io {
         }
     }
     fn ask(&mut self, question: &str, default: &str) -> Result<String, String> {
-        let q = if default.is_empty() { format!("{question}:") } else { format!("{question} [{default}]:") };
+        let q = if default.is_empty() {
+            format!("{question}:")
+        } else {
+            format!("{question} [{default}]:")
+        };
         let a = self.line(&q).ok_or("setup was cut short: no more input")?;
-        Ok(if a.trim().is_empty() { default.to_string() } else { a.trim().to_string() })
+        Ok(if a.trim().is_empty() {
+            default.to_string()
+        } else {
+            a.trim().to_string()
+        })
     }
     fn yes(&mut self, question: &str, default: bool) -> Result<bool, String> {
         let hint = if default { "Y/n" } else { "y/N" };
-        let a = self.ask(&format!("{question} ({hint})"), "")?.to_lowercase();
+        let a = self
+            .ask(&format!("{question} ({hint})"), "")?
+            .to_lowercase();
         Ok(match a.as_str() {
             "" => default,
             "y" | "yes" => true,
@@ -78,7 +106,8 @@ impl Io {
             let _ = writeln!(self.output);
             Ok(p)
         } else {
-            self.line(&format!("{question}:")).ok_or_else(|| "setup was cut short: no more input".to_string())
+            self.line(&format!("{question}:"))
+                .ok_or_else(|| "setup was cut short: no more input".to_string())
         }
     }
 }
@@ -86,17 +115,42 @@ impl Io {
 impl Bootstrap for SetupCli {
     fn run(&self, ctx: SetupContext) -> Result<(), String> {
         let mut io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        let store = ProfileStore::new(&ctx.product, ctx.catalog.clone(), ctx.starting_point.clone(), ctx.identity_file.clone());
-        let mut p = store.stored()?.unwrap_or_else(|| ctx.starting_point.clone());
-        io.say(&format!("Setting up {} in {}", ctx.product, ctx.identity_file.display()));
+        let store = ProfileStore::new(
+            &ctx.product,
+            ctx.catalog.clone(),
+            ctx.starting_point.clone(),
+            ctx.identity_file.clone(),
+        );
+        let mut p = store
+            .stored()?
+            .unwrap_or_else(|| ctx.starting_point.clone());
+        io.say(&format!(
+            "Setting up {} in {}",
+            ctx.product,
+            ctx.identity_file.display()
+        ));
 
         // which plugins run
         let manifests: Vec<_> = ctx.catalog.0.iter().map(|pl| pl.manifest()).collect();
-        io.say(&format!("Running now: {}", if p.enabled.is_empty() { "nothing".to_string() } else { p.enabled.join(", ") }));
+        io.say(&format!(
+            "Running now: {}",
+            if p.enabled.is_empty() {
+                "nothing".to_string()
+            } else {
+                p.enabled.join(", ")
+            }
+        ));
         if io.yes("Change which plugins run?", false)? {
             let mut enabled = vec![];
             for m in &manifests {
-                let on = io.yes(&format!("  {} - {}", m.id, m.description.lines().next().unwrap_or("")), p.enabled.contains(&m.id))?;
+                let on = io.yes(
+                    &format!(
+                        "  {} - {}",
+                        m.id,
+                        m.description.lines().next().unwrap_or("")
+                    ),
+                    p.enabled.contains(&m.id),
+                )?;
                 if on {
                     enabled.push(m.id.clone());
                     // a plugin that asks for a capability gets it; the operator chose the plugin
@@ -118,9 +172,21 @@ impl Bootstrap for SetupCli {
 
         // where the web server listens
         if p.enabled.iter().any(|id| id == "@nuah/http") {
-            let current = ctx.listen.clone().or_else(|| p.settings.get("@nuah/http").and_then(|s| s["listen"].as_str()).map(String::from)).unwrap_or_else(|| "127.0.0.1:3000".into());
+            let current = ctx
+                .listen
+                .clone()
+                .or_else(|| {
+                    p.settings
+                        .get("@nuah/http")
+                        .and_then(|s| s["listen"].as_str())
+                        .map(String::from)
+                })
+                .unwrap_or_else(|| "127.0.0.1:3000".into());
             let listen = io.ask("Web server listens on", &current)?;
-            let s = p.settings.entry("@nuah/http".into()).or_insert_with(|| json!({}));
+            let s = p
+                .settings
+                .entry("@nuah/http".into())
+                .or_insert_with(|| json!({}));
             if let Some(o) = s.as_object_mut() {
                 o.insert("listen".into(), json!(listen));
             }
@@ -131,9 +197,13 @@ impl Bootstrap for SetupCli {
         if let Some(plugin) = first_account_plugin(&ctx.catalog, &p) {
             if !has_accounts(&p, &plugin) {
                 io.say("Create the first administrator.");
-                let name = io.ask("  Username (letters, numbers, dots, dashes, underscores)", "")?;
+                let name = io.ask(
+                    "  Username (letters, numbers, dots, dashes, underscores)",
+                    "",
+                )?;
                 let password = loop {
-                    let one = io.password(&format!("  Password (at least {MIN_PASSWORD} characters)"))?;
+                    let one =
+                        io.password(&format!("  Password (at least {MIN_PASSWORD} characters)"))?;
                     if one.chars().count() < MIN_PASSWORD {
                         io.say("  Too short.");
                         continue;

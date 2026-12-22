@@ -5,9 +5,9 @@
 //!
 //! [ADR 0004]: https://docs.addaui.com/nuah/adr/0004-manifest-declares-everything-names-are-namespaced/
 
+use crate::db::IndexSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use crate::db::IndexSpec;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -40,7 +40,10 @@ impl Reach {
     /// container listens off loopback whatever the host does with the port, so the operator's own answer (the Profile's
     /// `reach`) wins over this.
     pub fn of_listen(addr: &str) -> Reach {
-        if addr.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback()) {
+        if addr
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|a| a.ip().is_loopback())
+        {
             Reach::ThisComputer
         } else {
             Reach::Network
@@ -183,8 +186,16 @@ pub struct IndexDecl {
 
 impl IndexDecl {
     pub fn spec(&self) -> IndexSpec {
-        let fields = if self.fields.is_empty() && !self.field.is_empty() { vec![self.field.clone()] } else { self.fields.clone() };
-        IndexSpec { collection: self.collection.clone(), fields, unique: self.unique }
+        let fields = if self.fields.is_empty() && !self.field.is_empty() {
+            vec![self.field.clone()]
+        } else {
+            self.fields.clone()
+        };
+        IndexSpec {
+            collection: self.collection.clone(),
+            fields,
+            unique: self.unique,
+        }
     }
 }
 
@@ -248,9 +259,29 @@ struct RawDataDecl {
 impl TryFrom<RawDataDecl> for DataDecl {
     type Error = String;
     fn try_from(r: RawDataDecl) -> Result<DataDecl, String> {
-        let mut d = DataDecl { schema: None, collections: r.collections, reads: r.reads, version: r.version, upgrades_from: r.upgrades_from, steps: r.steps, indexes: r.indexes, requires: r.requires, prefers: r.prefers, schemas: r.schemas, searches: BTreeMap::new(), per_subject: Default::default(), secrets: BTreeMap::new() };
+        let mut d = DataDecl {
+            schema: None,
+            collections: r.collections,
+            reads: r.reads,
+            version: r.version,
+            upgrades_from: r.upgrades_from,
+            steps: r.steps,
+            indexes: r.indexes,
+            requires: r.requires,
+            prefers: r.prefers,
+            schemas: r.schemas,
+            searches: BTreeMap::new(),
+            per_subject: Default::default(),
+            secrets: BTreeMap::new(),
+        };
         let Some(schema) = r.schema else { return Ok(d) };
-        if !d.collections.is_empty() || d.version != 0 || !d.indexes.is_empty() || !d.schemas.is_empty() || d.upgrades_from.is_some() || !d.steps.is_empty() {
+        if !d.collections.is_empty()
+            || d.version != 0
+            || !d.indexes.is_empty()
+            || !d.schemas.is_empty()
+            || d.upgrades_from.is_some()
+            || !d.steps.is_empty()
+        {
             return Err("collections, version, indexes, upgrades_from and steps are written in the schema file only".into());
         }
         let file = crate::upgrade::SchemaFile::parse(&schema)?;
@@ -262,7 +293,12 @@ impl TryFrom<RawDataDecl> for DataDecl {
             let s = &file.collections[c];
             d.schemas.insert(c.clone(), crate::upgrade::strict(s));
             for ix in crate::upgrade::index_specs(c, s) {
-                d.indexes.push(IndexDecl { collection: ix.collection, field: String::new(), fields: ix.fields, unique: ix.unique });
+                d.indexes.push(IndexDecl {
+                    collection: ix.collection,
+                    field: String::new(),
+                    fields: ix.fields,
+                    unique: ix.unique,
+                });
             }
             let fields = crate::upgrade::search_fields(s);
             if !fields.is_empty() {
@@ -276,7 +312,12 @@ impl TryFrom<RawDataDecl> for DataDecl {
                 d.secrets.insert(c.clone(), secret);
             }
         }
-        if !d.searches.is_empty() && !d.requires.iter().any(|f| f == crate::db::feature::TEXT_SEARCH) {
+        if !d.searches.is_empty()
+            && !d
+                .requires
+                .iter()
+                .any(|f| f == crate::db::feature::TEXT_SEARCH)
+        {
             d.requires.push(crate::db::feature::TEXT_SEARCH.to_string());
         }
         d.schema = Some(schema);
@@ -538,10 +579,14 @@ pub fn settings_tier(property: &Value) -> SettingsTier {
 
 /// An origin a plugin may ask the browser to allow: `https://` and a host name (a port is fine), no path, query, user, wildcard or space.
 pub fn valid_connect_origin(o: &str) -> bool {
-    let Some(host) = o.strip_prefix("https://") else { return false };
+    let Some(host) = o.strip_prefix("https://") else {
+        return false;
+    };
     !host.is_empty()
         && host.len() <= 100
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
         && !host.starts_with('.')
         && !host.starts_with('-')
         && host.contains('.')
@@ -553,7 +598,11 @@ pub fn valid_connect_origin(o: &str) -> bool {
 /// [ADR 0042]: https://docs.addaui.com/nuah/adr/0042-the-host-becomes-the-shell-plugins-have-scoped-ids-the-identity-file-is-nuah-json-with-one-entry-per-plugin-and-settings-render-as-forms/
 pub fn split_id(id: &str) -> Option<(&str, &str)> {
     let (scope, name) = id.strip_prefix('@')?.split_once('/')?;
-    let ok = |s: &str| s.chars().next().is_some_and(|c| c.is_ascii_lowercase()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let ok = |s: &str| {
+        s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
     (ok(scope) && ok(name)).then_some((scope, name))
 }
 
@@ -564,7 +613,8 @@ impl Manifest {
     }
 
     pub fn parse(src: &str) -> Result<Manifest, String> {
-        let m: Manifest = serde_json::from_str(src).map_err(|e| format!("manifest does not parse: {e}"))?;
+        let m: Manifest =
+            serde_json::from_str(src).map_err(|e| format!("manifest does not parse: {e}"))?;
         for (point, file) in &m.browser {
             if !valid_browser_file(file) {
                 return Err(format!("bad_browser_file: the Browser module for {point} must be a relative path of letters, digits, '.', '_', '-' and '/', without '..': {file:?}"));
@@ -585,7 +635,11 @@ impl Manifest {
             && self.listeners.is_empty()
         {
             PluginKind::Theme
-        } else if self.fonts.is_some() && self.operations.is_empty() && self.hooks.is_empty() && self.listeners.is_empty() {
+        } else if self.fonts.is_some()
+            && self.operations.is_empty()
+            && self.hooks.is_empty()
+            && self.listeners.is_empty()
+        {
             PluginKind::Font
         } else {
             PluginKind::Feature
@@ -665,7 +719,11 @@ impl Manifest {
         match self.runtime {
             Runtime::Native | Runtime::Data => {}
         }
-        if let Some(props) = self.settings_schema.get("properties").and_then(|p| p.as_object()) {
+        if let Some(props) = self
+            .settings_schema
+            .get("properties")
+            .and_then(|p| p.as_object())
+        {
             for (name, p) in props {
                 let tier = settings_tier(p);
                 if tier != SettingsTier::Owner {
@@ -673,11 +731,20 @@ impl Manifest {
                 }
             }
         }
-        Class { class: if reasons.is_empty() { PluginClass::Feature } else { PluginClass::Platform }, reasons }
+        Class {
+            class: if reasons.is_empty() {
+                PluginClass::Feature
+            } else {
+                PluginClass::Platform
+            },
+            reasons,
+        }
     }
 
     pub fn owns_name(&self, name: &str) -> bool {
-        self.namespaces.iter().any(|ns| name == ns || name.starts_with(&format!("{ns}.")))
+        self.namespaces
+            .iter()
+            .any(|ns| name == ns || name.starts_with(&format!("{ns}.")))
     }
 
     /// A stable summary used for the contract hash.
@@ -704,7 +771,8 @@ fn one_zero_zero() -> String {
 /// A Browser module's file: a relative path of `[A-Za-z0-9._/-]`, no empty part, no `.` or `..` part.
 pub fn valid_browser_file(f: &str) -> bool {
     !f.is_empty()
-        && f.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
+        && f.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
         && f.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
@@ -715,7 +783,11 @@ pub fn valid_browser_file(f: &str) -> bool {
 pub fn point_requirement(s: &str) -> Result<(&str, Option<semver::VersionReq>), String> {
     match s.rsplit_once('@') {
         None => Ok((s, None)),
-        Some((p, r)) => semver::VersionReq::parse(r).map(|v| (p, Some(v))).map_err(|e| format!("the requirement {s} has a version range that does not parse: {e}")),
+        Some((p, r)) => semver::VersionReq::parse(r)
+            .map(|v| (p, Some(v)))
+            .map_err(|e| {
+                format!("the requirement {s} has a version range that does not parse: {e}")
+            }),
     }
 }
 
@@ -740,7 +812,13 @@ mod class_tests {
     #[test]
     fn a_plugin_that_only_adds_operations_and_talks_through_emit_and_call_is_a_feature() {
         let c = m(json!({"requires": {"capabilities": ["emit", "call"]}, "operations": {"t.go": {"kind": "command", "input": {}, "output": {}}}})).class();
-        assert_eq!(c, Class { class: PluginClass::Feature, reasons: vec![] });
+        assert_eq!(
+            c,
+            Class {
+                class: PluginClass::Feature,
+                reasons: vec![]
+            }
+        );
     }
 
     #[test]
@@ -750,18 +828,26 @@ mod class_tests {
 
     #[test]
     fn publishing_a_face_makes_a_plugin_platform() {
-        assert_eq!(platform(json!({"face": "web"})), vec!["publishes the Face web"]);
+        assert_eq!(
+            platform(json!({"face": "web"})),
+            vec!["publishes the Face web"]
+        );
     }
 
     #[test]
     fn every_capability_outside_the_safe_list_makes_a_plugin_platform_even_one_added_later() {
         for c in ["net", "shell", "serve", "storage", "something-new"] {
-            assert_eq!(platform(json!({"requires": {"capabilities": [c]}})), vec![format!("needs the capability {c}")], "{c}");
+            assert_eq!(
+                platform(json!({"requires": {"capabilities": [c]}})),
+                vec![format!("needs the capability {c}")],
+                "{c}"
+            );
         }
     }
 
     #[test]
-    fn a_setting_for_the_operator_or_without_a_tier_makes_a_plugin_platform_and_one_for_the_owner_does_not() {
+    fn a_setting_for_the_operator_or_without_a_tier_makes_a_plugin_platform_and_one_for_the_owner_does_not(
+    ) {
         let schema = |tier: Option<&str>| {
             let mut p = json!({"type": "string"});
             if let Some(t) = tier {
@@ -769,10 +855,17 @@ mod class_tests {
             }
             json!({"settings_schema": {"type": "object", "properties": {"key": p}}})
         };
-        assert_eq!(platform(schema(Some("operator"))), vec!["the setting key is for the operator"]);
+        assert_eq!(
+            platform(schema(Some("operator"))),
+            vec!["the setting key is for the operator"]
+        );
         assert_eq!(platform(schema(Some("bootstrap"))).len(), 1);
         assert_eq!(platform(schema(None)).len(), 1, "no tier is the safe side");
-        assert_eq!(platform(schema(Some("typo"))).len(), 1, "a misspelt tier is the safe side");
+        assert_eq!(
+            platform(schema(Some("typo"))).len(),
+            1,
+            "a misspelt tier is the safe side"
+        );
         assert_eq!(m(schema(Some("owner"))).class().class, PluginClass::Feature);
     }
 
@@ -780,19 +873,40 @@ mod class_tests {
     fn a_wizard_can_tell_what_a_plugin_is_and_what_it_may_do_from_the_manifest_alone() {
         let r = |extra: Value| m(extra).role();
         assert_eq!(r(json!({"fills": "db"})), "adapter");
-        assert_eq!(r(json!({"requires": {"capabilities": ["serve"]}})), "projection");
+        assert_eq!(
+            r(json!({"requires": {"capabilities": ["serve"]}})),
+            "projection"
+        );
         assert_eq!(r(json!({"face": "console"})), "face");
-        assert_eq!(r(json!({"provides": [{"extension_point": "files.store"}]})), "provider");
+        assert_eq!(
+            r(json!({"provides": [{"extension_point": "files.store"}]})),
+            "provider"
+        );
         assert_eq!(r(json!({"theme": {"colors": {}}})), "theme");
         assert_eq!(r(json!({})), "feature");
         let may = |extra: Value| m(extra).powers();
         assert_eq!(may(json!({"fills": "db"})), vec!["stores"]);
-        assert_eq!(may(json!({"data": {"collections": ["x.docs"], "version": 1}})), vec!["stores"]);
-        assert_eq!(may(json!({"requires": {"capabilities": ["serve"]}})), vec!["listens"]);
-        assert_eq!(may(json!({"requires": {"capabilities": ["net"]}})), vec!["reaches out"]);
+        assert_eq!(
+            may(json!({"data": {"collections": ["x.docs"], "version": 1}})),
+            vec!["stores"]
+        );
+        assert_eq!(
+            may(json!({"requires": {"capabilities": ["serve"]}})),
+            vec!["listens"]
+        );
+        assert_eq!(
+            may(json!({"requires": {"capabilities": ["net"]}})),
+            vec!["reaches out"]
+        );
         assert_eq!(may(json!({"fills": "net"})), vec!["reaches out"]);
-        assert_eq!(may(json!({"requires": {"capabilities": ["shell"]}})), vec!["changes settings"]);
-        assert!(may(json!({"requires": {"capabilities": ["emit", "call"]}})).is_empty(), "the safe capabilities are not a power worth a tag");
+        assert_eq!(
+            may(json!({"requires": {"capabilities": ["shell"]}})),
+            vec!["changes settings"]
+        );
+        assert!(
+            may(json!({"requires": {"capabilities": ["emit", "call"]}})).is_empty(),
+            "the safe capabilities are not a power worth a tag"
+        );
     }
 
     #[test]
@@ -820,7 +934,10 @@ mod data_schema_tests {
     use super::*;
 
     fn parse(data: Value) -> Result<Manifest, String> {
-        Manifest::parse(&json!({"id": "@t/p", "version": "1.0.0", "namespaces": ["t"], "data": data}).to_string())
+        Manifest::parse(
+            &json!({"id": "@t/p", "version": "1.0.0", "namespaces": ["t"], "data": data})
+                .to_string(),
+        )
     }
 
     #[test]
@@ -831,8 +948,18 @@ mod data_schema_tests {
         }}})).unwrap();
         assert_eq!(m.data.collections, vec!["t.tasks".to_string()]);
         assert_eq!(m.data.version, 3);
-        assert_eq!(m.data.indexes.iter().map(|i| i.spec()).collect::<Vec<_>>(), vec![crate::db::IndexSpec { collection: "t.tasks".into(), fields: vec!["project".into()], unique: false }]);
-        assert_eq!(m.data.schemas["t.tasks"]["additionalProperties"], json!(false));
+        assert_eq!(
+            m.data.indexes.iter().map(|i| i.spec()).collect::<Vec<_>>(),
+            vec![crate::db::IndexSpec {
+                collection: "t.tasks".into(),
+                fields: vec!["project".into()],
+                unique: false
+            }]
+        );
+        assert_eq!(
+            m.data.schemas["t.tasks"]["additionalProperties"],
+            json!(false)
+        );
         assert!(m.data.schema.is_some());
     }
 
@@ -843,9 +970,17 @@ mod data_schema_tests {
                 "old": {"removed": true, "search": true}, "n": {"type": "integer"}}},
             "t.plain": {"type": "object", "properties": {"a": {"type": "string"}}}
         }}})).unwrap();
-        assert_eq!(m.data.searches.get("t.notes"), Some(&vec!["tags".to_string(), "title".to_string()]));
+        assert_eq!(
+            m.data.searches.get("t.notes"),
+            Some(&vec!["tags".to_string(), "title".to_string()])
+        );
         assert!(!m.data.searches.contains_key("t.plain"));
-        assert!(m.data.requires.contains(&crate::db::feature::TEXT_SEARCH.to_string()), "an Adapter without a text index cannot run it");
+        assert!(
+            m.data
+                .requires
+                .contains(&crate::db::feature::TEXT_SEARCH.to_string()),
+            "an Adapter without a text index cannot run it"
+        );
         let plain = parse(json!({"schema": {"version": 1, "collections": {"t.plain": {"type": "object", "properties": {"a": {"type": "string"}}}}}})).unwrap();
         assert!(plain.data.requires.is_empty());
     }
@@ -865,7 +1000,10 @@ mod data_schema_tests {
     #[test]
     fn reads_name_the_fields_of_each_collection() {
         let m = parse(json!({"reads": {"o.pages": ["title", "body"]}})).unwrap();
-        assert_eq!(m.data.reads["o.pages"], vec!["title".to_string(), "body".to_string()]);
+        assert_eq!(
+            m.data.reads["o.pages"],
+            vec!["title".to_string(), "body".to_string()]
+        );
     }
 }
 
@@ -877,7 +1015,9 @@ mod browser_tests {
     fn requirement_with_range() {
         let (p, r) = point_requirement("editor.element@^1").unwrap();
         assert_eq!(p, "editor.element");
-        assert!(r.unwrap().matches(&semver::Version::parse("1.4.0").unwrap()));
+        assert!(r
+            .unwrap()
+            .matches(&semver::Version::parse("1.4.0").unwrap()));
         let (p, r) = point_requirement("notify.channel").unwrap();
         assert_eq!((p, r.is_none()), ("notify.channel", true));
         assert!(point_requirement("x@not-a-range").is_err());
@@ -899,8 +1039,12 @@ mod browser_tests {
 
     #[test]
     fn point_version_defaults_to_one() {
-        let m = Manifest::parse(&json!({"id":"@t/p","version":"1.0.0","namespaces":["t"],
-          "defines":{"extension_points":{"t.x":{"input":{}}}}}).to_string()).unwrap();
+        let m = Manifest::parse(
+            &json!({"id":"@t/p","version":"1.0.0","namespaces":["t"],
+          "defines":{"extension_points":{"t.x":{"input":{}}}}})
+            .to_string(),
+        )
+        .unwrap();
         assert_eq!(m.defines.extension_points["t.x"].version, "1.0.0");
         assert!(!m.defines.extension_points["t.x"].browser);
     }
@@ -908,7 +1052,10 @@ mod browser_tests {
     #[test]
     fn bad_browser_file_refused() {
         for f in ["../x.js", "/abs.js", "a b.js", "a/../../b.js", ""] {
-            let e = Manifest::parse(&json!({"id":"@t/p","version":"1.0.0","browser":{"t.v": f}}).to_string()).unwrap_err();
+            let e = Manifest::parse(
+                &json!({"id":"@t/p","version":"1.0.0","browser":{"t.v": f}}).to_string(),
+            )
+            .unwrap_err();
             assert!(e.contains("bad_browser_file"), "{f}: {e}");
         }
     }

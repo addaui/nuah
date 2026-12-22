@@ -26,7 +26,10 @@ pub struct MemoryDb {
 
 impl MemoryDb {
     pub fn new() -> Self {
-        MemoryDb { state: Mutex::new(Arc::new(State::default())), writer: Mutex::new(()) }
+        MemoryDb {
+            state: Mutex::new(Arc::new(State::default())),
+            writer: Mutex::new(()),
+        }
     }
 }
 impl Default for MemoryDb {
@@ -52,15 +55,23 @@ fn check_fields(conds: &[Cond], order: &Option<(String, bool)>) -> Result<()> {
 /// The values of `fields` in `body`, or `None` when any is missing or null (such a document is exempt from a
 /// unique index).
 fn key_of<'a>(body: &'a Value, fields: &[String]) -> Option<Vec<&'a Value>> {
-    fields.iter().map(|f| field_of(body, f).filter(|v| !v.is_null())).collect()
+    fields
+        .iter()
+        .map(|f| field_of(body, f).filter(|v| !v.is_null()))
+        .collect()
 }
 
 impl State {
     /// Does another live document of the collection share `body`'s values for the index?
     fn clashes(&self, spec: &IndexSpec, id: &str, body: &Value) -> bool {
-        let Some(mine) = key_of(body, &spec.fields) else { return false };
+        let Some(mine) = key_of(body, &spec.fields) else {
+            return false;
+        };
         self.live(&spec.collection).any(|d| {
-            d.id != id && key_of(&d.body, &spec.fields).is_some_and(|theirs| theirs.iter().zip(&mine).all(|(a, b)| compare(a, b).is_eq()))
+            d.id != id
+                && key_of(&d.body, &spec.fields).is_some_and(|theirs| {
+                    theirs.iter().zip(&mine).all(|(a, b)| compare(a, b).is_eq())
+                })
         })
     }
     fn live<'a>(&'a self, collection: &'a str) -> impl Iterator<Item = &'a Doc> + 'a {
@@ -75,32 +86,68 @@ impl State {
     }
     fn do_query(&self, c: &str, q: &Query) -> Result<Page> {
         check_fields(&q.conds, &q.order)?;
-        let mut hits: Vec<&Doc> = self.live(c).filter(|d| q.conds.iter().all(|k| matches(&d.body, k))).collect();
+        let mut hits: Vec<&Doc> = self
+            .live(c)
+            .filter(|d| q.conds.iter().all(|k| matches(&d.body, k)))
+            .collect();
         if let Some((f, desc)) = &q.order {
             hits.sort_by(|a, b| {
-                let o = compare(field_of(&a.body, f).unwrap_or(&Value::Null), field_of(&b.body, f).unwrap_or(&Value::Null));
+                let o = compare(
+                    field_of(&a.body, f).unwrap_or(&Value::Null),
+                    field_of(&b.body, f).unwrap_or(&Value::Null),
+                );
                 let o = if *desc { o.reverse() } else { o };
                 o.then_with(|| a.id.cmp(&b.id))
             });
         }
         let total = hits.len();
-        let items: Vec<Doc> = hits.into_iter().skip(q.offset).take(q.limit).cloned().collect();
-        let next = if q.offset + items.len() < total { Some(q.offset + items.len()) } else { None };
+        let items: Vec<Doc> = hits
+            .into_iter()
+            .skip(q.offset)
+            .take(q.limit)
+            .cloned()
+            .collect();
+        let next = if q.offset + items.len() < total {
+            Some(q.offset + items.len())
+        } else {
+            None
+        };
         Ok(Page { items, next })
     }
-    fn do_search(&self, c: &str, words: &[String], conds: &[Cond], limit: usize) -> Result<Vec<Doc>> {
+    fn do_search(
+        &self,
+        c: &str,
+        words: &[String],
+        conds: &[Cond],
+        limit: usize,
+    ) -> Result<Vec<Doc>> {
         check_fields(conds, &None)?;
-        let Some(fields) = self.searches.get(c).filter(|f| !f.is_empty()) else { return Ok(vec![]) };
+        let Some(fields) = self.searches.get(c).filter(|f| !f.is_empty()) else {
+            return Ok(vec![]);
+        };
         let mut hits: Vec<&Doc> = self
             .live(c)
-            .filter(|d| conds.iter().all(|k| matches(&d.body, k)) && nuah_kernel::text::holds_all(&nuah_kernel::text::searchable(&d.body, fields), words))
+            .filter(|d| {
+                conds.iter().all(|k| matches(&d.body, k))
+                    && nuah_kernel::text::holds_all(
+                        &nuah_kernel::text::searchable(&d.body, fields),
+                        words,
+                    )
+            })
             .collect();
-        hits.sort_by(|a, b| b.changed_at.cmp(&a.changed_at).then_with(|| a.id.cmp(&b.id)));
+        hits.sort_by(|a, b| {
+            b.changed_at
+                .cmp(&a.changed_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(hits.into_iter().take(limit).cloned().collect())
     }
     fn do_count(&self, c: &str, conds: &[Cond]) -> Result<u64> {
         check_fields(conds, &None)?;
-        Ok(self.live(c).filter(|d| conds.iter().all(|k| matches(&d.body, k))).count() as u64)
+        Ok(self
+            .live(c)
+            .filter(|d| conds.iter().all(|k| matches(&d.body, k)))
+            .count() as u64)
     }
 }
 
@@ -120,7 +167,13 @@ impl DbRead for Reader {
         self.0.do_count(c, conds)
     }
     fn changes_after(&self, after: u64, limit: usize) -> Result<Vec<ChangeRecord>> {
-        Ok(self.0.changes.range(after + 1..).take(limit).map(|(_, r)| r.clone()).collect())
+        Ok(self
+            .0
+            .changes
+            .range(after + 1..)
+            .take(limit)
+            .map(|(_, r)| r.clone())
+            .collect())
     }
     fn oldest_change(&self) -> Result<u64> {
         Ok(self.0.changes.keys().next().copied().unwrap_or(0))
@@ -130,7 +183,13 @@ impl DbRead for Reader {
     }
     fn scan(&self, ac: &str, ai: &str, limit: usize) -> Result<Vec<Doc>> {
         use std::ops::Bound::*;
-        Ok(self.0.docs.range((Excluded((ac.to_string(), ai.to_string())), Unbounded)).take(limit).map(|(_, d)| d.clone()).collect())
+        Ok(self
+            .0
+            .docs
+            .range((Excluded((ac.to_string(), ai.to_string())), Unbounded))
+            .take(limit)
+            .map(|(_, d)| d.clone())
+            .collect())
     }
 }
 
@@ -153,7 +212,13 @@ impl DbRead for Writer {
         self.work.do_count(c, conds)
     }
     fn changes_after(&self, after: u64, limit: usize) -> Result<Vec<ChangeRecord>> {
-        Ok(self.work.changes.range(after + 1..).take(limit).map(|(_, r)| r.clone()).collect())
+        Ok(self
+            .work
+            .changes
+            .range(after + 1..)
+            .take(limit)
+            .map(|(_, r)| r.clone())
+            .collect())
     }
     fn oldest_change(&self) -> Result<u64> {
         Ok(self.work.changes.keys().next().copied().unwrap_or(0))
@@ -163,7 +228,13 @@ impl DbRead for Writer {
     }
     fn scan(&self, ac: &str, ai: &str, limit: usize) -> Result<Vec<Doc>> {
         use std::ops::Bound::*;
-        Ok(self.work.docs.range((Excluded((ac.to_string(), ai.to_string())), Unbounded)).take(limit).map(|(_, d)| d.clone()).collect())
+        Ok(self
+            .work
+            .docs
+            .range((Excluded((ac.to_string(), ai.to_string())), Unbounded))
+            .take(limit)
+            .map(|(_, d)| d.clone())
+            .collect())
     }
 }
 
@@ -175,19 +246,43 @@ fn check_expect(existing: &Option<Doc>, expect: Expect) -> Result<()> {
         Expect::Absent => Ok(()),
         Expect::Rev(n) => match live {
             Some(d) if d.rev == n => Ok(()),
-            _ => Err(Error::conflict("kernel.stale_revision", "changed since it was read")),
+            _ => Err(Error::conflict(
+                "kernel.stale_revision",
+                "changed since it was read",
+            )),
         },
     }
 }
 
 impl DbWrite for Writer {
-    fn put(&mut self, c: &str, id: &str, owner: &str, body: Value, expect: Expect, now: Millis) -> Result<Doc> {
+    fn put(
+        &mut self,
+        c: &str,
+        id: &str,
+        owner: &str,
+        body: Value,
+        expect: Expect,
+        now: Millis,
+    ) -> Result<Doc> {
         let prev = self.work.do_get(c, id);
         check_expect(&prev, expect)?;
-        if let Some(spec) = self.work.uniques.iter().find(|u| u.collection == c && self.work.clashes(u, id, &body)) {
+        if let Some(spec) = self
+            .work
+            .uniques
+            .iter()
+            .find(|u| u.collection == c && self.work.clashes(u, id, &body))
+        {
             return Err(unique_violation(&spec.fields));
         }
-        let doc = Doc { id: id.into(), collection: c.into(), rev: prev.map(|p| p.rev + 1).unwrap_or(1), changed_at: now, deleted: false, owner: owner.into(), body };
+        let doc = Doc {
+            id: id.into(),
+            collection: c.into(),
+            rev: prev.map(|p| p.rev + 1).unwrap_or(1),
+            changed_at: now,
+            deleted: false,
+            owner: owner.into(),
+            body,
+        };
         self.work.docs.insert((c.into(), id.into()), doc.clone());
         Ok(doc)
     }
@@ -196,7 +291,13 @@ impl DbWrite for Writer {
         check_expect(&prev, expect)?;
         match prev {
             Some(p) if !p.deleted => {
-                let t = Doc { rev: p.rev + 1, changed_at: now, deleted: true, body: json!({}), ..p };
+                let t = Doc {
+                    rev: p.rev + 1,
+                    changed_at: now,
+                    deleted: true,
+                    body: json!({}),
+                    ..p
+                };
                 self.work.docs.insert((c.into(), id.into()), t.clone());
                 Ok(Some(t))
             }
@@ -217,7 +318,9 @@ impl DbWrite for Writer {
         Ok(())
     }
     fn restore(&mut self, doc: Doc) -> Result<()> {
-        self.work.docs.insert((doc.collection.clone(), doc.id.clone()), doc);
+        self.work
+            .docs
+            .insert((doc.collection.clone(), doc.id.clone()), doc);
         Ok(())
     }
     fn restore_change(&mut self, rec: ChangeRecord) -> Result<()> {
@@ -234,7 +337,10 @@ impl DbWrite for Writer {
         Ok(())
     }
     fn end_nested(&mut self, keep: bool) -> Result<()> {
-        let saved = self.stack.pop().ok_or_else(|| Error::internal("no nested transaction open"))?;
+        let saved = self
+            .stack
+            .pop()
+            .ok_or_else(|| Error::internal("no nested transaction open"))?;
         if !keep {
             self.work = saved;
         }
@@ -253,13 +359,20 @@ impl Db for MemoryDb {
     fn write(&self, f: &mut dyn FnMut(&mut dyn DbWrite) -> Result<()>) -> Result<()> {
         let _one_writer = self.writer.lock();
         let base = self.state.lock().clone();
-        let mut w = Writer { work: (*base).clone(), stack: vec![] };
+        let mut w = Writer {
+            work: (*base).clone(),
+            stack: vec![],
+        };
         f(&mut w)?;
         *self.state.lock() = Arc::new(w.work);
         Ok(())
     }
     fn features(&self) -> Features {
-        Features::default().with(feature::INDEX_UNIQUE, Support::Emulated).with(feature::INDEX_COMPOSITE, Support::Native).with(feature::TEXT_SEARCH, Support::Emulated).fact("storage_version", 0)
+        Features::default()
+            .with(feature::INDEX_UNIQUE, Support::Emulated)
+            .with(feature::INDEX_COMPOSITE, Support::Native)
+            .with(feature::TEXT_SEARCH, Support::Emulated)
+            .fact("storage_version", 0)
     }
     fn ensure_index(&self, spec: &IndexSpec) -> Result<()> {
         spec.check()?;
@@ -271,9 +384,14 @@ impl Db for MemoryDb {
         if next.uniques.contains(spec) {
             return Ok(());
         }
-        let taken = next.live(&spec.collection).any(|d| next.clashes(spec, &d.id, &d.body));
+        let taken = next
+            .live(&spec.collection)
+            .any(|d| next.clashes(spec, &d.id, &d.body));
         if taken {
-            return Err(Error::internal(format!("cannot make a unique index on {}: existing documents already share values", spec.collection)));
+            return Err(Error::internal(format!(
+                "cannot make a unique index on {}: existing documents already share values",
+                spec.collection
+            )));
         }
         next.uniques.push(spec.clone());
         *self.state.lock() = Arc::new(next);
@@ -282,7 +400,8 @@ impl Db for MemoryDb {
     fn ensure_search(&self, collection: &str, fields: &[String]) -> Result<()> {
         let _one_writer = self.writer.lock();
         let mut next = (**self.state.lock()).clone();
-        next.searches.insert(collection.to_string(), fields.to_vec());
+        next.searches
+            .insert(collection.to_string(), fields.to_vec());
         *self.state.lock() = Arc::new(next);
         Ok(())
     }
@@ -290,7 +409,8 @@ impl Db for MemoryDb {
         let _one_writer = self.writer.lock();
         let mut next = (**self.state.lock()).clone();
         let before = next.uniques.len();
-        next.uniques.retain(|u| u.collection != collection || keep.contains(u));
+        next.uniques
+            .retain(|u| u.collection != collection || keep.contains(u));
         if next.uniques.len() != before {
             *self.state.lock() = Arc::new(next);
         }

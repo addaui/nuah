@@ -30,9 +30,15 @@ pub struct Starting {
 
 async fn progress(State(s): State<Starting>) -> Json<Value> {
     let now = s.progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut v = now.map(|p| serde_json::to_value(p).unwrap_or_default()).unwrap_or_else(|| json!({}));
+    let mut v = now
+        .map(|p| serde_json::to_value(p).unwrap_or_default())
+        .unwrap_or_else(|| json!({}));
     v["product"] = json!(s.product);
-    let name = v["plugin"].as_str().and_then(|p| s.names.get(p)).cloned().unwrap_or_else(|| v["plugin"].clone());
+    let name = v["plugin"]
+        .as_str()
+        .and_then(|p| s.names.get(p))
+        .cloned()
+        .unwrap_or_else(|| v["plugin"].clone());
     v["name"] = name;
     Json(v)
 }
@@ -47,13 +53,27 @@ async fn elsewhere(req: Request) -> Response {
 
 pub fn starting_router(state: Starting, server: Config) -> Router {
     let faces = server.faces.clone();
-    let server = Arc::new(Config { hosts: server.hosts.clone(), secure_cookie: false, faces: faces.clone(), ..Config::default() });
+    let server = Arc::new(Config {
+        hosts: server.hosts.clone(),
+        secure_cookie: false,
+        faces: faces.clone(),
+        ..Config::default()
+    });
     let mut r = Router::new()
         .route("/upgrade/progress", get(progress))
-        .route("/healthz", get(|| async { (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"ok": false, "starting": true}))) }))
+        .route(
+            "/healthz",
+            get(|| async {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"ok": false, "starting": true})),
+                )
+            }),
+        )
         .with_state(state);
     for (prefix, dir) in &faces {
         r = r.nest_service(prefix, tower_http::services::ServeDir::new(dir));
     }
-    r.fallback(elsewhere).layer(middleware::from_fn_with_state(server, guard))
+    r.fallback(elsewhere)
+        .layer(middleware::from_fn_with_state(server, guard))
 }

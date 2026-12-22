@@ -81,7 +81,12 @@ pub struct Query {
 
 impl Default for Query {
     fn default() -> Self {
-        Query { conds: vec![], order: None, limit: 200, offset: 0 }
+        Query {
+            conds: vec![],
+            order: None,
+            limit: 200,
+            offset: 0,
+        }
     }
 }
 
@@ -90,35 +95,67 @@ impl Query {
         Self::default()
     }
     pub fn eq(mut self, field: &str, value: impl Into<Value>) -> Self {
-        self.conds.push(Cond { field: field.into(), op: Cmp::Eq, value: value.into() });
+        self.conds.push(Cond {
+            field: field.into(),
+            op: Cmp::Eq,
+            value: value.into(),
+        });
         self
     }
     pub fn ne(mut self, field: &str, value: impl Into<Value>) -> Self {
-        self.conds.push(Cond { field: field.into(), op: Cmp::Ne, value: value.into() });
+        self.conds.push(Cond {
+            field: field.into(),
+            op: Cmp::Ne,
+            value: value.into(),
+        });
         self
     }
     pub fn is_in(mut self, field: &str, values: Vec<Value>) -> Self {
-        self.conds.push(Cond { field: field.into(), op: Cmp::In, value: Value::Array(values) });
+        self.conds.push(Cond {
+            field: field.into(),
+            op: Cmp::In,
+            value: Value::Array(values),
+        });
         self
     }
     pub fn lt(mut self, field: &str, value: impl Into<Value>) -> Self {
-        self.conds.push(Cond { field: field.into(), op: Cmp::Lt, value: value.into() });
+        self.conds.push(Cond {
+            field: field.into(),
+            op: Cmp::Lt,
+            value: value.into(),
+        });
         self
     }
     pub fn lte(mut self, field: &str, value: impl Into<Value>) -> Self {
-        self.conds.push(Cond { field: field.into(), op: Cmp::Lte, value: value.into() });
+        self.conds.push(Cond {
+            field: field.into(),
+            op: Cmp::Lte,
+            value: value.into(),
+        });
         self
     }
     pub fn gt(mut self, field: &str, value: impl Into<Value>) -> Self {
-        self.conds.push(Cond { field: field.into(), op: Cmp::Gt, value: value.into() });
+        self.conds.push(Cond {
+            field: field.into(),
+            op: Cmp::Gt,
+            value: value.into(),
+        });
         self
     }
     pub fn gte(mut self, field: &str, value: impl Into<Value>) -> Self {
-        self.conds.push(Cond { field: field.into(), op: Cmp::Gte, value: value.into() });
+        self.conds.push(Cond {
+            field: field.into(),
+            op: Cmp::Gte,
+            value: value.into(),
+        });
         self
     }
     pub fn has(mut self, field: &str, value: impl Into<Value>) -> Self {
-        self.conds.push(Cond { field: field.into(), op: Cmp::Has, value: value.into() });
+        self.conds.push(Cond {
+            field: field.into(),
+            op: Cmp::Has,
+            value: value.into(),
+        });
         self
     }
     pub fn asc(mut self, field: &str) -> Self {
@@ -152,9 +189,14 @@ pub struct Page {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Audience {
-    Subject { subject: String },
+    Subject {
+        subject: String,
+    },
     /// A group declared by a plugin (such as the members of a project), resolved when Pulse is read.
-    Scope { scope: String, id: String },
+    Scope {
+        scope: String,
+        id: String,
+    },
 }
 
 impl Audience {
@@ -162,7 +204,10 @@ impl Audience {
         Audience::Subject { subject: s.into() }
     }
     pub fn scope(scope: &str, id: &str) -> Self {
-        Audience::Scope { scope: scope.into(), id: id.into() }
+        Audience::Scope {
+            scope: scope.into(),
+            id: id.into(),
+        }
     }
 }
 
@@ -265,7 +310,11 @@ pub struct IndexSpec {
 
 impl IndexSpec {
     pub fn on(collection: &str, field: &str) -> Self {
-        IndexSpec { collection: collection.into(), fields: vec![field.into()], unique: false }
+        IndexSpec {
+            collection: collection.into(),
+            fields: vec![field.into()],
+            unique: false,
+        }
     }
     pub fn unique(mut self) -> Self {
         self.unique = true;
@@ -277,7 +326,10 @@ impl IndexSpec {
     }
     /// Checked wherever a spec enters an Adapter.
     pub fn check(&self) -> Result<()> {
-        if self.fields.is_empty() || self.fields.len() > 8 || !self.fields.iter().all(|f| valid_field(f)) {
+        if self.fields.is_empty()
+            || self.fields.len() > 8
+            || !self.fields.iter().all(|f| valid_field(f))
+        {
             return Err(Error::internal(format!("bad index on {}", self.collection)));
         }
         Ok(())
@@ -285,7 +337,13 @@ impl IndexSpec {
 }
 
 pub fn unique_violation(fields: &[String]) -> Error {
-    Error::conflict("kernel.unique", &format!("another document already has the same {}", fields.join(", ")))
+    Error::conflict(
+        "kernel.unique",
+        &format!(
+            "another document already has the same {}",
+            fields.join(", ")
+        ),
+    )
 }
 
 // ---- the handles ------------------------------------------------------------------------------
@@ -308,16 +366,36 @@ pub trait DbRead {
     /// Live documents of `collection` whose text index holds every one of `words` (already folded by
     /// [`crate::text::words`]) and that meet `conds`, newest first (by `changed_at`, then id), at most `limit`.
     /// The text index of a Document is [`crate::text::searchable`] of the fields last given to [`Db::ensure_search`].
-    fn search(&self, _collection: &str, _words: &[String], _conds: &[Cond], _limit: usize) -> Result<Vec<Doc>> {
+    fn search(
+        &self,
+        _collection: &str,
+        _words: &[String],
+        _conds: &[Cond],
+        _limit: usize,
+    ) -> Result<Vec<Doc>> {
         Err(Error::unsupported(feature::TEXT_SEARCH, "this adapter"))
     }
 }
 
 pub trait DbWrite: DbRead {
     /// Create or replace. `owner` is the plugin that owns the collection.
-    fn put(&mut self, collection: &str, id: &str, owner: &str, body: Value, expect: Expect, now: Millis) -> Result<Doc>;
+    fn put(
+        &mut self,
+        collection: &str,
+        id: &str,
+        owner: &str,
+        body: Value,
+        expect: Expect,
+        now: Millis,
+    ) -> Result<Doc>;
     /// Tombstone. Returns the tombstone, or `None` if there was nothing live to delete.
-    fn delete(&mut self, collection: &str, id: &str, expect: Expect, now: Millis) -> Result<Option<Doc>>;
+    fn delete(
+        &mut self,
+        collection: &str,
+        id: &str,
+        expect: Expect,
+        now: Millis,
+    ) -> Result<Option<Doc>>;
     /// Append a change record; the adapter assigns `seq` (commit order) and returns it.
     fn append_change(&mut self, rec: ChangeRecord) -> Result<u64>;
     /// Drop change records older than the newest `keep`.
@@ -416,7 +494,9 @@ pub fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
             }
         }
         (Value::String(x), Value::String(y)) => x.cmp(y),
-        _ => rank(a).cmp(&rank(b)).then_with(|| a.to_string().cmp(&b.to_string())),
+        _ => rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.to_string().cmp(&b.to_string())),
     }
 }
 
@@ -426,12 +506,17 @@ pub fn matches(body: &Value, c: &Cond) -> bool {
     match c.op {
         Cmp::Eq => compare(got, &c.value).is_eq(),
         Cmp::Ne => !compare(got, &c.value).is_eq(),
-        Cmp::In => c.value.as_array().is_some_and(|a| a.iter().any(|v| compare(got, v).is_eq())),
+        Cmp::In => c
+            .value
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| compare(got, v).is_eq())),
         // Ordered comparisons never match a missing field.
         Cmp::Lt => !got.is_null() && compare(got, &c.value).is_lt(),
         Cmp::Lte => !got.is_null() && compare(got, &c.value).is_le(),
         Cmp::Gt => !got.is_null() && compare(got, &c.value).is_gt(),
         Cmp::Gte => !got.is_null() && compare(got, &c.value).is_ge(),
-        Cmp::Has => got.as_array().is_some_and(|a| a.iter().any(|v| compare(v, &c.value).is_eq())),
+        Cmp::Has => got
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| compare(v, &c.value).is_eq())),
     }
 }

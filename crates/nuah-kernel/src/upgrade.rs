@@ -28,10 +28,20 @@ pub struct SchemaFile {
 impl SchemaFile {
     pub fn parse(v: &Value) -> Result<SchemaFile, String> {
         let o = v.as_object().ok_or("a schema file is a JSON object")?;
-        let version = o.get("version").and_then(|x| x.as_u64()).filter(|n| *n >= 1 && *n <= u32::MAX as u64).ok_or("a schema file needs `version`, a whole number of at least 1")? as u32;
+        let version = o
+            .get("version")
+            .and_then(|x| x.as_u64())
+            .filter(|n| *n >= 1 && *n <= u32::MAX as u64)
+            .ok_or("a schema file needs `version`, a whole number of at least 1")?
+            as u32;
         let upgrades_from = match o.get("upgrades_from") {
             None | Some(Value::Null) => None,
-            Some(x) => Some(x.as_u64().filter(|n| *n >= 1 && *n <= version as u64).ok_or("`upgrades_from` is a Data version from 1 up to `version`")? as u32),
+            Some(x) => Some(
+                x.as_u64()
+                    .filter(|n| *n >= 1 && *n <= version as u64)
+                    .ok_or("`upgrades_from` is a Data version from 1 up to `version`")?
+                    as u32,
+            ),
         };
         let steps = match o.get("steps") {
             None => vec![],
@@ -39,7 +49,11 @@ impl SchemaFile {
                 let a = x.as_array().ok_or("`steps` is a list of Data versions")?;
                 let mut s = vec![];
                 for n in a {
-                    let n = n.as_u64().filter(|n| *n >= 2 && *n <= version as u64).ok_or("each of `steps` is a Data version from 2 up to `version`")? as u32;
+                    let n = n
+                        .as_u64()
+                        .filter(|n| *n >= 2 && *n <= version as u64)
+                        .ok_or("each of `steps` is a Data version from 2 up to `version`")?
+                        as u32;
                     s.push(n);
                 }
                 s.sort_unstable();
@@ -47,7 +61,10 @@ impl SchemaFile {
                 s
             }
         };
-        let cols = o.get("collections").and_then(|c| c.as_object()).ok_or("a schema file needs `collections`, an object of Collection schemas")?;
+        let cols = o
+            .get("collections")
+            .and_then(|c| c.as_object())
+            .ok_or("a schema file needs `collections`, an object of Collection schemas")?;
         let mut collections = BTreeMap::new();
         for (name, schema) in cols {
             if !schema.is_object() {
@@ -56,16 +73,28 @@ impl SchemaFile {
             collections.insert(name.clone(), schema.clone());
         }
         for k in o.keys() {
-            if !matches!(k.as_str(), "version" | "upgrades_from" | "steps" | "collections") {
+            if !matches!(
+                k.as_str(),
+                "version" | "upgrades_from" | "steps" | "collections"
+            ) {
                 return Err(format!("`{k}` is not part of a schema file"));
             }
         }
-        Ok(SchemaFile { version, upgrades_from, steps, collections })
+        Ok(SchemaFile {
+            version,
+            upgrades_from,
+            steps,
+            collections,
+        })
     }
 
     /// The Collections the plugin owns: every one not marked `removed`.
     pub fn live_collections(&self) -> Vec<String> {
-        self.collections.iter().filter(|(_, s)| !is_removed(s)).map(|(n, _)| n.clone()).collect()
+        self.collections
+            .iter()
+            .filter(|(_, s)| !is_removed(s))
+            .map(|(n, _)| n.clone())
+            .collect()
     }
 
     pub fn to_value(&self) -> Value {
@@ -77,7 +106,10 @@ impl SchemaFile {
         if !self.steps.is_empty() {
             o.insert("steps".into(), self.steps.clone().into());
         }
-        o.insert("collections".into(), Value::Object(self.collections.clone().into_iter().collect()));
+        o.insert(
+            "collections".into(),
+            Value::Object(self.collections.clone().into_iter().collect()),
+        );
         Value::Object(o)
     }
 }
@@ -90,12 +122,19 @@ pub(crate) fn is_removed(s: &Value) -> bool {
 /// lists `properties` and says nothing about `additionalProperties` refuses fields it does not list. An object with no
 /// `properties` (a rich-text body) stays opaque; its owner checks what is inside.
 pub fn strict(schema: &Value) -> Value {
-    let Some(o) = schema.as_object() else { return schema.clone() };
+    let Some(o) = schema.as_object() else {
+        return schema.clone();
+    };
     let mut out = o.clone();
     if let Some(props) = o.get("properties").and_then(|p| p.as_object()) {
-        let kept: Map<String, Value> = props.iter().filter(|(_, s)| !is_removed(s)).map(|(k, s)| (k.clone(), strict(s))).collect();
+        let kept: Map<String, Value> = props
+            .iter()
+            .filter(|(_, s)| !is_removed(s))
+            .map(|(k, s)| (k.clone(), strict(s)))
+            .collect();
         out.insert("properties".into(), Value::Object(kept));
-        out.entry("additionalProperties").or_insert(Value::Bool(false));
+        out.entry("additionalProperties")
+            .or_insert(Value::Bool(false));
     }
     if let Some(extra @ Value::Object(_)) = o.get("additionalProperties") {
         out.insert("additionalProperties".into(), strict(extra));
@@ -114,13 +153,32 @@ pub fn index_specs(collection: &str, schema: &Value) -> Vec<IndexSpec> {
         for (name, p) in props.iter().filter(|(_, p)| !is_removed(p)) {
             let unique = p.get("unique") == Some(&Value::Bool(true));
             if unique || p.get("index") == Some(&Value::Bool(true)) {
-                out.push(IndexSpec { collection: collection.into(), fields: vec![name.clone()], unique });
+                out.push(IndexSpec {
+                    collection: collection.into(),
+                    fields: vec![name.clone()],
+                    unique,
+                });
             }
         }
     }
-    for ix in schema.get("indexes").and_then(|i| i.as_array()).into_iter().flatten() {
-        let fields: Vec<String> = ix.get("fields").and_then(|f| f.as_array()).into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect();
-        out.push(IndexSpec { collection: collection.into(), fields, unique: ix.get("unique") == Some(&Value::Bool(true)) });
+    for ix in schema
+        .get("indexes")
+        .and_then(|i| i.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let fields: Vec<String> = ix
+            .get("fields")
+            .and_then(|f| f.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str().map(String::from))
+            .collect();
+        out.push(IndexSpec {
+            collection: collection.into(),
+            fields,
+            unique: ix.get("unique") == Some(&Value::Bool(true)),
+        });
     }
     out.sort_by(|a, b| a.fields.cmp(&b.fields).then(a.unique.cmp(&b.unique)));
     out.dedup();
@@ -178,13 +236,29 @@ pub struct UpgradeProblem {
 }
 
 impl UpgradeProblem {
-    fn new(plugin: &str, collection: &str, path: &[String], code: &str, params: Value) -> UpgradeProblem {
-        UpgradeProblem { plugin: plugin.into(), collection: collection.into(), path: path.join("."), code: code.into(), params }
+    fn new(
+        plugin: &str,
+        collection: &str,
+        path: &[String],
+        code: &str,
+        params: Value,
+    ) -> UpgradeProblem {
+        UpgradeProblem {
+            plugin: plugin.into(),
+            collection: collection.into(),
+            path: path.join("."),
+            code: code.into(),
+            params,
+        }
     }
 
     /// The problem in one English sentence, for the log and the copied report. A Face words it from `code` and `params`.
     pub fn message(&self) -> String {
-        let at = if self.path.is_empty() { self.collection.clone() } else { format!("{} › \"{}\"", self.collection, self.path) };
+        let at = if self.path.is_empty() {
+            self.collection.clone()
+        } else {
+            format!("{} › \"{}\"", self.collection, self.path)
+        };
         let p = &self.params;
         match self.code.as_str() {
             "field_missing" => format!("{at} is missing from the new version, and the version does not say whether it was renamed or removed"),
@@ -241,14 +315,24 @@ struct Names<'a> {
 }
 
 fn names(level: &Map<String, Value>) -> Names<'_> {
-    let mut n = Names { live: vec![], earlier: vec![], removed: vec![] };
+    let mut n = Names {
+        live: vec![],
+        earlier: vec![],
+        removed: vec![],
+    };
     for (k, s) in level {
         if is_removed(s) {
             n.removed.push(k);
             continue;
         }
         n.live.push((k, s));
-        for e in s.get("renamed_from").and_then(|r| r.as_array()).into_iter().flatten().filter_map(|e| e.as_str()) {
+        for e in s
+            .get("renamed_from")
+            .and_then(|r| r.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.as_str())
+        {
             n.earlier.push((e, k));
         }
     }
@@ -257,7 +341,11 @@ fn names(level: &Map<String, Value>) -> Names<'_> {
 
 fn retired(level: &Map<String, Value>) -> Vec<String> {
     let n = names(level);
-    n.earlier.iter().map(|(e, _)| e.to_string()).chain(n.removed.iter().map(|r| r.to_string())).collect()
+    n.earlier
+        .iter()
+        .map(|(e, _)| e.to_string())
+        .chain(n.removed.iter().map(|r| r.to_string()))
+        .collect()
 }
 
 /// The name rules inside one schema file: no live name is a Retired name, and an Earlier name belongs to one field
@@ -274,7 +362,13 @@ pub fn static_problems(plugin: &str, file: &SchemaFile) -> Vec<UpgradeProblem> {
     out
 }
 
-fn walk_static(plugin: &str, collection: &str, path: &[String], schema: &Value, out: &mut Vec<UpgradeProblem>) {
+fn walk_static(
+    plugin: &str,
+    collection: &str,
+    path: &[String],
+    schema: &Value,
+    out: &mut Vec<UpgradeProblem>,
+) {
     if let Some(props) = schema.get("properties").and_then(|p| p.as_object()) {
         level_rules(plugin, collection, path, props, false, out);
         for (k, s) in props.iter().filter(|(_, s)| !is_removed(s)) {
@@ -282,18 +376,43 @@ fn walk_static(plugin: &str, collection: &str, path: &[String], schema: &Value, 
         }
     }
     if let Some(items) = schema.get("items") {
-        walk_static(plugin, collection, &[path, &["[]".to_string()]].concat(), items, out);
+        walk_static(
+            plugin,
+            collection,
+            &[path, &["[]".to_string()]].concat(),
+            items,
+            out,
+        );
     }
 }
 
-fn level_rules(plugin: &str, collection: &str, path: &[String], level: &Map<String, Value>, collections: bool, out: &mut Vec<UpgradeProblem>) {
+fn level_rules(
+    plugin: &str,
+    collection: &str,
+    path: &[String],
+    level: &Map<String, Value>,
+    collections: bool,
+    out: &mut Vec<UpgradeProblem>,
+) {
     let n = names(level);
     // a problem about a Collection's name is reported on that Collection; about a field, on the field's path
-    let at = |name: &str| if collections { (name.to_string(), vec![]) } else { (collection.to_string(), [path, &[name.to_string()]].concat()) };
+    let at = |name: &str| {
+        if collections {
+            (name.to_string(), vec![])
+        } else {
+            (collection.to_string(), [path, &[name.to_string()]].concat())
+        }
+    };
     for (live, _) in &n.live {
         if n.earlier.iter().any(|(e, _)| e == live) || n.removed.contains(live) {
             let (c, p) = at(live);
-            out.push(UpgradeProblem::new(plugin, &c, &p, "name_reused", serde_json::json!({})));
+            out.push(UpgradeProblem::new(
+                plugin,
+                &c,
+                &p,
+                "name_reused",
+                serde_json::json!({}),
+            ));
         }
     }
     let mut seen: Vec<&str> = vec![];
@@ -302,30 +421,69 @@ fn level_rules(plugin: &str, collection: &str, path: &[String], level: &Map<Stri
             continue;
         }
         seen.push(e);
-        let claims = n.earlier.iter().filter(|(x, _)| x == e).map(|(_, owner)| *owner).collect::<std::collections::BTreeSet<_>>().len();
+        let claims = n
+            .earlier
+            .iter()
+            .filter(|(x, _)| x == e)
+            .map(|(_, owner)| *owner)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
         if claims > 1 || n.removed.contains(e) {
             let (c, p) = at(e);
-            out.push(UpgradeProblem::new(plugin, &c, &p, "earlier_name_twice", serde_json::json!({})));
+            out.push(UpgradeProblem::new(
+                plugin,
+                &c,
+                &p,
+                "earlier_name_twice",
+                serde_json::json!({}),
+            ));
         }
     }
 }
 
 /// Compare the schema the stored data was written under with the plugin's schema now, and say what to do to every
 /// Document, or every reason it cannot be done. Nothing is refused for one problem alone: all of them are listed.
-pub fn plan(plugin: &str, stored: &SchemaFile, new: &SchemaFile) -> Result<UpgradePlan, Vec<UpgradeProblem>> {
-    let whole = |code: &str, params: Value| Err(vec![UpgradeProblem::new(plugin, "", &[], code, params)]);
+pub fn plan(
+    plugin: &str,
+    stored: &SchemaFile,
+    new: &SchemaFile,
+) -> Result<UpgradePlan, Vec<UpgradeProblem>> {
+    let whole =
+        |code: &str, params: Value| Err(vec![UpgradeProblem::new(plugin, "", &[], code, params)]);
     if new.version < stored.version {
-        return whole("data_newer", serde_json::json!({"stored": stored.version, "version": new.version}));
+        return whole(
+            "data_newer",
+            serde_json::json!({"stored": stored.version, "version": new.version}),
+        );
     }
     if new.upgrades_from.is_some_and(|f| stored.version < f) {
-        return whole("below_floor", serde_json::json!({"stored": stored.version, "floor": new.upgrades_from}));
+        return whole(
+            "below_floor",
+            serde_json::json!({"stored": stored.version, "floor": new.upgrades_from}),
+        );
     }
     if new.version == stored.version {
-        return if new.to_value() == stored.to_value() { Ok(UpgradePlan::default()) } else { whole("schema_changed_without_version", serde_json::json!({"version": new.version})) };
+        return if new.to_value() == stored.to_value() {
+            Ok(UpgradePlan::default())
+        } else {
+            whole(
+                "schema_changed_without_version",
+                serde_json::json!({"version": new.version}),
+            )
+        };
     }
-    let covered = new.steps.iter().any(|s| *s > stored.version && *s <= new.version);
+    let covered = new
+        .steps
+        .iter()
+        .any(|s| *s > stored.version && *s <= new.version);
     let keep_earlier = new.upgrades_from == stored.upgrades_from;
-    let mut d = Diff { plugin, covered, keep_earlier, problems: vec![], collection: String::new() };
+    let mut d = Diff {
+        plugin,
+        covered,
+        keep_earlier,
+        problems: vec![],
+        collection: String::new(),
+    };
     let mut out = UpgradePlan::default();
     let new_level: Map<String, Value> = new.collections.clone().into_iter().collect();
     let stored_level: Map<String, Value> = stored.collections.clone().into_iter().collect();
@@ -333,32 +491,73 @@ pub fn plan(plugin: &str, stored: &SchemaFile, new: &SchemaFile) -> Result<Upgra
     if keep_earlier {
         for r in retired(&stored_level) {
             if !retired(&new_level).contains(&r) {
-                d.problems.push(UpgradeProblem::new(plugin, &r, &[], "earlier_name_dropped", serde_json::json!({})));
+                d.problems.push(UpgradeProblem::new(
+                    plugin,
+                    &r,
+                    &[],
+                    "earlier_name_dropped",
+                    serde_json::json!({}),
+                ));
             }
         }
     }
     let mut claimed: std::collections::BTreeMap<String, usize> = Default::default();
     for (sc, ss) in stored.collections.iter().filter(|(_, s)| !is_removed(s)) {
-        let target = n.live.iter().find(|(name, _)| *name == sc.as_str()).or_else(|| n.earlier.iter().find(|(e, _)| *e == sc.as_str()).and_then(|(_, owner)| n.live.iter().find(|(name, _)| name == owner)));
+        let target = n
+            .live
+            .iter()
+            .find(|(name, _)| *name == sc.as_str())
+            .or_else(|| {
+                n.earlier
+                    .iter()
+                    .find(|(e, _)| *e == sc.as_str())
+                    .and_then(|(_, owner)| n.live.iter().find(|(name, _)| name == owner))
+            });
         match target {
             Some((to, ns)) => {
                 *claimed.entry(to.to_string()).or_default() += 1;
                 if claimed[*to] == 2 {
-                    d.problems.push(UpgradeProblem::new(plugin, to, &[], "names_merge", serde_json::json!({})));
+                    d.problems.push(UpgradeProblem::new(
+                        plugin,
+                        to,
+                        &[],
+                        "names_merge",
+                        serde_json::json!({}),
+                    ));
                     continue;
                 }
                 d.collection = to.to_string();
                 let mut ops = vec![];
                 d.object(&[], ss, ns, &mut ops);
                 if *to != sc.as_str() || !ops.is_empty() {
-                    out.collections.push(CollectionPlan { from: sc.clone(), to: to.to_string(), removed: false, ops });
+                    out.collections.push(CollectionPlan {
+                        from: sc.clone(),
+                        to: to.to_string(),
+                        removed: false,
+                        ops,
+                    });
                 }
             }
-            None if n.removed.contains(&sc.as_str()) => out.collections.push(CollectionPlan { from: sc.clone(), to: sc.clone(), removed: true, ops: vec![] }),
-            None => d.problems.push(UpgradeProblem::new(plugin, sc, &[], "collection_missing", serde_json::json!({}))),
+            None if n.removed.contains(&sc.as_str()) => out.collections.push(CollectionPlan {
+                from: sc.clone(),
+                to: sc.clone(),
+                removed: true,
+                ops: vec![],
+            }),
+            None => d.problems.push(UpgradeProblem::new(
+                plugin,
+                sc,
+                &[],
+                "collection_missing",
+                serde_json::json!({}),
+            )),
         }
     }
-    if d.problems.is_empty() { Ok(out) } else { Err(d.problems) }
+    if d.problems.is_empty() {
+        Ok(out)
+    } else {
+        Err(d.problems)
+    }
 }
 
 struct Diff<'a> {
@@ -373,7 +572,11 @@ struct Diff<'a> {
 fn types(s: &Value) -> Option<Vec<String>> {
     match s.get("type")? {
         Value::String(t) => Some(vec![t.clone()]),
-        Value::Array(a) => Some(a.iter().filter_map(|t| t.as_str().map(String::from)).collect()),
+        Value::Array(a) => Some(
+            a.iter()
+                .filter_map(|t| t.as_str().map(String::from))
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -387,8 +590,14 @@ impl Diff<'_> {
     /// Compare the fields of one object level and collect the operations, renames and removals before defaults.
     fn object(&mut self, path: &[String], stored: &Value, new: &Value, ops: &mut Vec<FieldOp>) {
         let empty = Map::new();
-        let sp = stored.get("properties").and_then(|p| p.as_object()).unwrap_or(&empty);
-        let np = new.get("properties").and_then(|p| p.as_object()).unwrap_or(&empty);
+        let sp = stored
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .unwrap_or(&empty);
+        let np = new
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .unwrap_or(&empty);
         if sp.is_empty() && np.is_empty() {
             return;
         }
@@ -397,15 +606,32 @@ impl Diff<'_> {
             let now = retired(np);
             for r in retired(sp) {
                 if !now.contains(&r) {
-                    self.problem(&[path, &[r]].concat(), "earlier_name_dropped", serde_json::json!({}));
+                    self.problem(
+                        &[path, &[r]].concat(),
+                        "earlier_name_dropped",
+                        serde_json::json!({}),
+                    );
                 }
             }
         }
-        let required = |s: &Value, k: &str| s.get("required").and_then(|r| r.as_array()).is_some_and(|r| r.iter().any(|x| x == k));
+        let required = |s: &Value, k: &str| {
+            s.get("required")
+                .and_then(|r| r.as_array())
+                .is_some_and(|r| r.iter().any(|x| x == k))
+        };
         let mut matched: Vec<&str> = vec![];
         for (f, sf) in sp.iter().filter(|(_, s)| !is_removed(s)) {
             let here = [path, &[f.clone()]].concat();
-            let target = n.live.iter().find(|(name, _)| *name == f.as_str()).or_else(|| n.earlier.iter().find(|(e, _)| *e == f.as_str()).and_then(|(_, owner)| n.live.iter().find(|(name, _)| name == owner)));
+            let target = n
+                .live
+                .iter()
+                .find(|(name, _)| *name == f.as_str())
+                .or_else(|| {
+                    n.earlier
+                        .iter()
+                        .find(|(e, _)| *e == f.as_str())
+                        .and_then(|(_, owner)| n.live.iter().find(|(name, _)| name == owner))
+                });
             match target {
                 Some((to, nf)) => {
                     let there = [path, &[to.to_string()]].concat();
@@ -419,7 +645,10 @@ impl Diff<'_> {
                         ops.push(FieldOp::Default(there.clone(), filled(nf, dv)));
                     }
                     if *to != f.as_str() {
-                        ops.push(FieldOp::Rename { from: here.clone(), to: there.clone() });
+                        ops.push(FieldOp::Rename {
+                            from: here.clone(),
+                            to: there.clone(),
+                        });
                     }
                     if !required(stored, f) && required(new, to) && nf.get("default").is_none() {
                         self.problem(&there, "required_without_default", serde_json::json!({}));
@@ -437,7 +666,9 @@ impl Diff<'_> {
             let here = [path, &[k.to_string()]].concat();
             match nf.get("default") {
                 Some(dv) => ops.push(FieldOp::Default(here, filled(nf, dv))),
-                None if required(new, k) => self.problem(&here, "required_without_default", serde_json::json!({})),
+                None if required(new, k) => {
+                    self.problem(&here, "required_without_default", serde_json::json!({}))
+                }
                 None => {}
             }
         }
@@ -445,9 +676,14 @@ impl Diff<'_> {
 
     fn field(&mut self, path: &[String], stored: &Value, new: &Value, ops: &mut Vec<FieldOp>) {
         if let (Some(st), Some(nt)) = (types(stored), types(new)) {
-            let fits = |t: &String| nt.contains(t) || (t == "integer" && nt.iter().any(|x| x == "number"));
+            let fits =
+                |t: &String| nt.contains(t) || (t == "integer" && nt.iter().any(|x| x == "number"));
             if !st.iter().all(fits) && !self.covered {
-                self.problem(path, "type_changed", serde_json::json!({"from": stored["type"], "to": new["type"]}));
+                self.problem(
+                    path,
+                    "type_changed",
+                    serde_json::json!({"from": stored["type"], "to": new["type"]}),
+                );
                 return;
             }
         }
@@ -477,18 +713,30 @@ fn tightened(stored: &Value, new: &Value) -> Option<&'static str> {
         (None, Some(_)) => Some(k),
         (Some(a), Some(b)) => (b > a).then_some(k),
     };
-    let enum_tighter = match (stored.get("enum").and_then(|e| e.as_array()), new.get("enum").and_then(|e| e.as_array())) {
+    let enum_tighter = match (
+        stored.get("enum").and_then(|e| e.as_array()),
+        new.get("enum").and_then(|e| e.as_array()),
+    ) {
         (_, None) => false,
         (None, Some(_)) => true,
         (Some(a), Some(b)) => a.iter().any(|x| !b.contains(x)),
     };
-    upper("maxLength").or(lower("minLength")).or(upper("maximum")).or(lower("minimum")).or(upper("maxItems")).or(lower("minItems")).or(enum_tighter.then_some("enum"))
+    upper("maxLength")
+        .or(lower("minLength"))
+        .or(upper("maximum"))
+        .or(lower("minimum"))
+        .or(upper("maxItems"))
+        .or(lower("minItems"))
+        .or(enum_tighter.then_some("enum"))
 }
 
 /// A default as stored: an object default also holds the defaults of the fields inside it, at any depth (a value
 /// the default gives itself is kept).
 fn filled(schema: &Value, default: &Value) -> Value {
-    let (Some(o), Some(props)) = (default.as_object(), schema.get("properties").and_then(|p| p.as_object())) else {
+    let (Some(o), Some(props)) = (
+        default.as_object(),
+        schema.get("properties").and_then(|p| p.as_object()),
+    ) else {
         return default.clone();
     };
     let mut o = o.clone();
@@ -543,7 +791,11 @@ pub fn apply(body: &mut Value, ops: &[FieldOp]) {
     for op in ops {
         match op {
             FieldOp::Rename { from, to } => {
-                let (parent, old, new) = (&from[..from.len() - 1], &from[from.len() - 1], &to[to.len() - 1]);
+                let (parent, old, new) = (
+                    &from[..from.len() - 1],
+                    &from[from.len() - 1],
+                    &to[to.len() - 1],
+                );
                 each_object(body, parent, &mut |o| {
                     if let Some(v) = o.remove(old) {
                         o.insert(new.clone(), v);
@@ -599,10 +851,12 @@ mod tests {
 
     #[test]
     fn a_schema_file_has_a_version_and_live_collections() {
-        let f = file(json!({"version": 2, "upgrades_from": 1, "steps": [2], "collections": {
-            "t.tasks": {"type": "object", "properties": {"title": {"type": "string"}}},
-            "t.old": {"removed": true}
-        }}));
+        let f = file(
+            json!({"version": 2, "upgrades_from": 1, "steps": [2], "collections": {
+                "t.tasks": {"type": "object", "properties": {"title": {"type": "string"}}},
+                "t.old": {"removed": true}
+            }}),
+        );
         assert_eq!(f.version, 2);
         assert_eq!(f.upgrades_from, Some(1));
         assert_eq!(f.steps, vec![2]);
@@ -617,27 +871,42 @@ mod tests {
 
     #[test]
     fn strict_refuses_undeclared_field() {
-        let s = strict(&json!({"type": "object", "properties": {"title": {"type": "string"}, "meta": {"type": "object", "properties": {"a": {"type": "string"}}}}}));
+        let s = strict(
+            &json!({"type": "object", "properties": {"title": {"type": "string"}, "meta": {"type": "object", "properties": {"a": {"type": "string"}}}}}),
+        );
         assert!(crate::schema::validate(&s, &json!({"title": "x"})).is_ok());
         assert!(crate::schema::validate(&s, &json!({"title": "x", "other": 1})).is_err());
-        assert!(crate::schema::validate(&s, &json!({"title": "x", "meta": {"b": 1}})).is_err(), "nested objects are strict too");
+        assert!(
+            crate::schema::validate(&s, &json!({"title": "x", "meta": {"b": 1}})).is_err(),
+            "nested objects are strict too"
+        );
     }
 
     #[test]
     fn strict_keeps_an_explicit_open_map_and_opaque_objects() {
-        let s = strict(&json!({"type": "object", "properties": {"custom": {"type": "object", "additionalProperties": {"type": "string"}}, "body": {"type": "object"}}}));
-        assert!(crate::schema::validate(&s, &json!({"custom": {"any": "x"}, "body": {"type": "doc", "content": []}})).is_ok());
+        let s = strict(
+            &json!({"type": "object", "properties": {"custom": {"type": "object", "additionalProperties": {"type": "string"}}, "body": {"type": "object"}}}),
+        );
+        assert!(crate::schema::validate(
+            &s,
+            &json!({"custom": {"any": "x"}, "body": {"type": "doc", "content": []}})
+        )
+        .is_ok());
     }
 
     #[test]
     fn removed_field_is_refused() {
-        let s = strict(&json!({"type": "object", "properties": {"title": {"type": "string"}, "notes": {"removed": true}}}));
+        let s = strict(
+            &json!({"type": "object", "properties": {"title": {"type": "string"}, "notes": {"removed": true}}}),
+        );
         assert!(crate::schema::validate(&s, &json!({"title": "x", "notes": "old"})).is_err());
     }
 
     #[test]
     fn strict_applies_inside_list_items() {
-        let s = strict(&json!({"type": "object", "properties": {"statuses": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}}}}));
+        let s = strict(
+            &json!({"type": "object", "properties": {"statuses": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}}}}),
+        );
         assert!(crate::schema::validate(&s, &json!({"statuses": [{"id": "a"}]})).is_ok());
         assert!(crate::schema::validate(&s, &json!({"statuses": [{"id": "a", "x": 1}]})).is_err());
     }
@@ -648,10 +917,26 @@ mod tests {
             "indexes": [{"fields": ["project", "status"]}, {"fields": ["status"], "unique": true}]});
         let got = index_specs("t.tasks", &s);
         let want = vec![
-            IndexSpec { collection: "t.tasks".into(), fields: vec!["key".into()], unique: true },
-            IndexSpec { collection: "t.tasks".into(), fields: vec!["project".into()], unique: false },
-            IndexSpec { collection: "t.tasks".into(), fields: vec!["project".into(), "status".into()], unique: false },
-            IndexSpec { collection: "t.tasks".into(), fields: vec!["status".into()], unique: true },
+            IndexSpec {
+                collection: "t.tasks".into(),
+                fields: vec!["key".into()],
+                unique: true,
+            },
+            IndexSpec {
+                collection: "t.tasks".into(),
+                fields: vec!["project".into()],
+                unique: false,
+            },
+            IndexSpec {
+                collection: "t.tasks".into(),
+                fields: vec!["project".into(), "status".into()],
+                unique: false,
+            },
+            IndexSpec {
+                collection: "t.tasks".into(),
+                fields: vec!["status".into()],
+                unique: true,
+            },
         ];
         assert_eq!(got, want);
     }
@@ -665,7 +950,10 @@ mod tests {
         json!({"type": "object", "properties": props})
     }
     fn codes(r: Result<UpgradePlan, Vec<UpgradeProblem>>) -> Vec<(String, String)> {
-        r.unwrap_err().into_iter().map(|p| (p.code, p.path)).collect()
+        r.unwrap_err()
+            .into_iter()
+            .map(|p| (p.code, p.path))
+            .collect()
     }
     fn ops(r: Result<UpgradePlan, Vec<UpgradeProblem>>) -> Vec<CollectionPlan> {
         r.unwrap_or_else(|p| panic!("refused: {p:?}")).collections
@@ -683,221 +971,444 @@ mod tests {
     #[test]
     fn same_version_different_schema_refused() {
         let a = v(1, json!({"t.a": obj(json!({"x": {"type": "string"}}))}));
-        let b = v(1, json!({"t.a": obj(json!({"x": {"type": "string"}, "y": {"type": "string"}}))}));
-        assert_eq!(codes(plan("@t/p", &a, &b)), vec![("schema_changed_without_version".into(), "".into())]);
+        let b = v(
+            1,
+            json!({"t.a": obj(json!({"x": {"type": "string"}, "y": {"type": "string"}}))}),
+        );
+        assert_eq!(
+            codes(plan("@t/p", &a, &b)),
+            vec![("schema_changed_without_version".into(), "".into())]
+        );
     }
 
     #[test]
     fn data_newer_than_the_plugin_is_refused() {
         let a = v(3, json!({}));
-        assert_eq!(codes(plan("@t/p", &a, &v(2, json!({})))), vec![("data_newer".into(), "".into())]);
+        assert_eq!(
+            codes(plan("@t/p", &a, &v(2, json!({})))),
+            vec![("data_newer".into(), "".into())]
+        );
     }
 
     #[test]
     fn below_floor_is_refused() {
         let stored = v(1, json!({}));
         let new = file(json!({"version": 5, "upgrades_from": 3, "collections": {}}));
-        assert_eq!(codes(plan("@t/p", &stored, &new)), vec![("below_floor".into(), "".into())]);
+        assert_eq!(
+            codes(plan("@t/p", &stored, &new)),
+            vec![("below_floor".into(), "".into())]
+        );
     }
 
     #[test]
     fn chain_a_b_c_upgrades_from_a() {
         let stored = v(1, json!({"t.a": obj(json!({"a": {"type": "string"}}))}));
-        let new = v(3, json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["b", "a"]}}))}));
+        let new = v(
+            3,
+            json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["b", "a"]}}))}),
+        );
         let p = ops(plan("@t/p", &stored, &new));
         assert_eq!(p.len(), 1);
-        assert_eq!(p[0].ops, vec![FieldOp::Rename { from: path(&["a"]), to: path(&["c"]) }]);
+        assert_eq!(
+            p[0].ops,
+            vec![FieldOp::Rename {
+                from: path(&["a"]),
+                to: path(&["c"])
+            }]
+        );
     }
 
     #[test]
     fn rename_inside_list_items_and_nested_objects() {
-        let stored = v(1, json!({"t.a": obj(json!({
+        let stored = v(
+            1,
+            json!({"t.a": obj(json!({
             "statuses": {"type": "array", "items": obj(json!({"colour": {"type": "string"}}))},
-            "settings": obj(json!({"font": {"type": "string"}}))}))}));
-        let new = v(2, json!({"t.a": obj(json!({
+            "settings": obj(json!({"font": {"type": "string"}}))}))}),
+        );
+        let new = v(
+            2,
+            json!({"t.a": obj(json!({
             "statuses": {"type": "array", "items": obj(json!({"color": {"type": "string", "renamed_from": ["colour"]}}))},
-            "settings": obj(json!({"face": {"type": "string", "renamed_from": ["font"]}}))}))}));
+            "settings": obj(json!({"face": {"type": "string", "renamed_from": ["font"]}}))}))}),
+        );
         let p = ops(plan("@t/p", &stored, &new));
-        assert_eq!(p[0].ops, vec![
-            FieldOp::Rename { from: path(&["settings", "font"]), to: path(&["settings", "face"]) },
-            FieldOp::Rename { from: path(&["statuses", "[]", "colour"]), to: path(&["statuses", "[]", "color"]) },
-        ]);
+        assert_eq!(
+            p[0].ops,
+            vec![
+                FieldOp::Rename {
+                    from: path(&["settings", "font"]),
+                    to: path(&["settings", "face"])
+                },
+                FieldOp::Rename {
+                    from: path(&["statuses", "[]", "colour"]),
+                    to: path(&["statuses", "[]", "color"])
+                },
+            ]
+        );
     }
 
     #[test]
     fn removed_and_defaulted_fields_are_planned() {
-        let stored = v(1, json!({"t.a": obj(json!({"notes": {"type": "string"}, "title": {"type": "string"}}))}));
-        let new = v(2, json!({"t.a": obj(json!({"notes": {"removed": true}, "title": {"type": "string"}, "kind": {"type": "string", "default": "task"}}))}));
+        let stored = v(
+            1,
+            json!({"t.a": obj(json!({"notes": {"type": "string"}, "title": {"type": "string"}}))}),
+        );
+        let new = v(
+            2,
+            json!({"t.a": obj(json!({"notes": {"removed": true}, "title": {"type": "string"}, "kind": {"type": "string", "default": "task"}}))}),
+        );
         let p = ops(plan("@t/p", &stored, &new));
-        assert_eq!(p[0].ops, vec![FieldOp::Remove(path(&["notes"])), FieldOp::Default(path(&["kind"]), json!("task"))]);
+        assert_eq!(
+            p[0].ops,
+            vec![
+                FieldOp::Remove(path(&["notes"])),
+                FieldOp::Default(path(&["kind"]), json!("task"))
+            ]
+        );
     }
 
     #[test]
     fn undeclared_disappearance_is_field_missing() {
         let stored = v(1, json!({"t.a": obj(json!({"level": {"type": "string"}}))}));
-        let new = v(2, json!({"t.a": obj(json!({"access_level": {"type": "string"}}))}));
-        assert_eq!(codes(plan("@t/p", &stored, &new)), vec![("field_missing".into(), "level".into())]);
+        let new = v(
+            2,
+            json!({"t.a": obj(json!({"access_level": {"type": "string"}}))}),
+        );
+        assert_eq!(
+            codes(plan("@t/p", &stored, &new)),
+            vec![("field_missing".into(), "level".into())]
+        );
     }
 
     #[test]
     fn type_change_needs_a_step() {
         let stored = v(1, json!({"t.a": obj(json!({"due": {"type": "string"}}))}));
         let new = v(2, json!({"t.a": obj(json!({"due": {"type": "integer"}}))}));
-        assert_eq!(codes(plan("@t/p", &stored, &new.clone())), vec![("type_changed".into(), "due".into())]);
+        assert_eq!(
+            codes(plan("@t/p", &stored, &new.clone())),
+            vec![("type_changed".into(), "due".into())]
+        );
         let with_step = file(json!({"version": 2, "steps": [2], "collections": new.collections}));
         assert!(ops(plan("@t/p", &stored, &with_step)).is_empty());
     }
 
     #[test]
     fn widening_a_type_is_allowed() {
-        let stored = v(1, json!({"t.a": obj(json!({"due": {"type": "string"}, "n": {"type": "integer"}}))}));
-        let new = v(2, json!({"t.a": obj(json!({"due": {"type": ["string", "null"]}, "n": {"type": "number"}}))}));
+        let stored = v(
+            1,
+            json!({"t.a": obj(json!({"due": {"type": "string"}, "n": {"type": "integer"}}))}),
+        );
+        let new = v(
+            2,
+            json!({"t.a": obj(json!({"due": {"type": ["string", "null"]}, "n": {"type": "number"}}))}),
+        );
         assert!(ops(plan("@t/p", &stored, &new)).is_empty());
     }
 
     #[test]
     fn tighter_limits_refused() {
-        let stored = v(1, json!({"t.a": obj(json!({"t": {"type": "string", "maxLength": 200}, "k": {"type": "string", "enum": ["a", "b"]}}))}));
-        let new = v(2, json!({"t.a": obj(json!({"t": {"type": "string", "maxLength": 100}, "k": {"type": "string", "enum": ["a"]}}))}));
-        assert_eq!(codes(plan("@t/p", &stored, &new)), vec![("limit_tightened".into(), "k".into()), ("limit_tightened".into(), "t".into())]);
+        let stored = v(
+            1,
+            json!({"t.a": obj(json!({"t": {"type": "string", "maxLength": 200}, "k": {"type": "string", "enum": ["a", "b"]}}))}),
+        );
+        let new = v(
+            2,
+            json!({"t.a": obj(json!({"t": {"type": "string", "maxLength": 100}, "k": {"type": "string", "enum": ["a"]}}))}),
+        );
+        assert_eq!(
+            codes(plan("@t/p", &stored, &new)),
+            vec![
+                ("limit_tightened".into(), "k".into()),
+                ("limit_tightened".into(), "t".into())
+            ]
+        );
     }
 
     #[test]
     fn new_required_without_default_refused() {
-        let stored = v(1, json!({"t.a": {"type": "object", "required": ["t"], "properties": {"t": {"type": "string"}}}}));
-        let new = v(2, json!({"t.a": {"type": "object", "required": ["t", "kind"], "properties": {"t": {"type": "string"}, "kind": {"type": "string"}}}}));
-        assert_eq!(codes(plan("@t/p", &stored, &new)), vec![("required_without_default".into(), "kind".into())]);
+        let stored = v(
+            1,
+            json!({"t.a": {"type": "object", "required": ["t"], "properties": {"t": {"type": "string"}}}}),
+        );
+        let new = v(
+            2,
+            json!({"t.a": {"type": "object", "required": ["t", "kind"], "properties": {"t": {"type": "string"}, "kind": {"type": "string"}}}}),
+        );
+        assert_eq!(
+            codes(plan("@t/p", &stored, &new)),
+            vec![("required_without_default".into(), "kind".into())]
+        );
     }
 
     #[test]
     fn a_field_that_becomes_required_without_default_is_refused() {
         let stored = v(1, json!({"t.a": obj(json!({"t": {"type": "string"}}))}));
-        let new = v(2, json!({"t.a": {"type": "object", "required": ["t"], "properties": {"t": {"type": "string"}}}}));
-        assert_eq!(codes(plan("@t/p", &stored, &new)), vec![("required_without_default".into(), "t".into())]);
+        let new = v(
+            2,
+            json!({"t.a": {"type": "object", "required": ["t"], "properties": {"t": {"type": "string"}}}}),
+        );
+        assert_eq!(
+            codes(plan("@t/p", &stored, &new)),
+            vec![("required_without_default".into(), "t".into())]
+        );
     }
 
     #[test]
     fn collection_renamed_and_removed() {
         let stored = v(1, json!({"t.a": obj(json!({})), "t.b": obj(json!({}))}));
-        let new = v(2, json!({"t.aa": {"type": "object", "properties": {}, "renamed_from": ["t.a"]}, "t.b": {"removed": true}}));
+        let new = v(
+            2,
+            json!({"t.aa": {"type": "object", "properties": {}, "renamed_from": ["t.a"]}, "t.b": {"removed": true}}),
+        );
         let p = ops(plan("@t/p", &stored, &new));
-        assert_eq!(p.iter().map(|c| (c.from.as_str(), c.to.as_str(), c.removed)).collect::<Vec<_>>(), vec![("t.a", "t.aa", false), ("t.b", "t.b", true)]);
+        assert_eq!(
+            p.iter()
+                .map(|c| (c.from.as_str(), c.to.as_str(), c.removed))
+                .collect::<Vec<_>>(),
+            vec![("t.a", "t.aa", false), ("t.b", "t.b", true)]
+        );
     }
 
     #[test]
     fn a_collection_that_disappears_unannounced_is_refused() {
         let stored = v(1, json!({"t.a": obj(json!({}))}));
-        assert_eq!(codes(plan("@t/p", &stored, &v(2, json!({})))), vec![("collection_missing".into(), "".into())]);
+        assert_eq!(
+            codes(plan("@t/p", &stored, &v(2, json!({})))),
+            vec![("collection_missing".into(), "".into())]
+        );
     }
 
     #[test]
     fn earlier_name_dropped_unless_floor_raised() {
-        let stored = v(2, json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["a"]}}))}));
+        let stored = v(
+            2,
+            json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["a"]}}))}),
+        );
         let dropped = v(3, json!({"t.a": obj(json!({"c": {"type": "string"}}))}));
-        assert_eq!(codes(plan("@t/p", &stored, &dropped)), vec![("earlier_name_dropped".into(), "a".into())]);
-        let floor = file(json!({"version": 3, "upgrades_from": 2, "collections": dropped.collections}));
+        assert_eq!(
+            codes(plan("@t/p", &stored, &dropped)),
+            vec![("earlier_name_dropped".into(), "a".into())]
+        );
+        let floor =
+            file(json!({"version": 3, "upgrades_from": 2, "collections": dropped.collections}));
         assert!(plan("@t/p", &stored, &floor).is_ok());
     }
 
     #[test]
     fn every_problem_is_listed_at_once() {
-        let stored = v(1, json!({"t.a": obj(json!({"a": {"type": "string"}, "b": {"type": "string"}}))}));
+        let stored = v(
+            1,
+            json!({"t.a": obj(json!({"a": {"type": "string"}, "b": {"type": "string"}}))}),
+        );
         let new = v(2, json!({"t.a": obj(json!({"b": {"type": "integer"}}))}));
         assert_eq!(codes(plan("@t/p", &stored, &new)).len(), 2);
     }
 
     #[test]
     fn retired_name_reused() {
-        let f = v(2, json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["a"]}, "a": {"type": "string"}, "n": {"removed": true}, "m": {"type": "string", "renamed_from": ["n"]}}))}));
-        let got: Vec<(String, String)> = static_problems("@t/p", &f).into_iter().map(|p| (p.code, p.path)).collect();
-        assert_eq!(got, vec![("name_reused".into(), "a".into()), ("earlier_name_twice".into(), "n".into())]);
+        let f = v(
+            2,
+            json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["a"]}, "a": {"type": "string"}, "n": {"removed": true}, "m": {"type": "string", "renamed_from": ["n"]}}))}),
+        );
+        let got: Vec<(String, String)> = static_problems("@t/p", &f)
+            .into_iter()
+            .map(|p| (p.code, p.path))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("name_reused".into(), "a".into()),
+                ("earlier_name_twice".into(), "n".into())
+            ]
+        );
     }
 
     #[test]
     fn earlier_name_on_two_fields() {
-        let f = v(2, json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["a"]}, "d": {"type": "string", "renamed_from": ["a"]}}))}));
-        let got: Vec<String> = static_problems("@t/p", &f).into_iter().map(|p| p.code).collect();
+        let f = v(
+            2,
+            json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["a"]}, "d": {"type": "string", "renamed_from": ["a"]}}))}),
+        );
+        let got: Vec<String> = static_problems("@t/p", &f)
+            .into_iter()
+            .map(|p| p.code)
+            .collect();
         assert_eq!(got, vec!["earlier_name_twice".to_string()]);
     }
 
     #[test]
     fn collection_names_follow_the_same_rules() {
-        let f = v(2, json!({"t.a": {"type": "object", "renamed_from": ["t.old"]}, "t.old": {"type": "object"}}));
-        let got: Vec<(String, String)> = static_problems("@t/p", &f).into_iter().map(|p| (p.code, p.collection)).collect();
+        let f = v(
+            2,
+            json!({"t.a": {"type": "object", "renamed_from": ["t.old"]}, "t.old": {"type": "object"}}),
+        );
+        let got: Vec<(String, String)> = static_problems("@t/p", &f)
+            .into_iter()
+            .map(|p| (p.code, p.collection))
+            .collect();
         assert_eq!(got, vec![("name_reused".into(), "t.old".into())]);
     }
 
     #[test]
     fn a_problem_reads_as_a_sentence() {
-        let p = UpgradeProblem { plugin: "@t/p".into(), collection: "t.a".into(), path: "level".into(), code: "field_missing".into(), params: json!({}) };
-        assert!(p.message().contains("t.a") && p.message().contains("level"), "{}", p.message());
+        let p = UpgradeProblem {
+            plugin: "@t/p".into(),
+            collection: "t.a".into(),
+            path: "level".into(),
+            code: "field_missing".into(),
+            params: json!({}),
+        };
+        assert!(
+            p.message().contains("t.a") && p.message().contains("level"),
+            "{}",
+            p.message()
+        );
     }
 
     #[test]
     fn apply_renames_removes_and_defaults_at_any_depth() {
         let mut b = json!({"a": 1, "notes": "x", "settings": {"font": "serif"}, "statuses": [{"colour": "red"}, {"colour": "blue"}, {"other": 1}]});
-        apply(&mut b, &[
-            FieldOp::Rename { from: path(&["a"]), to: path(&["c"]) },
-            FieldOp::Remove(path(&["notes"])),
-            FieldOp::Rename { from: path(&["settings", "font"]), to: path(&["settings", "face"]) },
-            FieldOp::Rename { from: path(&["statuses", "[]", "colour"]), to: path(&["statuses", "[]", "color"]) },
-            FieldOp::Default(path(&["kind"]), json!("task")),
-            FieldOp::Default(path(&["statuses", "[]", "color"]), json!("grey")),
-            FieldOp::Default(path(&["missing", "x"]), json!(1)),
-        ]);
-        assert_eq!(b, json!({"c": 1, "kind": "task", "settings": {"face": "serif"}, "statuses": [{"color": "red"}, {"color": "blue"}, {"other": 1, "color": "grey"}]}));
+        apply(
+            &mut b,
+            &[
+                FieldOp::Rename {
+                    from: path(&["a"]),
+                    to: path(&["c"]),
+                },
+                FieldOp::Remove(path(&["notes"])),
+                FieldOp::Rename {
+                    from: path(&["settings", "font"]),
+                    to: path(&["settings", "face"]),
+                },
+                FieldOp::Rename {
+                    from: path(&["statuses", "[]", "colour"]),
+                    to: path(&["statuses", "[]", "color"]),
+                },
+                FieldOp::Default(path(&["kind"]), json!("task")),
+                FieldOp::Default(path(&["statuses", "[]", "color"]), json!("grey")),
+                FieldOp::Default(path(&["missing", "x"]), json!(1)),
+            ],
+        );
+        assert_eq!(
+            b,
+            json!({"c": 1, "kind": "task", "settings": {"face": "serif"}, "statuses": [{"color": "red"}, {"color": "blue"}, {"other": 1, "color": "grey"}]})
+        );
     }
 
     #[test]
     fn apply_keeps_an_explicit_null_and_does_not_overwrite() {
         let mut b = json!({"kind": null, "c": 2});
-        apply(&mut b, &[FieldOp::Default(path(&["kind"]), json!("task")), FieldOp::Rename { from: path(&["a"]), to: path(&["c"]) }]);
+        apply(
+            &mut b,
+            &[
+                FieldOp::Default(path(&["kind"]), json!("task")),
+                FieldOp::Rename {
+                    from: path(&["a"]),
+                    to: path(&["c"]),
+                },
+            ],
+        );
         assert_eq!(b, json!({"kind": null, "c": 2}));
     }
 
     #[test]
     fn two_stored_fields_onto_one_new_field_are_refused() {
-        let stored = v(1, json!({"t.a": obj(json!({"a": {"type": "string"}, "c": {"type": "string"}}))}));
-        let new = v(2, json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["a"]}}))}));
-        assert_eq!(codes(plan("@t/p", &stored, &new)), vec![("names_merge".into(), "c".into())]);
+        let stored = v(
+            1,
+            json!({"t.a": obj(json!({"a": {"type": "string"}, "c": {"type": "string"}}))}),
+        );
+        let new = v(
+            2,
+            json!({"t.a": obj(json!({"c": {"type": "string", "renamed_from": ["a"]}}))}),
+        );
+        assert_eq!(
+            codes(plan("@t/p", &stored, &new)),
+            vec![("names_merge".into(), "c".into())]
+        );
     }
 
     #[test]
     fn two_stored_collections_onto_one_are_refused() {
         let stored = v(1, json!({"t.a": obj(json!({})), "t.b": obj(json!({}))}));
-        let new = v(2, json!({"t.b": {"type": "object", "properties": {}, "renamed_from": ["t.a"]}}));
-        assert_eq!(codes(plan("@t/p", &stored, &new)), vec![("names_merge".into(), "".into())]);
+        let new = v(
+            2,
+            json!({"t.b": {"type": "object", "properties": {}, "renamed_from": ["t.a"]}}),
+        );
+        assert_eq!(
+            codes(plan("@t/p", &stored, &new)),
+            vec![("names_merge".into(), "".into())]
+        );
     }
 
     #[test]
     fn a_field_that_becomes_required_with_a_default_gets_it() {
-        let stored = v(1, json!({"t.a": obj(json!({"due": {"type": ["string", "null"]}}))}));
-        let new = v(2, json!({"t.a": {"type": "object", "required": ["due"], "properties": {"due": {"type": ["string", "null"], "default": null}}}}));
-        assert_eq!(ops(plan("@t/p", &stored, &new))[0].ops, vec![FieldOp::Default(path(&["due"]), json!(null))]);
+        let stored = v(
+            1,
+            json!({"t.a": obj(json!({"due": {"type": ["string", "null"]}}))}),
+        );
+        let new = v(
+            2,
+            json!({"t.a": {"type": "object", "required": ["due"], "properties": {"due": {"type": ["string", "null"], "default": null}}}}),
+        );
+        assert_eq!(
+            ops(plan("@t/p", &stored, &new))[0].ops,
+            vec![FieldOp::Default(path(&["due"]), json!(null))]
+        );
     }
 
     #[test]
     fn a_new_object_field_gets_the_defaults_of_its_children() {
         let stored = v(1, json!({"t.a": obj(json!({"title": {"type": "string"}}))}));
-        let new = v(2, json!({"t.a": obj(json!({"title": {"type": "string"},
+        let new = v(
+            2,
+            json!({"t.a": obj(json!({"title": {"type": "string"},
             "settings": {"type": "object", "default": {}, "required": ["color"], "properties": {
                 "color": {"type": "string", "default": "blue"},
                 "size": {"type": "object", "default": {"w": 1}, "properties": {"w": {"type": "integer"}, "h": {"type": "integer", "default": 2}}},
-                "note": {"type": "string"}}}}))}));
-        assert_eq!(ops(plan("@t/p", &stored, &new))[0].ops, vec![FieldOp::Default(path(&["settings"]), json!({"color": "blue", "size": {"w": 1, "h": 2}}))]);
+                "note": {"type": "string"}}}}))}),
+        );
+        assert_eq!(
+            ops(plan("@t/p", &stored, &new))[0].ops,
+            vec![FieldOp::Default(
+                path(&["settings"]),
+                json!({"color": "blue", "size": {"w": 1, "h": 2}})
+            )]
+        );
     }
 
     #[test]
     fn an_existing_object_field_gets_a_new_child_default() {
-        let stored = v(1, json!({"t.a": obj(json!({"settings": {"type": "object", "properties": {"color": {"type": "string"}}}}))}));
-        let new = v(2, json!({"t.a": obj(json!({"settings": {"type": "object", "properties": {"color": {"type": "string"}, "size": {"type": "integer", "default": 3}}}}))}));
-        assert_eq!(ops(plan("@t/p", &stored, &new))[0].ops, vec![FieldOp::Default(path(&["settings", "size"]), json!(3))]);
+        let stored = v(
+            1,
+            json!({"t.a": obj(json!({"settings": {"type": "object", "properties": {"color": {"type": "string"}}}}))}),
+        );
+        let new = v(
+            2,
+            json!({"t.a": obj(json!({"settings": {"type": "object", "properties": {"color": {"type": "string"}, "size": {"type": "integer", "default": 3}}}}))}),
+        );
+        assert_eq!(
+            ops(plan("@t/p", &stored, &new))[0].ops,
+            vec![FieldOp::Default(path(&["settings", "size"]), json!(3))]
+        );
     }
 
     #[test]
     fn every_code_reads_as_a_sentence() {
-        for code in ["data_without_schema", "interrupted_upgrade", "names_merge", "documents_do_not_fit", "unique_conflict"] {
-            let p = UpgradeProblem { plugin: "@t/p".into(), collection: "t.a".into(), path: "".into(), code: code.into(), params: json!({"to": 2, "version": 3, "stored": 1, "count": 4, "example": "x", "reason": "r", "fields": ["k"]}) };
+        for code in [
+            "data_without_schema",
+            "interrupted_upgrade",
+            "names_merge",
+            "documents_do_not_fit",
+            "unique_conflict",
+        ] {
+            let p = UpgradeProblem {
+                plugin: "@t/p".into(),
+                collection: "t.a".into(),
+                path: "".into(),
+                code: code.into(),
+                params: json!({"to": 2, "version": 3, "stored": 1, "count": 4, "example": "x", "reason": "r", "fields": ["k"]}),
+            };
             assert!(!p.message().ends_with(code), "{code}: {}", p.message());
         }
     }

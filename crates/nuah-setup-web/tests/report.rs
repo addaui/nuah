@@ -18,11 +18,31 @@ impl Plugin for Bare {
 
 fn store(name: &str) -> ProfileStore {
     let list: Vec<Arc<dyn Plugin>> = vec![
-        Arc::new(AdapterMemory), Arc::new(AuthLocal), Arc::new(PolicyRoles), Arc::new(StdClock), Arc::new(StdIds),
-        Arc::new(Bare("@t/base", &[])), Arc::new(Bare("@t/mid", &["@t/base"])), Arc::new(Bare("@t/free", &[])),
+        Arc::new(AdapterMemory),
+        Arc::new(AuthLocal),
+        Arc::new(PolicyRoles),
+        Arc::new(StdClock),
+        Arc::new(StdIds),
+        Arc::new(Bare("@t/base", &[])),
+        Arc::new(Bare("@t/mid", &["@t/base"])),
+        Arc::new(Bare("@t/free", &[])),
     ];
-    let mut p = Profile { name: "t".into(), ..Default::default() };
-    p.enabled = ["@nuah/db-memory", "@nuah/auth-local", "@nuah/policy-roles", "@nuah/clock-system", "@nuah/ids-random", "@t/base", "@t/mid", "@t/free"].map(String::from).to_vec();
+    let mut p = Profile {
+        name: "t".into(),
+        ..Default::default()
+    };
+    p.enabled = [
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-system",
+        "@nuah/ids-random",
+        "@t/base",
+        "@t/mid",
+        "@t/free",
+    ]
+    .map(String::from)
+    .to_vec();
     let d = std::env::temp_dir().join(format!("nuah-report-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -49,7 +69,10 @@ fn report_lists_problems_versions_and_what_starting_without_takes_out() {
     assert_eq!(state["problems"][0]["path"], "level");
     assert_eq!(state["plugins"]["@t/base"]["to_release"], "0.4.0");
     assert_eq!(state["without"]["@t/base"], json!(["@t/mid"]));
-    assert_eq!(state["names"]["@t/mid"], "mid", "the plugins it would switch off are named as people see them");
+    assert_eq!(
+        state["names"]["@t/mid"], "mid",
+        "the plugins it would switch off are named as people see them"
+    );
     assert_eq!(state["names"]["@t/base"], "base");
 }
 
@@ -67,5 +90,11 @@ fn start_without_writes_the_profile_without_the_plugin_and_its_dependants() {
 fn start_without_refuses_a_plugin_the_report_does_not_name() {
     let s = store("other");
     assert!(start_without(&s, &refused(), "@t/free").is_err());
-    assert!(s.stored().unwrap().unwrap().enabled.iter().any(|x| x == "@t/free"));
+    assert!(s
+        .stored()
+        .unwrap()
+        .unwrap()
+        .enabled
+        .iter()
+        .any(|x| x == "@t/free"));
 }

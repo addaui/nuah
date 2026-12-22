@@ -24,7 +24,9 @@ use std::sync::Arc;
 /// What the report view shows: the product, every Upgrade problem, each named plugin's name and versions, and for each
 /// named plugin the other plugins that "start without it" would also switch off.
 pub fn report_state(store: &ProfileStore, refused: &Problem) -> Result<Value, String> {
-    let profile = store.stored()?.ok_or_else(|| format!("{} does not exist", store.path.display()))?;
+    let profile = store
+        .stored()?
+        .ok_or_else(|| format!("{} does not exist", store.path.display()))?;
     let mut without_map = Map::new();
     let mut mentioned: Vec<String> = refused.plugins.clone();
     for p in &refused.plugins {
@@ -34,8 +36,21 @@ pub fn report_state(store: &ProfileStore, refused: &Problem) -> Result<Value, St
     }
     // what people call each plugin the report mentions
     let mut names = Map::new();
-    for m in store.catalog.0.iter().map(|pl| pl.manifest()).filter(|m| mentioned.contains(&m.id)) {
-        names.insert(m.id.clone(), json!(if m.name.is_empty() { m.id.clone() } else { m.name.clone() }));
+    for m in store
+        .catalog
+        .0
+        .iter()
+        .map(|pl| pl.manifest())
+        .filter(|m| mentioned.contains(&m.id))
+    {
+        names.insert(
+            m.id.clone(),
+            json!(if m.name.is_empty() {
+                m.id.clone()
+            } else {
+                m.name.clone()
+            }),
+        );
     }
     Ok(json!({
         "product": store.product,
@@ -48,15 +63,27 @@ pub fn report_state(store: &ProfileStore, refused: &Problem) -> Result<Value, St
 
 /// Write the identity file with `plugin` switched off, and the plugins that need it. Only a plugin the report names
 /// may be left out this way. Returns every plugin switched off, `plugin` first.
-pub fn start_without(store: &ProfileStore, refused: &Problem, plugin: &str) -> Result<Vec<String>, String> {
+pub fn start_without(
+    store: &ProfileStore,
+    refused: &Problem,
+    plugin: &str,
+) -> Result<Vec<String>, String> {
     if !refused.plugins.iter().any(|p| p == plugin) {
-        return Err(format!("{plugin} is not one of the plugins whose upgrade was refused"));
+        return Err(format!(
+            "{plugin} is not one of the plugins whose upgrade was refused"
+        ));
     }
-    let profile = store.stored()?.ok_or_else(|| format!("{} does not exist", store.path.display()))?;
+    let profile = store
+        .stored()?
+        .ok_or_else(|| format!("{} does not exist", store.path.display()))?;
     let (next, also) = without(&store.catalog, &profile, plugin);
     let problems = store.commit(next, vec![])?;
     if !problems.is_empty() {
-        return Err(problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("; "));
+        return Err(problems
+            .iter()
+            .map(|p| p.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; "));
     }
     Ok(std::iter::once(plugin.to_string()).chain(also).collect())
 }
@@ -74,12 +101,21 @@ pub struct ReportConfig {
 struct Report(Arc<ReportConfig>);
 
 fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 async fn need_code(State(s): State<Report>, req: Request, next: Next) -> Response {
     if !header_str(req.headers(), "x-nuah-setup").is_some_and(|c| same(c.trim(), &s.0.code)) {
-        return refuse(StatusCode::UNAUTHORIZED, "unauthenticated", "setup.bad_code", "Enter the setup code the server printed when it started.");
+        return refuse(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "setup.bad_code",
+            "Enter the setup code the server printed when it started.",
+        );
     }
     next.run(req).await
 }
@@ -87,7 +123,12 @@ async fn need_code(State(s): State<Report>, req: Request, next: Next) -> Respons
 async fn state(State(s): State<Report>) -> Response {
     match report_state(&s.0.store, &s.0.refused) {
         Ok(body) => Json(body).into_response(),
-        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", "upgrade.state_failed", &e),
+        Err(e) => refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "upgrade.state_failed",
+            &e,
+        ),
     }
 }
 
@@ -95,12 +136,22 @@ async fn start_without_it(State(s): State<Report>, Json(body): Json<Value>) -> R
     let plugin = body["plugin"].as_str().unwrap_or("");
     match start_without(&s.0.store, &s.0.refused, plugin) {
         Ok(off) => Json(json!({"ok": true, "off": off})).into_response(),
-        Err(e) => refuse(StatusCode::UNPROCESSABLE_ENTITY, "invalid", "upgrade.cannot_start_without", &e),
+        Err(e) => refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+            "upgrade.cannot_start_without",
+            &e,
+        ),
     }
 }
 
 pub fn report_router(cfg: ReportConfig) -> Router {
-    let server = Arc::new(Config { hosts: cfg.server.hosts.clone(), secure_cookie: false, faces: cfg.server.faces.clone(), ..Config::default() });
+    let server = Arc::new(Config {
+        hosts: cfg.server.hosts.clone(),
+        secure_cookie: false,
+        faces: cfg.server.faces.clone(),
+        ..Config::default()
+    });
     let faces = cfg.server.faces.clone();
     let s = Report(Arc::new(cfg));
     let api = Router::new()
@@ -109,13 +160,24 @@ pub fn report_router(cfg: ReportConfig) -> Router {
         .layer(middleware::from_fn_with_state(s.clone(), need_code))
         .with_state(s);
     // a health check says the Core is not running, so a container is not reported healthy
-    let mut r = api.route("/healthz", get(|| async { (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"ok": false, "upgrade_refused": true}))) }));
+    let mut r = api.route(
+        "/healthz",
+        get(|| async {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"ok": false, "upgrade_refused": true})),
+            )
+        }),
+    );
     for (prefix, dir) in &faces {
         r = r.nest_service(prefix, tower_http::services::ServeDir::new(dir));
     }
     if let Some((prefix, _)) = faces.first() {
         let to = format!("{prefix}/");
-        r = r.route("/", get(move || async move { axum::response::Redirect::temporary(&to) }));
+        r = r.route(
+            "/",
+            get(move || async move { axum::response::Redirect::temporary(&to) }),
+        );
     }
     r.layer(middleware::from_fn_with_state(server, guard))
 }
