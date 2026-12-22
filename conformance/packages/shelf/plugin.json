@@ -252,6 +252,31 @@
         },
         "additionalProperties": false
       }
+    },
+    "shelf.try": {
+      "kind": "command",
+      "description": "Add a book, fail, and go on",
+      "permission": "shelf.use",
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "caught"
+        ],
+        "properties": {
+          "caught": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "effects": {
+        "changes": "Nothing, in the end",
+        "recovery": "irreversible"
+      }
     }
   }
 }

@@ -205,3 +205,11 @@ scenarios:
     needs: [isolation@1]
     steps:
       - {as: ada, call: rude.look_around, expect: {has: {shell: ENOENT, internet: "refused: ENETUNREACH"}}}
+  - id: caught
+    rule: RUNTIME-01
+    promise: What an Operation wrote before it failed is gone, also when its caller goes on
+    in: shelf
+    steps:
+      - {as: ada, call: shelf.try, expect: {output: {caught: shelf.asked_to_fail}}}
+    forbidden:
+      - {as: ada, call: shelf.list, expect: {output: {titles: []}}}

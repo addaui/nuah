@@ -9,6 +9,14 @@ export const operations = {
     if (then_fail) refuse("conflict", "shelf.asked_to_fail", "failed as asked");
     return { id: book.id, title };
   },
+  async "shelf.try"(tx) {
+    try {
+      await tx.call("shelf.add", { title: "Half", pages: 1, then_fail: true });
+    } catch (e) {
+      return { caught: e.nuah.reason };
+    }
+    return { caught: "" };
+  },
   async "shelf.remove"(tx, { id }) {
     return { removed: await tx.delete("shelf.books", id) };
   },
