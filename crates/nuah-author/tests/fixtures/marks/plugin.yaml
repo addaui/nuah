@@ -1,0 +1,38 @@
+manifest: 2
+id: "@test/marks"
+version: 1.0.0
+name: Marks
+publisher: test
+description: Keeps links
+namespaces: [marks]
+permissions:
+  marks.read: { default: [member, viewer], description: See your links }
+  marks.write: { default: [member], description: Change your links }
+data:
+  schema:
+    version: 1
+    collections:
+      marks.items:
+        type: object
+        per_subject: true
+        x-lifecycle: user_content
+        x-refs: complete
+        required: [title, url]
+        properties:
+          title: { type: string, minLength: 1, maxLength: 200, search: true }
+          url: { type: string, minLength: 1, maxLength: 2000, index: true }
+          tags: { type: array, maxItems: 20, items: { type: string } }
+          note: { type: string }
+behaviours:
+  source: "@nuah/behaviours"
+  version: 1
+  resources:
+    marks:
+      collection: marks.items
+      read: marks.read
+      change: marks.write
+      use: [create, read, list, edit, trash, restore, recent, export, import]
+      input: [title, url, tags, note]
+      view: [title, url, tags]
+      title: title
+      transfer: { format: marks/1, fields: [title, url, tags], same: url, most: 500 }

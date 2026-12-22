@@ -1,0 +1,13 @@
+[package]
+name = "nuah-behaviours"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The handlers of the reusable Behaviours: create, read, list, edit, trash, restore, recent, export and import of a person's own documents."
+
+[dependencies]
+nuah-kernel = { path = "../nuah-kernel" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"

@@ -3,6 +3,7 @@
 //! forms, check the whole, and write one normalized Manifest. From that Manifest come typed handlers and typed clients of what it imports.
 //! Nothing here runs the plugin, reads a secret or reaches the network, and no running instance needs this crate.
 
+pub mod behaviours;
 pub mod rust;
 pub mod shape;
 pub mod source;
@@ -21,21 +22,48 @@ pub struct Built {
     pub manifest: Manifest,
     /// The normalized Manifest: keys in order, short forms gone.
     pub json: String,
+    /// `behaviours.json`, for the handlers of the Behaviours the plugin chose; none when it chose none.
+    pub behaviours: Option<String>,
+}
+
+impl Built {
+    /// The Manifest without the operations a Behaviour answers: what the plugin still has to write handlers for.
+    pub fn to_write(&self) -> Manifest {
+        let mut m = self.manifest.clone();
+        let made: Option<nuah_behaviours::Made> = self
+            .behaviours
+            .as_ref()
+            .and_then(|b| serde_json::from_str(b).ok());
+        for p in made.iter().flat_map(|b| &b.made) {
+            if let Some(op) = p.path.strip_prefix("operations/") {
+                m.operations.remove(op);
+            }
+        }
+        m
+    }
 }
 
 /// Read the declaration in `dir`. Every mistake found comes back, each with its file and line when it is known.
 pub fn build(dir: &Path) -> Result<Built, Vec<String>> {
     let read = source::read(dir)?;
-    let value = shape::expand(read.value.clone()).map_err(|e| {
+    let placed = |e: Vec<(String, String)>| -> Vec<String> {
         e.into_iter()
             .map(|(at, what)| read.at(&at, &what))
-            .collect::<Vec<_>>()
-    })?;
+            .collect()
+    };
+    let mut value = shape::expand(read.value.clone()).map_err(placed)?;
+    let at = |p: &str| read.at(p, "").trim_end_matches(": ").to_string();
+    let made = behaviours::expand(&mut value, &at).map_err(placed)?;
+    let behaviours = made.map(|m| serde_json::to_string_pretty(&m).unwrap_or_default() + "\n");
     let json = serde_json::to_string_pretty(&value).unwrap_or_default() + "\n";
     let manifest = Manifest::parse(&json).map_err(|e| vec![read.at("", &e)])?;
     let wrong = nuah_kernel::review(&manifest);
     if wrong.is_empty() {
-        Ok(Built { manifest, json })
+        Ok(Built {
+            manifest,
+            json,
+            behaviours,
+        })
     } else {
         Err(wrong.iter().map(|w| read.near(w)).collect())
     }

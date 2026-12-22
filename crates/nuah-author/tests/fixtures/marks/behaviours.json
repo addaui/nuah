@@ -1,0 +1,131 @@
+{
+  "source": "@nuah/behaviours",
+  "version": 1,
+  "resources": {
+    "marks": {
+      "collection": "marks.items",
+      "use": [
+        "create",
+        "read",
+        "list",
+        "edit",
+        "trash",
+        "restore",
+        "recent",
+        "export",
+        "import"
+      ],
+      "input": [
+        "title",
+        "url",
+        "tags",
+        "note"
+      ],
+      "view": [
+        "title",
+        "url",
+        "tags"
+      ],
+      "title": "title",
+      "transfer": {
+        "format": "marks/1",
+        "fields": [
+          "title",
+          "url",
+          "tags"
+        ],
+        "same": "url",
+        "most": 500
+      },
+      "row": {
+        "additionalProperties": false,
+        "properties": {
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "made": [
+    {
+      "path": "data/schema/collections/marks.items/touched_at",
+      "behaviour": "all",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "data/schema/collections/marks.items/trashed_at",
+      "behaviour": "trash",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.create",
+      "behaviour": "create",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.get",
+      "behaviour": "read",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.list",
+      "behaviour": "list",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.edit",
+      "behaviour": "edit",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.trash",
+      "behaviour": "trash",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.restore",
+      "behaviour": "restore",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.recent",
+      "behaviour": "recent",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.export",
+      "behaviour": "export",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.import.preview",
+      "behaviour": "import",
+      "at": "plugin.yaml:34"
+    },
+    {
+      "path": "operations/marks.import",
+      "behaviour": "import",
+      "at": "plugin.yaml:34"
+    }
+  ]
+}

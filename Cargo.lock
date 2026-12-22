@@ -1173,10 +1173,21 @@ name = "nuah-author"
 version = "0.23.0"
 dependencies = [
  "nuah-adapters",
+ "nuah-behaviours",
  "nuah-kernel",
  "saphyr-parser",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nuah-behaviours"
+version = "0.23.0"
+dependencies = [
+ "nuah-kernel",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

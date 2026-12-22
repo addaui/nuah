@@ -7,10 +7,11 @@ publish.workspace = true
 description = "Reads a plugin's declaration file, writes the normalized Manifest and generates typed handlers and clients."
 
 [dependencies]
+nuah-behaviours = { path = "../nuah-behaviours" }
 nuah-kernel = { path = "../nuah-kernel" }
+serde = { version = "1", features = ["derive"] }
 saphyr-parser = "0.4.1"
 serde_json = "1.0.154"
 
 [dev-dependencies]
 nuah-adapters = { path = "../nuah-adapters" }
-serde = { version = "1", features = ["derive"] }

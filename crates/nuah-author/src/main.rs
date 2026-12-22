@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `nuah-author <check|build|rust|typescript> <folder> [--with <manifest.json>]... [--out <file>] [--verify]`
+//! `nuah-author <check|build|behaviours|rust|typescript> <folder> [--with <manifest.json>]... [--out <file>] [--verify]`
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,6 +8,7 @@ const HELP: &str = "nuah-author <command> <folder of the plugin> [options]
 
   check         read plugin.yaml or plugin.json and say what is wrong
   build         write the normalized Manifest
+  behaviours    write behaviours.json, for the handlers of the reusable Behaviours the plugin chose
   rust          write typed Rust handlers and import clients
   typescript    write the same as TypeScript types
 
@@ -41,7 +42,7 @@ fn run() -> Result<(), Vec<String>> {
     let [command, folder] = &words[..] else {
         return Err(vec![HELP.into()]);
     };
-    if !["check", "build", "rust", "typescript"].contains(&command.as_str()) {
+    if !["check", "build", "behaviours", "rust", "typescript"].contains(&command.as_str()) {
         return Err(vec![format!("there is no command {command}\n\n{HELP}")]);
     }
     let built = nuah_author::build(&PathBuf::from(folder))?;
@@ -56,7 +57,10 @@ fn run() -> Result<(), Vec<String>> {
             return Ok(());
         }
         "build" => built.json,
-        "rust" => nuah_author::rust::generate(&built.manifest, &known).map_err(one)?,
+        "behaviours" => built
+            .behaviours
+            .ok_or(vec!["the plugin chose no behaviours".to_string()])?,
+        "rust" => nuah_author::rust::generate(&built.to_write(), &known).map_err(one)?,
         _ => nuah_author::typescript::generate(&built.manifest, &known).map_err(one)?,
     };
     match out {

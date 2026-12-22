@@ -1,0 +1,862 @@
+{
+  "data": {
+    "schema": {
+      "collections": {
+        "marks.items": {
+          "per_subject": true,
+          "properties": {
+            "note": {
+              "type": "string"
+            },
+            "tags": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "type": "array"
+            },
+            "title": {
+              "maxLength": 200,
+              "minLength": 1,
+              "search": true,
+              "type": "string"
+            },
+            "touched_at": {
+              "default": 0,
+              "description": "When it was last changed",
+              "index": true,
+              "type": "integer"
+            },
+            "trashed_at": {
+              "default": null,
+              "description": "When it went into the trash",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "url": {
+              "index": true,
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "url"
+          ],
+          "type": "object",
+          "x-lifecycle": "user_content",
+          "x-refs": "complete"
+        }
+      },
+      "version": 1
+    }
+  },
+  "description": "Keeps links",
+  "id": "@test/marks",
+  "manifest": 2,
+  "name": "Marks",
+  "namespaces": [
+    "marks"
+  ],
+  "operations": {
+    "marks.create": {
+      "description": "Add one to marks",
+      "effects": {
+        "changes": "Adds one to marks",
+        "recovery": "irreversible",
+        "retry": "with_key"
+      },
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "rev": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "trashed": {
+            "type": "boolean"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "id",
+          "rev",
+          "trashed"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.write"
+    },
+    "marks.edit": {
+      "description": "Change one of marks",
+      "effects": {
+        "changes": "Changes one of marks",
+        "recovery": "irreversible",
+        "retry": "with_key"
+      },
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "clear": {
+            "description": "Fields to empty",
+            "items": {
+              "enum": [
+                "tags",
+                "note"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array"
+          },
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "rev": {
+            "description": "The revision you read",
+            "format": "uint32",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "rev"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "rev": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "trashed": {
+            "type": "boolean"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "id",
+          "rev",
+          "trashed"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.write",
+      "reasons": {
+        "marks.changed": "It changed since it was read",
+        "marks.trashed": "It is in the trash"
+      }
+    },
+    "marks.export": {
+      "description": "Your marks in the format marks/1, page by page. Not a backup",
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "state"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "kind": "query",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "additionalProperties": false,
+            "properties": {
+              "format": {
+                "const": "marks/1",
+                "type": "string"
+              },
+              "items": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "tags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 20,
+                      "type": "array"
+                    },
+                    "title": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "url": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 100,
+                "type": "array"
+              }
+            },
+            "required": [
+              "format",
+              "items"
+            ],
+            "type": "object"
+          },
+          "next": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "state"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "uint32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "total",
+          "next"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.read",
+      "reasons": {
+        "marks.export_changed": "Something changed since the first page",
+        "marks.export_too_large": "There is more than an export holds"
+      }
+    },
+    "marks.get": {
+      "description": "Read one of marks",
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "rev": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "trashed": {
+            "type": "boolean"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "id",
+          "rev",
+          "trashed"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.read"
+    },
+    "marks.import": {
+      "description": "Import exactly what a preview showed: all of it or nothing",
+      "effects": {
+        "changes": "Adds the rows to marks",
+        "preview": "marks.import.preview",
+        "recovery": "irreversible",
+        "retry": "with_key"
+      },
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "duplicates": {
+            "description": "What to do with a row whose url is there already",
+            "enum": [
+              "skip",
+              "refuse"
+            ],
+            "type": "string"
+          },
+          "file": {
+            "additionalProperties": false,
+            "properties": {
+              "format": {
+                "type": "string"
+              },
+              "items": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "maxItems": 500,
+                "type": "array"
+              }
+            },
+            "required": [
+              "format",
+              "items"
+            ],
+            "type": "object"
+          },
+          "preview": {
+            "description": "From the preview",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "duplicates",
+          "preview"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "skipped": {
+            "format": "uint32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.write",
+      "reasons": {
+        "marks.duplicates": "Some rows are there already",
+        "marks.preview_changed": "The preview showed something else",
+        "marks.rows_wrong": "Some rows are wrong"
+      }
+    },
+    "marks.import.preview": {
+      "description": "What an import would do. Writes nothing and fetches nothing",
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "duplicates": {
+            "description": "What to do with a row whose url is there already",
+            "enum": [
+              "skip",
+              "refuse"
+            ],
+            "type": "string"
+          },
+          "file": {
+            "additionalProperties": false,
+            "properties": {
+              "format": {
+                "type": "string"
+              },
+              "items": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "maxItems": 500,
+                "type": "array"
+              }
+            },
+            "required": [
+              "format",
+              "items"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "file",
+          "duplicates"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "adds": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "duplicates": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "preview": {
+            "type": "string"
+          },
+          "wrong": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "row": {
+                  "format": "uint32",
+                  "type": "integer"
+                },
+                "why": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "row",
+                "why"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "adds",
+          "duplicates",
+          "wrong",
+          "preview"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.write"
+    },
+    "marks.list": {
+      "description": "List your marks, last changed first",
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit": {
+            "format": "uint32",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trashed": {
+            "description": "What is in the trash instead",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "kind": "query",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "rev": {
+                  "format": "uint32",
+                  "type": "integer"
+                },
+                "tags": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "title": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "trashed": {
+                  "type": "boolean"
+                },
+                "url": {
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title",
+                "url",
+                "id",
+                "rev",
+                "trashed"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next": {
+            "format": "uint32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.read"
+    },
+    "marks.recent": {
+      "description": "The last 5 of marks you changed",
+      "input": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "kind": "query",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "ref": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "to": {
+                      "const": "marks.items",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "to",
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "title": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.read"
+    },
+    "marks.restore": {
+      "description": "Take one of marks out of the trash",
+      "effects": {
+        "changes": "Shows it again",
+        "recovery": "reversible",
+        "retry": "safe",
+        "undo": "marks.trash"
+      },
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "rev": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "trashed": {
+            "type": "boolean"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "id",
+          "rev",
+          "trashed"
+        ],
+        "type": "object"
+      },
+      "permission": "marks.write"
+    },
+    "marks.trash": {
+      "description": "Put one of marks in the trash",
+      "effects": {
+        "changes": "Hides it from lists, Recent and exports; what it points at stays",
+        "recovery": "reversible",
+        "retry": "safe",
+        "undo": "marks.restore"
+      },
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "output": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "permission": "marks.write"
+    }
+  },
+  "permissions": {
+    "marks.read": {
+      "default": [
+        "member",
+        "viewer"
+      ],
+      "description": "See your links"
+    },
+    "marks.write": {
+      "default": [
+        "member"
+      ],
+      "description": "Change your links"
+    }
+  },
+  "publisher": "test",
+  "version": "1.0.0"
+}
