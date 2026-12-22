@@ -614,3 +614,89 @@ fn the_history_is_private_to_the_owner() {
         );
     }
 }
+
+fn with_two_people(d: &Dir, notes: Notes) -> ProfileStore {
+    let mut p = profile();
+    p.changes.approval = Approval::AnotherPerson;
+    write_profile(&d.0.join("nuah.json"), &p).unwrap();
+    let s = store(d, notes);
+    let (run, _core) = start(&s);
+    s.stopped(&run);
+    s
+}
+
+#[test]
+fn where_another_person_must_approve_the_operator_still_has_a_way_to_start_but_not_to_more_rights()
+{
+    let d = dir("lockout");
+    let mut p = profile();
+    p.grants.insert("@t/notes".into(), vec!["emit".into()]);
+    p.changes.approval = Approval::AnotherPerson;
+    write_profile(&d.0.join("nuah.json"), &p).unwrap();
+    let s = store(&d, Notes("1.0.0", "emits", ""));
+    start(&s);
+    p.enabled.retain(|x| x != "@t/notes");
+    p.grants.clear();
+    write_profile(&s.path, &p).unwrap();
+    s.propose(&size(&s, 2), &person("ana")).unwrap();
+    // an ordinary change, and rights that were taken away, need the second person
+    assert_eq!(reason(s.change_now(&size(&s, 3))), "change.same_person");
+    let back = Change::GoBack {
+        revision: 1,
+        with_grants: true,
+    };
+    assert_eq!(reason(s.change_now(&back)), "change.same_person");
+    // a program nobody accepted cannot start, so nobody could sign in to accept it
+    let d = dir("lockout2");
+    with_two_people(&d, V1);
+    let s = store(&d, Notes("0.9.0", "", ""));
+    assert!(s.check_release().is_err());
+    s.change_now(&Change::AcceptRelease).unwrap();
+    assert!(s.check_release().is_ok());
+}
+
+#[test]
+fn the_history_says_who_asked_who_approved_and_who_applied() {
+    let d = dir("who");
+    let s = with_two_people(&d, V1);
+    let plan = s.propose(&size(&s, 2), &person("ana")).unwrap();
+    s.approve_plan(id(&plan), &person("ben")).unwrap();
+    s.apply_plan(id(&plan), &person("cleo")).unwrap();
+    let r = &s.history_now(&json!({})).unwrap()["revisions"][0];
+    assert_eq!(
+        (
+            &r["initiator"]["subject"],
+            &r["approved"]["by"]["subject"],
+            &r["applied"]["subject"]
+        ),
+        (&json!("ana"), &json!("ben"), &json!("cleo"))
+    );
+}
+
+#[test]
+fn a_change_refused_on_the_spot_does_not_throw_away_somebody_elses_plan() {
+    let d = dir("keep");
+    let s = store(&d, V1);
+    let mut p = profile();
+    p.enabled.push("@t/absent".into());
+    let bad = Change::Profile {
+        profile: Box::new(p),
+        base: Some(s.base().unwrap()),
+        first_account: None,
+    };
+    let plan = s.propose(&bad, &person("ana")).unwrap();
+    assert_eq!(reason(s.change_now(&bad)), "change.problems");
+    assert_eq!(s.show(id(&plan)).unwrap()["plan"], plan["plan"]);
+}
+
+#[test]
+fn looking_at_an_instance_nobody_started_yet_writes_nothing() {
+    let d = dir("fresh");
+    let s = store(&d, V1);
+    let before = files(&d.0);
+    s.status_now().unwrap();
+    s.history_now(&json!({})).unwrap();
+    s.preview(&Change::Without("@t/notes".into()), &person("ana"))
+        .unwrap();
+    assert!(files(&d.0) == before);
+}

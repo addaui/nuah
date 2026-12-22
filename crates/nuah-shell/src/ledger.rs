@@ -87,6 +87,9 @@ pub struct Revision {
     pub initiator: Actor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approved>,
+    /// Who wrote it, once it was approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied: Option<Actor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     /// The earlier revision whose choices these are.

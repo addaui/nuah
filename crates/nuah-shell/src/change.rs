@@ -305,6 +305,7 @@ impl ProfileStore {
                             Actor::host()
                         },
                         approved: None,
+                        applied: None,
                         plan: None,
                         recovered_from: None,
                         digest: digest_now.clone(),
@@ -535,8 +536,11 @@ impl ProfileStore {
         if !who.in_person() {
             return Err(refused("change.not_a_person", "Only a person who is signed in can approve a change. A key or a plugin can propose it and, once approved, apply it."));
         }
-        // the operator's own way back must not depend on finding somebody else
-        let way_back = who.by == "operator" && plan.recovered_from.is_some();
+        // An instance that does not start has nobody signed in to be the second person. So the operator may go back, and may accept the
+        // program they installed; giving more rights on the way still takes somebody else.
+        let way_back = who.by == "operator"
+            && (plan.change == "accept_release"
+                || plan.recovered_from.is_some() && !plan.widens_authority);
         let asked = [
             Some(&plan.initiator.subject),
             plan.initiator.acting_for.as_ref(),
@@ -569,7 +573,7 @@ impl ProfileStore {
         Ok(plan.view())
     }
 
-    pub fn apply_plan(&self, id: &str, _who: &Actor) -> Result<Value> {
+    pub fn apply_plan(&self, id: &str, who: &Actor) -> Result<Value> {
         let _lock = self.lock_profile().map_err(Error::internal)?;
         let (plan, now_is) = self.open_plan(id)?;
         let Some(approved) = plan.approved.clone() else {
@@ -617,6 +621,7 @@ impl ProfileStore {
                 r.why = plan.why.clone();
                 r.initiator = plan.initiator.clone();
                 r.approved = Some(approved);
+                r.applied = Some(who.clone());
                 r.plan = Some(plan.plan.clone());
                 r.recovered_from = plan.recovered_from;
             })
@@ -647,6 +652,7 @@ impl ProfileStore {
             why: vec![],
             initiator: Actor::host(),
             approved: None,
+            applied: None,
             plan: None,
             recovered_from: None,
             digest: self.ledger.digest_of(&profile_text(&p), true)?,
@@ -669,7 +675,12 @@ impl ProfileStore {
         let id = plan["plan"].as_str().unwrap_or_default();
         self.approve_plan(id, &who)
             .and_then(|_| self.apply_plan(id, &who))
-            .inspect_err(|_| self.ledger.drop_plan(id))
+            .inspect_err(|_| {
+                // a plan somebody else made stays theirs
+                if plan["initiator"] == json!(who) {
+                    self.ledger.drop_plan(id)
+                }
+            })
     }
 
     /// Before a start: is the program the one that was reviewed? Accepted differences come back as notes.
@@ -1005,7 +1016,7 @@ impl ProfileStore {
             .rev()
             .take(100)
             .filter_map(|n| self.ledger.revision(n).ok().flatten())
-            .map(|r| json!({"revision": r.revision, "at": r.at, "source": r.source, "why": r.why, "initiator": r.initiator, "approved": r.approved, "recovered_from": r.recovered_from, "contract": r.lock.contract}))
+            .map(|r| json!({"revision": r.revision, "at": r.at, "source": r.source, "why": r.why, "initiator": r.initiator, "approved": r.approved, "applied": r.applied, "recovered_from": r.recovered_from, "contract": r.lock.contract}))
             .collect();
         revisions.sort_by_key(|r| std::cmp::Reverse(r["revision"].as_u64()));
         let mut generations = self.ledger.generations();
