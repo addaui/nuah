@@ -1,0 +1,26 @@
+contracts:
+  - id: "@test/documents"
+    version: 1.0.0
+    steward: test
+    description: Documents a person can read
+    operations:
+      make:
+        kind: command
+        description: Make one
+        effects: { changes: Adds a document, recovery: irreversible }
+        input: { title: text }
+        output: { id: text }
+      get:
+        kind: query
+        description: Read one
+        input: { id: text }
+        output: { id: text, title: text }
+        reasons: { missing: There is no such document }
+      delete:
+        kind: command
+        description: Remove one
+        effects: { changes: Removes a document, recovery: irreversible }
+        input: { id: text }
+        output: {}
+    events:
+      created: { description: One was made, data: { id: text } }

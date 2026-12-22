@@ -26,6 +26,7 @@ pub mod strict_json;
 pub mod telemetry;
 pub mod text;
 pub mod upgrade;
+pub mod values;
 
 pub use crate::agreement::{
     check_cases, BoundImport, Contract, ContractCase, ContractOperation, Implements, Import,
@@ -33,7 +34,9 @@ pub use crate::agreement::{
 };
 pub use crate::core::{Core, Services};
 pub use crate::db::*;
-pub use crate::declaration::{Cancel, Effects, Recovery, Retry, MANIFEST_VERSION};
+pub use crate::declaration::{
+    review, version_range, Cancel, Effects, Recovery, Retry, MANIFEST_VERSION,
+};
 pub use crate::delegation::{Delegation, NewDelegation};
 pub use crate::error::{Category, Error, Result};
 pub use crate::manifest::*;
@@ -48,3 +51,4 @@ pub use crate::telemetry::{
     Check, ErrorInfo, Health, HeartbeatAdapter, Kind, Level, LogAdapter, MetricAdapter, Metrics,
     Record, Series, Snapshot, Span, TelemetrySettings, TraceAdapter,
 };
+pub use crate::values::{given, Bytes, Decimal, Int64, Uint64};

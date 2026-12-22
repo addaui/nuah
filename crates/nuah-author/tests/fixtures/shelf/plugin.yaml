@@ -1,0 +1,27 @@
+manifest: 2
+id: "@test/shelf"
+version: 1.2.0
+name: Shelf
+publisher: test
+description: Lends documents that another plugin keeps
+namespaces: [shelf]
+include: [parts/operations.yaml, parts/contract.yaml]
+
+imports:
+  documents:
+    contract: "@test/documents"
+    version: ^1.0
+    operations: [make, get]
+    events: [created]
+
+listeners:
+  - { id: shelf.new, from: documents, on: [created], handler: shelf.new }
+
+types:
+  loan:
+    fields:
+      document: text
+      provider: text
+      days: { is: int32, min: 1, max: 90, default: 14, optional: true }
+      note: text | null
+      returned: { is: text, nullable: true, optional: true }

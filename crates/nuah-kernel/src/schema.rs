@@ -509,7 +509,11 @@ fn precise(schema: &Value, path: &str, out: &mut Vec<String>) {
             }
         }
     }
-    if types.contains(&"array") && !obj.contains_key("items") {
+    // a value that may be of every type says so itself
+    let anything = ["string", "number", "boolean", "null", "object", "array"]
+        .iter()
+        .all(|t| types.contains(t));
+    if types.contains(&"array") && !anything && !obj.contains_key("items") {
         say("a list says what its items are");
     }
     if let Some(d) = obj.get("default") {

@@ -160,7 +160,8 @@ fn effect_words(o: &Value) -> String {
 
 // ---------- TypeScript ----------
 
-fn ts_type(s: &Value) -> String {
+/// A value's type in TypeScript. Numbers of 64 bits, exact decimals and bytes are `string`, as they travel.
+pub fn ts_type(s: &Value) -> String {
     let Some(o) = s.as_object() else {
         return "unknown".into();
     };
@@ -265,8 +266,7 @@ pub(crate) fn camel(name: &str) -> String {
     out
 }
 
-/// A typed TypeScript client for the operations the caller may use. Results are `unknown`; the contract
-/// carries output schemas for tools to read.
+/// A typed TypeScript client for the operations the caller may use. An answer whose shape is not declared is `unknown`.
 pub fn typescript(describe: &Value) -> String {
     let list = ops(describe);
     let mut s = String::new();
@@ -289,6 +289,14 @@ pub fn typescript(describe: &Value) -> String {
             o["description"].as_str().unwrap_or("").replace("*/", "* /"),
             json!(o["name"]),
             ts_type(&object_schema(&o["input"]))
+        ));
+    }
+    s.push_str("}\n\nexport interface Answers {\n");
+    for o in list.iter() {
+        s.push_str(&format!(
+            "  {}: {};\n",
+            json!(o["name"]),
+            ts_type(&o["output"])
         ));
     }
     s.push_str("}\n\n");
@@ -315,7 +323,7 @@ export class NuahClient {
   /** `token` is for bearer faces; a browser leaves it out and relies on the session cookie. */
   constructor(private base: string, private token?: string, private face = "client") {}
 
-  async call<K extends keyof Ops>(op: K, input: Ops[K], idempotencyKey?: string): Promise<unknown> {
+  async call<K extends keyof Ops & keyof Answers>(op: K, input: Ops[K], idempotencyKey?: string): Promise<Answers[K]> {
     const headers: Record<string, string> = { "Content-Type": "application/json", "X-Nuah-Face": this.face, "X-Nuah-Contract": CONTRACT };
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;

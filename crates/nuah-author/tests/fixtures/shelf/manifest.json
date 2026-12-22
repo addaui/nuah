@@ -1,0 +1,384 @@
+{
+  "contracts": [
+    {
+      "description": "Documents a person can read",
+      "events": {
+        "created": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "description": "One was made"
+        }
+      },
+      "id": "@test/documents",
+      "operations": {
+        "delete": {
+          "description": "Remove one",
+          "effects": {
+            "changes": "Removes a document",
+            "recovery": "irreversible"
+          },
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "kind": "command",
+          "output": {
+            "additionalProperties": false,
+            "type": "object"
+          }
+        },
+        "get": {
+          "description": "Read one",
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "kind": "query",
+          "output": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          "reasons": {
+            "missing": "There is no such document"
+          }
+        },
+        "make": {
+          "description": "Make one",
+          "effects": {
+            "changes": "Adds a document",
+            "recovery": "irreversible"
+          },
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "type": "object"
+          },
+          "kind": "command",
+          "output": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      "steward": "test",
+      "version": "1.0.0"
+    }
+  ],
+  "description": "Lends documents that another plugin keeps",
+  "id": "@test/shelf",
+  "imports": {
+    "documents": {
+      "contract": "@test/documents",
+      "events": [
+        "created"
+      ],
+      "operations": [
+        "make",
+        "get"
+      ],
+      "version": "^1.0"
+    }
+  },
+  "listeners": [
+    {
+      "from": "documents",
+      "handler": "shelf.new",
+      "id": "shelf.new",
+      "on": [
+        "created"
+      ]
+    }
+  ],
+  "manifest": 2,
+  "name": "Shelf",
+  "namespaces": [
+    "shelf"
+  ],
+  "operations": {
+    "shelf.lend": {
+      "description": "Make a document and lend it",
+      "effects": {
+        "changes": "Adds a document",
+        "recovery": "irreversible"
+      },
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "due": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "book",
+              "long-read"
+            ]
+          },
+          "price": {
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "format": "decimal",
+                "type": "string"
+              },
+              "currency": {
+                "description": "The ISO 4217 code",
+                "maxLength": 3,
+                "minLength": 3,
+                "type": "string"
+              }
+            },
+            "required": [
+              "amount",
+              "currency"
+            ],
+            "type": "object"
+          },
+          "shape": {
+            "discriminator": {
+              "propertyName": "form"
+            },
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "form": {
+                    "const": "flat"
+                  }
+                },
+                "required": [
+                  "form"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "form": {
+                    "const": "round"
+                  },
+                  "r": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "r",
+                  "form"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "size": {
+            "format": "uint64",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "due",
+          "kind",
+          "price",
+          "shape",
+          "size",
+          "title"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "due": {
+            "type": "string"
+          },
+          "loan": {
+            "additionalProperties": false,
+            "properties": {
+              "days": {
+                "default": 14,
+                "format": "int32",
+                "maximum": 90,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "document": {
+                "type": "string"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "provider": {
+                "type": "string"
+              },
+              "returned": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "document",
+              "note",
+              "provider"
+            ],
+            "type": "object"
+          },
+          "size": {
+            "format": "uint64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "due",
+          "loan",
+          "size"
+        ],
+        "type": "object"
+      },
+      "signed_in": true
+    },
+    "shelf.type": {
+      "description": "Read a lent document",
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "loan": {
+            "additionalProperties": false,
+            "properties": {
+              "days": {
+                "default": 14,
+                "format": "int32",
+                "maximum": 90,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "document": {
+                "type": "string"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "provider": {
+                "type": "string"
+              },
+              "returned": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "document",
+              "note",
+              "provider"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "loan"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "counts",
+          "tags",
+          "title"
+        ],
+        "type": "object"
+      },
+      "reasons": {
+        "shelf.lost": "The document is gone"
+      },
+      "signed_in": true
+    }
+  },
+  "publisher": "test",
+  "version": "1.2.0"
+}

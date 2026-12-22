@@ -1,0 +1,21 @@
+operations:
+  shelf.lend:
+    kind: command
+    signed_in: true
+    description: Make a document and lend it
+    effects: { changes: Adds a document, recovery: irreversible }
+    input:
+      title: { is: text, min: 1, max: 80 }
+      due: text
+      size: uint64
+      kind: { enum: [book, long-read] }
+      price: money
+      shape: { either: form, of: { flat: {}, round: { r: number } } }
+    output: { loan: loan, due: text, size: uint64 }
+  shelf.type:
+    kind: query
+    signed_in: true
+    description: Read a lent document
+    reasons: { shelf.lost: The document is gone }
+    input: { loan: loan }
+    output: { title: text, tags: "text[]", counts: { map: int32 } }

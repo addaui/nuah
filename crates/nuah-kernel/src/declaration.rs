@@ -228,3 +228,67 @@ pub(crate) fn unsaid(m: &Manifest) -> Vec<Finding> {
     }
     out
 }
+
+/// Everything wrong with one Manifest that can be seen without the plugins beside it, for whoever is writing it.
+pub fn review(m: &Manifest) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    if m.manifest_version != MANIFEST_VERSION {
+        out.push(format!(
+            "write `manifest: {MANIFEST_VERSION}`, the version of the rules it follows"
+        ));
+    }
+    if split_id(&m.id).is_none() {
+        out.push(format!("the id {:?} must look like @scope/name", m.id));
+    }
+    if semver::Version::parse(&m.version).is_err() {
+        out.push(format!(
+            "the version {:?} must be major.minor.patch",
+            m.version
+        ));
+    }
+    out.extend(wrong_effects(m).into_iter().chain(unsaid(m)).map(|f| f.1));
+    let mut schemas: Vec<(String, &Value)> = vec![("its settings".into(), &m.settings_schema)];
+    for (n, d) in &m.operations {
+        schemas.push((format!("the input of {n}"), &d.input));
+        schemas.push((format!("the output of {n}"), &d.output));
+    }
+    for (n, d) in &m.events {
+        schemas.push((format!("the event {n}"), &d.data));
+    }
+    for (what, s) in schemas {
+        for rule in crate::schema::unsupported(s) {
+            out.push(format!("{what} has a rule Nuah cannot check: {rule}"));
+        }
+    }
+    for (what, name) in m
+        .operations
+        .keys()
+        .map(|n| ("operation", n))
+        .chain(m.events.keys().map(|n| ("event", n)))
+        .chain(m.permissions.keys().map(|n| ("permission", n)))
+    {
+        if !m.owns_name(name) {
+            out.push(format!(
+                "the {what} {name} is outside the plugin's namespaces"
+            ));
+        }
+    }
+    let mut ps = vec![];
+    let own = std::slice::from_ref(m);
+    let known = crate::agreement::contracts(own, &mut ps);
+    crate::agreement::check_implements(&m.id, m, &known, &mut ps);
+    // a contract another plugin carries is checked where they meet
+    out.extend(
+        ps.into_iter()
+            .filter(|p| p.code != "unknown_contract")
+            .map(|p| p.message),
+    );
+    out
+}
+
+/// Does a version lie in this range? For tools that read Manifests.
+pub fn version_range(range: &str) -> Result<impl Fn(&str) -> bool, String> {
+    let r = semver::VersionReq::parse(range)
+        .map_err(|_| format!("{range:?} is not a range of versions"))?;
+    Ok(move |v: &str| semver::Version::parse(v).is_ok_and(|v| r.matches(&v)))
+}
