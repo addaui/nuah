@@ -16,6 +16,7 @@ pub mod describe;
 pub mod error;
 mod evidence;
 pub mod face;
+pub mod guarantees;
 pub mod inspection;
 pub mod lock;
 pub mod manifest;

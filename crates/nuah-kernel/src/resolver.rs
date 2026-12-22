@@ -1469,6 +1469,17 @@ fn resolve_declarations(
                 ));
             }
         }
+        let lacking = m.unsupported();
+        if !lacking.is_empty() {
+            ps.push(problem(
+                "unsupported_guarantee",
+                &[id],
+                format!(
+                    "{id} needs what this Host does not offer it: {}",
+                    lacking.join(", ")
+                ),
+            ));
+        }
         let beyond = m.beyond_a_worker();
         if m.runtime == Runtime::Worker && !beyond.is_empty() {
             ps.push(problem(

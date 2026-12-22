@@ -130,6 +130,9 @@ pub struct Requires {
     /// Those of `capabilities` it also works without, so the operator may grant some and not others.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub optional: Vec<String>,
+    /// What the Host must promise, such as `isolation@1`, beyond what follows from the rest of the Manifest ([`crate::guarantees`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guarantees: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

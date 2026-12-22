@@ -19,7 +19,7 @@ impl Core {
                 }
             }
         }
-        json!({ "envelope": ENVELOPE_VERSION, "contract": inner.plan.hash, "operations": ops, "browser": self.browser_modules() })
+        json!({ "envelope": ENVELOPE_VERSION, "contract": inner.plan.hash, "operations": ops, "browser": self.browser_modules(), "guarantees": crate::guarantees::OFFERED })
     }
 
     /// Everything a signed-in Face needs: plugins, Operations (with whether the caller's Roles allow
