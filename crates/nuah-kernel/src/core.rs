@@ -39,6 +39,8 @@ pub(crate) struct Inner {
     pub(crate) inflight: std::sync::atomic::AtomicUsize,
     /// What the running services say about their health, by plugin id.
     pub(crate) probes: std::sync::Mutex<Vec<(String, crate::plugin::HealthProbe)>>,
+    /// Operations a mandatory protection stops, settled once at start.
+    pub(crate) suspended: std::sync::OnceLock<Vec<crate::protection::Suspended>>,
 }
 
 /// A running Core. Cheap to clone.
@@ -244,7 +246,22 @@ impl Core {
             draining: Default::default(),
             inflight: Default::default(),
             probes: Default::default(),
+            suspended: Default::default(),
         });
+        let has_db = inner.plan.ports.contains_key("db");
+        let storage = |e: Error| {
+            vec![Problem {
+                code: "storage".into(),
+                plugins: vec![],
+                message: e.message,
+                details: Default::default(),
+            }]
+        };
+        let recorded = match has_db {
+            true => crate::protection::recorded(&*inner.db).map_err(storage)?,
+            false => Default::default(),
+        };
+        let protections = crate::protection::merge(recorded.clone(), &dist.profile.protections)?;
         if inner.plan.ports.contains_key("db") {
             if let Err(e) = inner.prepare_storage(watch) {
                 if e.key == "kernel.upgrade_refused" {
@@ -288,6 +305,14 @@ impl Core {
                 }]);
             }
         }
+        // recorded last, so a start that fails leaves no trace
+        if has_db && protections != recorded {
+            crate::protection::record(&*inner.db, &protections, inner.clock.now())
+                .map_err(storage)?;
+        }
+        let _ = inner
+            .suspended
+            .set(crate::protection::suspended(&inner.plan, &protections));
         let latest = {
             let mut l = 0;
             let _ = inner.db.read(&mut |r| {
@@ -369,6 +394,10 @@ impl Core {
             .metrics
             .snapshot(self.inner.clock.now())
     }
+    /// The Operations that do not run because a mandatory protection has no guard (ADR 0337).
+    pub fn suspended(&self) -> &[crate::protection::Suspended] {
+        self.inner.suspended.get().map_or(&[], Vec::as_slice)
+    }
     /// How the Core is doing: ready, and whether it can read its database.
     pub fn health(&self) -> Health {
         let mut db_ok = true;
@@ -389,6 +418,17 @@ impl Core {
                 name: id,
                 ok,
                 detail,
+            });
+        }
+        let mut stopped: BTreeMap<&str, usize> = BTreeMap::new();
+        for s in self.suspended() {
+            *stopped.entry(&s.protection).or_default() += 1;
+        }
+        for (name, n) in stopped {
+            checks.push(Check {
+                name: format!("protection:{name}"),
+                ok: false,
+                detail: format!("{n} operations are stopped until an accepted guard runs"),
             });
         }
         let well = checks.iter().all(|c| c.ok);

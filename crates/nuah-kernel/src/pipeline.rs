@@ -642,6 +642,18 @@ impl Inner {
     ) -> Result<()> {
         self.validate_effective(tx, decl, input, evidence)?;
         self.execution_stage(tx, op, "requested", &self.plan.ops[op]);
+        let stopped = self.suspended.get().into_iter().flatten();
+        if let Some(s) = stopped.into_iter().find(|s| s.operation == op) {
+            return Err(Error::new(
+                Category::Unsupported,
+                "kernel.protection_missing",
+                format!(
+                    "{op} is stopped: the protection {} has no guard running",
+                    s.protection
+                ),
+            )
+            .with_params(json!({"protection": s.protection, "operation": op})));
+        }
         for h in self
             .plan
             .hooks

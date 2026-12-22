@@ -48,6 +48,8 @@ pub struct Profile {
     pub reach: Option<crate::manifest::Reach>,
     /// Plugins whose declared reach the operator knowingly goes past.
     pub accepted_risks: Vec<String>,
+    /// Work that must not run without a guard (ADR 0337), by name.
+    pub protections: crate::protection::Protections,
 }
 
 /// One plugin's part of the file.
@@ -84,6 +86,11 @@ struct ProfileFile {
     reach: Option<crate::manifest::Reach>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     accepted_risks: Vec<String>,
+    #[serde(
+        deserialize_with = "crate::strict_json::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    protections: crate::protection::Protections,
 }
 
 impl From<ProfileFile> for Profile {
@@ -111,6 +118,7 @@ impl From<ProfileFile> for Profile {
             telemetry: f.telemetry,
             reach: f.reach,
             accepted_risks: f.accepted_risks,
+            protections: f.protections,
         }
     }
 }
@@ -145,6 +153,7 @@ impl From<Profile> for ProfileFile {
             telemetry: p.telemetry,
             reach: p.reach,
             accepted_risks: p.accepted_risks,
+            protections: p.protections,
         }
     }
 }
@@ -233,6 +242,8 @@ pub struct DisablementImpact {
     pub introduced: Vec<DependencyCause>,
     pub resolved: Vec<DependencyCause>,
     pub blockers: Vec<Problem>,
+    /// The Operations that would stop, because a mandatory protection loses its guard.
+    pub suspended: Vec<crate::protection::Suspended>,
 }
 
 fn causes(problems: &[Problem]) -> BTreeSet<DependencyCause> {
@@ -341,6 +352,7 @@ pub fn disablement_impact(
         introduced: introduced.into_iter().collect(),
         resolved: original.difference(&remaining).cloned().collect(),
         blockers: after.problems,
+        suspended: after.suspended,
     };
     (candidate, impact)
 }
@@ -362,7 +374,7 @@ impl HookEntry {
     }
 }
 
-fn hook_names(on: &str, op: &str) -> bool {
+pub(crate) fn hook_names(on: &str, op: &str) -> bool {
     match on.strip_suffix(".*") {
         Some(prefix) => op.starts_with(&format!("{prefix}.")),
         None => on == "*" || on == op,
@@ -542,6 +554,8 @@ pub struct Resolution {
     pub deferred: Vec<DeferredCheck>,
     pub active: Vec<String>,
     pub ports: BTreeMap<String, String>,
+    /// What a mandatory protection of this Profile stops. Protections recorded earlier are known only to a running Core.
+    pub suspended: Vec<crate::protection::Suspended>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -581,6 +595,7 @@ pub fn resolve_inert(catalog: &DescriptorCatalog, profile: &Profile) -> Resoluti
         }
     }
     Resolution {
+        suspended: crate::protection::suspended(&plan, &profile.protections),
         source: catalog.source,
         contract: plan.hash,
         problems,
@@ -1230,6 +1245,8 @@ fn resolve_declarations(
             check_slot_item(id, f, &enabled, &mut ps);
         }
     }
+
+    crate::protection::check(&p.protections, &mut ps);
 
     // 5. ports
     let mut fillers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();

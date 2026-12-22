@@ -8,7 +8,7 @@ use crate::ports::PORTS;
 use crate::resolver::{Distribution, Profile};
 use serde_json::{json, Map, Value};
 
-const PROFILE_KEYS: [&str; 8] = [
+const PROFILE_KEYS: [&str; 9] = [
     "name",
     "contract",
     "plugins",
@@ -17,6 +17,7 @@ const PROFILE_KEYS: [&str; 8] = [
     "telemetry",
     "reach",
     "accepted_risks",
+    "protections",
 ];
 
 /// Read a Profile strictly: an unknown key or a wrong shape is an error, so a typo does not

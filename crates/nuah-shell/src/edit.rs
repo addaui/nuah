@@ -217,7 +217,9 @@ impl ShellServices for ProfileStore {
         };
         let dist = self.dist(profile);
         let mut body = catalog_info(&dist);
-        body["problems"] = json!(Core::check_for_setup(&dist));
+        let resolution = nuah_kernel::resolve_inert(&dist.catalog.descriptors(), &dist.profile);
+        body["suspended"] = json!(resolution.suspended);
+        body["problems"] = json!(resolution.problems);
         body["path"] = json!(self.path.display().to_string());
         body["file_exists"] = json!(exists);
         body["load_error"] = json!(load_error);
