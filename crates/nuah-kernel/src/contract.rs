@@ -122,6 +122,12 @@ fn ts_type(s: &Value) -> String {
             .collect::<Vec<_>>()
             .join(" | ");
     }
+    if let Some(only) = o.get("const") {
+        return only.to_string();
+    }
+    if let Some(all) = o.get("oneOf").and_then(|a| a.as_array()) {
+        return all.iter().map(ts_type).collect::<Vec<_>>().join(" | ");
+    }
     let one = |t: &str| -> String {
         match t {
             "string" => "string".into(),
@@ -166,7 +172,10 @@ fn ts_type(s: &Value) -> String {
                         format!("{{ {} }}", members.join("; "))
                     }
                 }
-                None => "Record<string, unknown>".into(),
+                None => match o.get("additionalProperties") {
+                    Some(each @ Value::Object(_)) => format!("Record<string, {}>", ts_type(each)),
+                    _ => "Record<string, unknown>".into(),
+                },
             },
             _ => "unknown".into(),
         }
