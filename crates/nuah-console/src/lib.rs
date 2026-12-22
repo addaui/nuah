@@ -25,6 +25,9 @@
 use nuah_kernel::{Bindings, Error, Manifest, Plugin};
 use serde_json::{json, Value};
 
+mod storage;
+pub use storage::Storage;
+
 pub struct Console;
 
 fn shell_error(message: String) -> Error {

@@ -9,3 +9,6 @@ description = "The console: a generic Face that shows any Core's Operations, hea
 [dependencies]
 nuah-kernel = { path = "../nuah-kernel" }
 serde_json = "1.0.154"
+
+[dev-dependencies]
+nuah-adapters = { path = "../nuah-adapters" }

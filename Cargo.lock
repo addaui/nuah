@@ -1195,6 +1195,7 @@ dependencies = [
 name = "nuah-console"
 version = "0.23.0"
 dependencies = [
+ "nuah-adapters",
  "nuah-kernel",
  "serde_json",
 ]

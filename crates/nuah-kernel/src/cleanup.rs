@@ -743,9 +743,8 @@ impl Storage<'_, '_> {
             .items
             .into_iter()
             .map(|d| {
-                let mut b = d.body;
-                b["id"] = json!(d.id);
-                b
+                let b = d.body;
+                json!({"hold": d.id, "on": b["on"], "reason": b["reason"], "by": b["by"], "at": b["at"]})
             })
             .collect())
     }
