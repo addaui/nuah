@@ -32,6 +32,9 @@ pub struct Identity {
     /// refuses an Operation outside it; the product may read the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<serde_json::Value>,
+    /// When a plugin acts as itself: the person whose request made it do so (ADR 0229). Recorded, never a right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<String>,
 }
 
 impl Identity {
@@ -42,7 +45,12 @@ impl Identity {
             roles: roles.iter().map(|r| r.to_string()).collect(),
             via: None,
             limits: None,
+            acting_for: None,
         }
+    }
+    /// A plugin acting as itself: its only Role is its own.
+    pub(crate) fn plugin(id: &str) -> Self {
+        Identity::new(id, id, &[&format!("{PLUGIN_ROLE}{id}")])
     }
     pub fn has_role(&self, r: &str) -> bool {
         self.roles.iter().any(|x| x == r)
@@ -72,6 +80,14 @@ pub trait Auth: Send + Sync {
     /// such names (a single-user one) answers `None`.
     fn find(&self, _db: &dyn DbRead, _name: &str) -> Result<Option<Identity>> {
         Ok(None)
+    }
+    /// The person with this subject as they are now, for work done under their delegation while they are away (ADR 0229). `None`
+    /// when there is no such person any more or their account is disabled. An Adapter that cannot tell refuses, which is the default.
+    fn person(&self, _db: &dyn DbRead, _subject: &str) -> Result<Option<Identity>> {
+        Err(crate::error::Error::unsupported(
+            "looking a person up by subject",
+            self.name(),
+        ))
     }
     /// May an anonymous caller be treated as signed in without a credential (single-user setups)?
     fn implicit(&self) -> Option<Identity> {

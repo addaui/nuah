@@ -460,7 +460,9 @@ pub struct Plan {
 }
 
 /// `serve`: the plugin runs a long-lived service (a Projection, for one). See ADR 0031. `net`: an outbound Operation may use the `net` Port (ADR 0040).
-const CAPABILITIES: [&str; 6] = ["emit", "serve", "net", "shell", "secrets", "inspect"];
+const CAPABILITIES: [&str; 7] = [
+    "emit", "serve", "net", "shell", "secrets", "inspect", "delegate",
+];
 
 /// One grant a plugin asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1689,6 +1691,9 @@ pub(crate) fn implied_ports(m: &Manifest) -> BTreeSet<&'static str> {
     }
     if m.requires.capabilities.iter().any(|c| c == "net") {
         out.insert("net");
+    }
+    if m.requires.capabilities.iter().any(|c| c == "delegate") {
+        out.insert("db");
     }
     if m.requires.capabilities.iter().any(|c| c == "secrets") {
         out.extend(["db", "secrets"]);

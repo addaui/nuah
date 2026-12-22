@@ -574,6 +574,7 @@ fn atomicity(db: &dyn Db) {
             request: "r".into(),
             correlation: None,
             via: None,
+            acting_for: None,
             operation: "o".into(),
             docs: vec![],
             events: vec![],
@@ -634,6 +635,7 @@ fn change_log(db: &dyn Db) {
                 request: format!("r{i}"),
                 correlation: None,
                 via: None,
+                acting_for: None,
                 operation: "op".into(),
                 docs: vec![],
                 events: vec![Event {
@@ -710,6 +712,7 @@ fn concurrent_writers(db: &dyn Db) {
                                 request: format!("r{t}-{i}"),
                                 correlation: None,
                                 via: None,
+                                acting_for: None,
                                 operation: "op".into(),
                                 docs: vec![],
                                 events: vec![],

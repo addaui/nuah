@@ -48,6 +48,8 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct Core {
     pub(crate) inner: Arc<Inner>,
+    /// The plugin whose service holds this handle; none for the program running the Core.
+    pub(crate) service: Option<Arc<str>>,
 }
 
 impl Core {
@@ -349,7 +351,10 @@ impl Core {
             l
         };
         let _ = inner.wake.send(latest);
-        let core = Core { inner };
+        let core = Core {
+            inner,
+            service: None,
+        };
         core.log(Level::Info, "nuah.kernel", "core.started", json!({"profile": core.profile_name(), "contract": core.contract_hash(), "plugins": core.plugin_ids().len()}));
         Ok(core)
     }
@@ -771,7 +776,10 @@ impl Core {
             }
             let settings = self.inner.settings.get(id).cloned().unwrap_or(Value::Null);
             match a.plugin.serve(ServiceContext {
-                core: self.clone(),
+                core: Core {
+                    inner: self.inner.clone(),
+                    service: Some(id.as_str().into()),
+                },
                 settings,
             }) {
                 Ok(Some(svc)) => {
@@ -1589,6 +1597,7 @@ impl Inner {
             roles: vec![],
             via: None,
             limits: None,
+            acting_for: None,
         };
         let mut out = Ok(());
         self.db

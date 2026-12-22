@@ -312,6 +312,7 @@ impl Inner {
             roles: vec![],
             via: None,
             limits: None,
+            acting_for: None,
         };
         let mut delivered = 0usize;
         let mut failure: Option<Error> = None;
@@ -390,6 +391,7 @@ impl Inner {
                     request,
                     correlation: None,
                     via: None,
+                    acting_for: None,
                     operation: format!("listener:{cursor_id}"),
                     docs,
                     events,

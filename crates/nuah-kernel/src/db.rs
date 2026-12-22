@@ -247,6 +247,9 @@ pub struct ChangeRecord {
     /// The API key the call came in through, when it did (ADR 0132). Old records have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// The person whose request made a plugin act as itself (ADR 0229), when `actor` is that plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<String>,
     pub operation: String,
     pub docs: Vec<DocRef>,
     pub events: Vec<Event>,

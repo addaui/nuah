@@ -45,8 +45,8 @@ pub struct CallResponse {
 
 /// What a call came in with, and whether this is that call or one made inside it.
 #[derive(Clone, Copy)]
-struct Credential<'a> {
-    token: &'a str,
+pub(crate) struct Credential<'a> {
+    proof: crate::delegation::Proof<'a>,
     outer: bool,
 }
 
@@ -120,6 +120,7 @@ impl Core {
                 roles: vec![],
                 via: None,
                 limits: None,
+                acting_for: None,
             }
         } else {
             self.authenticate(req.credential.as_deref())?
@@ -130,9 +131,10 @@ impl Core {
         let credential = if decl.public {
             None
         } else {
-            req.credential
-                .as_deref()
-                .map(|token| Credential { token, outer: true })
+            req.credential.as_deref().map(|token| Credential {
+                proof: crate::delegation::Proof::Token(token),
+                outer: true,
+            })
         };
         self.run_call(
             &who,
@@ -165,6 +167,16 @@ impl Core {
         key: Option<&str>,
         correlation: Option<&str>,
     ) -> Result<CallResponse> {
+        if let Some(plugin) = &self.service {
+            // a service holds the Core, not everyone's rights: for a person it needs their delegation (ADR 0229)
+            let own = Identity::plugin(plugin);
+            if (&who.subject, &who.roles) != (&own.subject, &own.roles) {
+                return Err(Error::denied(
+                    "a plugin's service acts as itself or under a person's delegation",
+                ));
+            }
+            self.inner.check_call(plugin, op)?;
+        }
         self.run_call(who, op, input, key, correlation, None)
     }
 
@@ -177,16 +189,16 @@ impl Core {
         op: &str,
         input: Value,
         correlation: Option<&str>,
-        credential: Option<&str>,
+        proof: Option<crate::delegation::Proof>,
     ) -> Result<CallResponse> {
-        let credential = credential.map(|token| Credential {
-            token,
+        let credential = proof.map(|proof| Credential {
+            proof,
             outer: false,
         });
         self.run_call(who, op, input, None, correlation, credential)
     }
 
-    fn run_call(
+    pub(crate) fn run_call(
         &self,
         who: &Identity,
         op: &str,
@@ -301,11 +313,7 @@ impl Core {
             let Some(credential) = credential else {
                 return Ok(who.clone());
             };
-            let fresh = inner
-                .auth
-                .authenticate(read, credential.token, inner.clock.now())?
-                .map(Identity::without_plugin_roles)
-                .ok_or_else(Error::unauthenticated)?;
+            let fresh = inner.prove(read, credential.proof)?;
             if fresh.subject != who.subject || fresh.via != who.via {
                 return Err(Error::unauthenticated());
             }
@@ -398,7 +406,7 @@ impl Core {
                             who,
                             request: &request,
                             correlation,
-                            credential: credential.map(|c| c.token),
+                            credential: credential.map(|c| c.proof),
                         },
                         input,
                     )
@@ -488,7 +496,7 @@ impl Core {
                         w.put("_idem", id, "kernel", body, Expect::Any, now)?;
                     }
                     if !events.is_empty() || !docs.is_empty() {
-                        let seq = w.append_change(ChangeRecord { seq: 0, at: now, actor: who.subject.clone(), request: request.clone(), correlation: correlation.map(String::from), via: who.via.clone(), operation: op.into(), docs: std::mem::take(&mut docs), events: std::mem::take(&mut events) })?;
+                        let seq = w.append_change(ChangeRecord { seq: 0, at: now, actor: who.subject.clone(), request: request.clone(), correlation: correlation.map(String::from), via: who.via.clone(), acting_for: who.acting_for.clone(), operation: op.into(), docs: std::mem::take(&mut docs), events: std::mem::take(&mut events) })?;
                         if seq % 100 == 0 {
                             w.prune_changes(CHANGE_RETENTION)?;
                         }
@@ -554,7 +562,7 @@ fn idem_id(subject: &str, op: &str, key: &str) -> String {
     format!("{:x}", h.finalize())[..32].to_string()
 }
 
-fn hash_value(v: &Value) -> String {
+pub(crate) fn hash_value(v: &Value) -> String {
     let mut h = Sha256::new();
     h.update(serde_json::to_vec(v).unwrap_or_default());
     format!("{:x}", h.finalize())[..32].to_string()

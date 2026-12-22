@@ -16,6 +16,9 @@ impl Auth for Local {
     fn name(&self) -> &str {
         "@nuah/auth-local"
     }
+    fn person(&self, _db: &dyn DbRead, subject: &str) -> Result<Option<Identity>> {
+        Ok((subject == self.0.subject).then(|| self.0.clone()))
+    }
     fn authenticate(
         &self,
         _db: &dyn DbRead,
@@ -72,6 +75,10 @@ impl Open {
 impl Auth for Open {
     fn name(&self) -> &str {
         "@nuah/auth-open"
+    }
+    fn person(&self, _db: &dyn DbRead, subject: &str) -> Result<Option<Identity>> {
+        // the Owner without the console: that needs the admin password each time
+        Ok((subject == OWNER).then(|| self.owner(false)))
     }
     fn authenticate(
         &self,
@@ -271,6 +278,7 @@ fn identity_of(subject: &str, body: &Value) -> Identity {
             .unwrap_or_default(),
         via: None,
         limits: None,
+        acting_for: None,
     }
 }
 
@@ -279,6 +287,12 @@ struct Password;
 impl Auth for Password {
     fn name(&self) -> &str {
         "@nuah/auth-password"
+    }
+    fn person(&self, db: &dyn DbRead, subject: &str) -> Result<Option<Identity>> {
+        Ok(db
+            .get(ACCOUNTS, subject)?
+            .filter(|a| !a.deleted && a.body["disabled"] != true)
+            .map(|a| identity_of(subject, &a.body)))
     }
     fn authenticate(
         &self,

@@ -38,6 +38,7 @@ fn fill(db: &dyn Db) {
                 request: format!("r{i}"),
                 correlation: None,
                 via: None,
+                acting_for: None,
                 operation: "op".into(),
                 docs: vec![DocRef {
                     collection: "c".into(),
@@ -127,6 +128,7 @@ fn data_goes_round_between_adapters_unchanged() {
             request: "r".into(),
             correlation: None,
             via: None,
+            acting_for: None,
             operation: "o".into(),
             docs: vec![],
             events: vec![],

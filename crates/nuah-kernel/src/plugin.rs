@@ -160,6 +160,7 @@ impl Bindings {
 
 /// What a service gets when the Core starts it: the Link (a `Core` handle) and its own Settings.
 pub struct ServiceContext {
+    /// The Core as this plugin may use it: calls that carry a credential, calls as the plugin itself, and calls under a delegation.
     pub core: crate::core::Core,
     pub settings: Value,
 }
@@ -973,7 +974,7 @@ pub struct Outbound<'a> {
     pub(crate) request: &'a str,
     pub(crate) correlation: Option<&'a str>,
     /// What the person signed in with, so work that takes long can see that they still may.
-    pub(crate) credential: Option<&'a str>,
+    pub(crate) credential: Option<crate::delegation::Proof<'a>>,
 }
 
 /// What the program running the Core offers to plugins ([ADR 0041]): the state of the identity file and the
@@ -1049,13 +1050,15 @@ impl<'a> Outbound<'a> {
     /// must make after checking something a person cannot be trusted to (a file it just fetched). Needs the capability `call`.
     pub fn call_as_self(&self, op: &str, input: Value) -> Result<Value> {
         self.core.inner.check_call(&self.plugin, op)?;
-        let me = crate::ports::Identity::new(
-            &self.plugin,
-            &self.plugin,
-            &[&format!("{}{}", crate::ports::PLUGIN_ROLE, self.plugin)],
-        );
+        let mut me = crate::ports::Identity::plugin(&self.plugin);
+        // who set this off stays on the record, through further plugins too
+        me.acting_for = self
+            .who
+            .acting_for
+            .clone()
+            .or_else(|| Some(self.who.subject.clone()));
         self.core
-            .call_as_with(&me, op, input, None, self.correlation)
+            .run_call(&me, op, input, None, self.correlation, None)
             .map(|r| r.output)
     }
     /// The font data of every enabled font plugin: what an outbound Operation that stores fonts may fetch (ADR 0090).
@@ -1084,10 +1087,8 @@ impl<'a> Outbound<'a> {
         let id = format!("{}\u{1f}{}\u{1f}{}", self.plugin, self.who.subject, name);
         let mut found = None;
         self.core.inner.db.read(&mut |r| {
-            if let Some(c) = self.credential {
-                let now = self.core.inner.clock.now();
-                let still = self.core.inner.auth.authenticate(r, c, now)?;
-                if still.is_none_or(|i| i.subject != self.who.subject) {
+            if let Some(proof) = self.credential {
+                if self.core.inner.prove(r, proof)?.subject != self.who.subject {
                     return Err(Error::unauthenticated());
                 }
             }
@@ -1121,7 +1122,11 @@ impl<'a> Outbound<'a> {
         self.core.inner.check_call(&self.plugin, op)?;
         let (core, who) = (self.core.clone(), self.who.clone());
         let (op, correlation) = (op.to_string(), self.correlation.map(str::to_string));
-        let credential = self.credential.map(str::to_string);
+        use crate::delegation::Proof;
+        let credential = self.credential.map(|p| match p {
+            Proof::Token(t) => (true, t.to_string()),
+            Proof::Delegation(d) => (false, d.to_string()),
+        });
         // the new thread goes on counting where this one is, so a plugin cannot call itself without end this way
         let depth = crate::pipeline::DEPTH.with(|d| d.get());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1135,7 +1140,10 @@ impl<'a> Outbound<'a> {
                         &op,
                         input,
                         correlation.as_deref(),
-                        credential.as_deref(),
+                        credential.as_ref().map(|(token, text)| match token {
+                            true => Proof::Token(text),
+                            false => Proof::Delegation(text),
+                        }),
                     )
                     .map(|r| r.output);
                 let _ = tx.send(r);

@@ -6,6 +6,7 @@
 pub mod contract;
 pub mod core;
 pub mod db;
+pub mod delegation;
 pub mod describe;
 pub mod error;
 pub mod inspection;
@@ -26,6 +27,7 @@ pub mod upgrade;
 
 pub use crate::core::{Core, Services};
 pub use crate::db::*;
+pub use crate::delegation::{Delegation, NewDelegation};
 pub use crate::error::{Category, Error, Result};
 pub use crate::manifest::*;
 pub use crate::pipeline::{CallRequest, CallResponse};
