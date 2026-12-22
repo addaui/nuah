@@ -4,6 +4,7 @@
 //! Documentation lives at <https://docs.addaui.com/nuah/>; start with the Architecture overview.
 
 pub mod agreement;
+pub mod budget;
 pub mod change;
 pub mod cleanup;
 pub mod contract;
@@ -21,6 +22,7 @@ pub mod plugin;
 pub mod ports;
 pub mod protection;
 pub mod pulse;
+pub mod quota;
 pub mod references;
 pub mod rehearsal;
 pub mod resolver;
@@ -37,6 +39,7 @@ pub use crate::agreement::{
     check_cases, BoundImport, Contract, ContractCase, ContractOperation, Implements, Import,
     Maturity, Provider,
 };
+pub use crate::budget::{Budget, OperationLimits, WorkLimits};
 pub use crate::change::{
     compare_profiles, go_back, Approval, ChangeImpact, ChangePolicy, Difference, GrantChange,
     Recoverable, RecoveryNote,
@@ -59,6 +62,7 @@ pub use crate::plugin::*;
 pub use crate::ports::*;
 pub use crate::protection::{Protection, Protections, Suspended};
 pub use crate::pulse::{PulseBatch, PulseEvent, PulseSignal};
+pub use crate::quota::{Limit, Most, SettingOr};
 pub use crate::references::{
     Coverage, Extracts, Information, Lifecycle, RefDecl, RefKind, Reference,
 };

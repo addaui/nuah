@@ -510,6 +510,7 @@ impl<'a> Tx<'a> {
     }
 
     fn may_read(&self, collection: &str) -> Result<()> {
+        crate::budget::check()?;
         if self.plugin.is_empty() {
             return Ok(());
         }
@@ -528,6 +529,7 @@ impl<'a> Tx<'a> {
         }
     }
     fn may_write(&self, collection: &str) -> Result<()> {
+        crate::budget::check()?;
         let ok = self
             .inner
             .manifest(&self.plugin)
@@ -756,6 +758,19 @@ impl<'a> Tx<'a> {
             }
             body[SUBJECT] = Value::String(s.clone());
         }
+        let limits = self.inner.information(collection).map(|(_, i)| &i.limits);
+        if let Some(limits) = limits.filter(|l| !l.is_empty()) {
+            let before = self.rd().get(collection, id)?.filter(|d| !d.deleted);
+            crate::quota::check(
+                self.rd(),
+                collection,
+                limits,
+                before.as_ref().map(|d| &d.body),
+                &body,
+                subject.as_ref().map(|_| SUBJECT),
+                self.inner.settings.get(&owner),
+            )?;
+        }
         let doc = self.wr()?.put(collection, id, &owner, body, expect, now)?;
         if let Some(refs) = points_at {
             crate::references::set(self.wr()?, collection, id, &refs, now)?;
@@ -971,6 +986,7 @@ impl<'a> Tx<'a> {
         if decl.kind == OpKind::Outbound {
             return Err(Error::internal("an outbound Operation holds no transaction, so it cannot be called from inside one"));
         }
+        crate::budget::spend()?;
         let caller = std::mem::replace(&mut self.plugin, String::new());
         let data = std::mem::take(&mut self.provide_data);
         self.depth += 1;
@@ -1266,11 +1282,13 @@ impl<'a> Outbound<'a> {
         });
         // the new thread goes on counting where this one is, so a plugin cannot call itself without end this way
         let depth = crate::pipeline::DEPTH.with(|d| d.get());
+        let budget = crate::budget::current();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("nuah-call-within".into())
             .spawn(move || {
                 crate::pipeline::DEPTH.with(|d| d.set(depth));
+                let _budget = crate::budget::go_on(budget);
                 let r = core
                     .call_nested(
                         &who,

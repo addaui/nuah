@@ -208,6 +208,13 @@ impl Core {
         credential: Option<Credential>,
     ) -> Result<CallResponse> {
         let _running = InFlight::enter(&self.inner);
+        crate::budget::spend()?;
+        let kind = self.inner.op_decl(op).map(|d| d.kind);
+        let whole = &self.inner.plan.limits;
+        let _whole = crate::budget::open(match kind {
+            Some(OpKind::Outbound) => whole.outbound,
+            _ => whole.transaction,
+        });
         let started = std::time::Instant::now();
         let start_ms = self.inner.clock.now();
         let mut request = String::new();
@@ -343,7 +350,9 @@ impl Core {
                         provide_data: Value::Null,
                         system: false,
                     };
-                    out = Some(guarded(|| inner.execute(&mut tx, op, input.clone()))?);
+                    let answer = guarded(|| inner.execute(&mut tx, op, input.clone()))?;
+                    crate::budget::check()?;
+                    out = Some(answer);
                     Ok(())
                 })?;
                 Ok(CallResponse {
@@ -400,6 +409,7 @@ impl Core {
                 }
                 DEPTH.with(|d| d.set(d.get() + 1));
                 Self::record_execution_stage(inner, &request, op, "handler_attempt", &owner);
+                let _own = crate::budget::open(decl.limits.budget());
                 let out = guarded(|| {
                     f(
                         &mut Outbound {
@@ -423,6 +433,7 @@ impl Core {
                         ))
                     })?;
                 }
+                inner.check_size(decl, &out)?;
                 Ok(CallResponse {
                     output: out,
                     replayed: false,
@@ -492,6 +503,7 @@ impl Core {
                         signals = std::mem::take(&mut tx.signals);
                         out
                     };
+                    crate::budget::check()?;
                     if let Some(id) = &idem_id {
                         let body = json!({"input": input_hash, "contract": retry_contract, "via": who.via,
                             "targets": evidence.targets, "output": output, "expires_at": now + IDEMPOTENCY_TTL_MS});
@@ -730,6 +742,7 @@ impl Inner {
             .get(op)
             .ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
         let decl = &self.plan.active[owner].manifest.operations[op];
+        let _own = crate::budget::open(decl.limits.budget());
         let mut input = if input.is_null() { json!({}) } else { input };
         self.run_before(tx, op, decl, &mut input, evidence)?;
 
@@ -793,7 +806,15 @@ impl Inner {
         if let Some(a) = &decl.affordances {
             self.add_can(tx, a, &mut output)?;
         }
+        self.check_size(decl, &output)?;
+        // finished too late is not finished
+        crate::budget::check()?;
         Ok(output)
+    }
+
+    fn check_size(&self, decl: &OperationDecl, out: &Value) -> Result<()> {
+        let whole = self.plan.limits.output_bytes;
+        crate::budget::check_size(out, decl.limits.output_bytes.unwrap_or(whole).min(whole))
     }
 
     fn add_can(&self, tx: &Tx, a: &Affordances, out: &mut Value) -> Result<()> {

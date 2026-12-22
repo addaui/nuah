@@ -118,6 +118,8 @@ pub struct Information {
     pub expires: Option<String>,
     /// A document is kept at least this many days after its last change.
     pub keep_days: Option<u64>,
+    /// How many documents may be in one state ([`Limit`](crate::quota::Limit)), from `x-most`.
+    pub limits: Vec<crate::quota::Limit>,
 }
 
 impl Information {
@@ -158,6 +160,8 @@ impl Information {
         if let Some(v) = word("x-keep-days") {
             out.keep_days = Some(v.as_u64().ok_or("`x-keep-days` is a whole number")?);
         }
+        // the Resolver reports a mistake here under its own name
+        out.limits = crate::quota::of(schema).unwrap_or_default();
         if out.lifecycle == Some(Lifecycle::Temporary) && out.expires.is_none() {
             return Err("a temporary Collection says when with `x-expires`".into());
         }

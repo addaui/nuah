@@ -167,12 +167,42 @@ pub fn previews() -> Store {
     }
 }
 
+/// Starts one plugin on `db` with settings.
+pub fn start_with(
+    db: &Arc<dyn Db>,
+    clock: &Arc<FixedClock>,
+    plugin: Arc<dyn Plugin>,
+    settings: Option<Value>,
+) -> std::result::Result<Core, Vec<Problem>> {
+    let id = plugin.manifest().id;
+    start_profile(db, clock, vec![plugin], |p| {
+        if let Some(s) = settings {
+            p.settings.insert(id, s);
+        }
+    })
+}
+
 /// Starts plugins on `db`.
 pub fn start_on(
     db: &Arc<dyn Db>,
     clock: &Arc<FixedClock>,
     plugins: Vec<Arc<dyn Plugin>>,
     grants: &[(&str, &[&str])],
+) -> std::result::Result<Core, Vec<Problem>> {
+    start_profile(db, clock, plugins, |p| {
+        for (id, g) in grants {
+            p.grants
+                .insert(id.to_string(), g.iter().map(|x| x.to_string()).collect());
+        }
+    })
+}
+
+/// Starts plugins on `db` with a Profile the test finishes.
+pub fn start_profile(
+    db: &Arc<dyn Db>,
+    clock: &Arc<FixedClock>,
+    plugins: Vec<Arc<dyn Plugin>>,
+    finish: impl FnOnce(&mut Profile),
 ) -> std::result::Result<Core, Vec<Problem>> {
     let seen = Default::default();
     let mut cat = super::catalog(clock, &seen);
@@ -189,10 +219,7 @@ pub fn start_on(
         cat.0.push(p);
     }
     let mut p = super::profile(&on.iter().map(String::as_str).collect::<Vec<_>>());
-    for (id, g) in grants {
-        p.grants
-            .insert(id.to_string(), g.iter().map(|x| x.to_string()).collect());
-    }
+    finish(&mut p);
     Core::start(&Distribution {
         name: "test".into(),
         catalog: cat,

@@ -55,6 +55,8 @@ pub struct Profile {
     pub protections: crate::protection::Protections,
     /// Who approves a change, and what the Host may do by itself when one does not start.
     pub changes: crate::change::ChangePolicy,
+    /// The most time and work one call may take.
+    pub limits: crate::budget::WorkLimits,
 }
 
 /// One plugin's part of the file.
@@ -103,6 +105,8 @@ struct ProfileFile {
     protections: crate::protection::Protections,
     #[serde(skip_serializing_if = "crate::change::ChangePolicy::is_default")]
     changes: crate::change::ChangePolicy,
+    #[serde(skip_serializing_if = "crate::budget::WorkLimits::is_default")]
+    limits: crate::budget::WorkLimits,
 }
 
 impl From<ProfileFile> for Profile {
@@ -133,6 +137,7 @@ impl From<ProfileFile> for Profile {
             accepted_risks: f.accepted_risks,
             protections: f.protections,
             changes: f.changes,
+            limits: f.limits,
         }
     }
 }
@@ -170,6 +175,7 @@ impl From<Profile> for ProfileFile {
             accepted_risks: p.accepted_risks,
             protections: p.protections,
             changes: p.changes,
+            limits: p.limits,
         }
     }
 }
@@ -474,6 +480,7 @@ pub struct Plan {
     pub settings: BTreeMap<String, Value>,
     pub grants: BTreeMap<String, Vec<String>>,
     pub telemetry: crate::telemetry::TelemetrySettings,
+    pub limits: crate::budget::WorkLimits,
     pub hash: String,
 }
 
@@ -721,6 +728,7 @@ fn resolve_declarations(
         ps.push(problem("bad_telemetry", &[], m));
     }
     plan.telemetry = p.telemetry.clone();
+    plan.limits = p.limits.clone();
 
     let mut catalog = BTreeMap::new();
     for m in manifests {
@@ -830,6 +838,9 @@ fn resolve_declarations(
                 };
                 if let Some(e) = wrong {
                     ps.push(problem("bad_reference", &[id], format!("{id}: {c}: {e}")));
+                }
+                if let Err(e) = crate::quota::of(&file.collections[&c]) {
+                    ps.push(problem("bad_limit", &[id], format!("{id}: {c}: {e}")));
                 }
             }
         }
@@ -1021,6 +1032,13 @@ fn resolve_declarations(
             }
         }
         for (op, d) in &m.operations {
+            if d.limits.empty() {
+                ps.push(problem(
+                    "bad_limit",
+                    &[id],
+                    format!("{op} may use nothing at all"),
+                ));
+            }
             for (stage, a) in &d.hooks {
                 if let Some(target) = d.resource.as_ref().filter(|r| a.writes.contains(&r.id)) {
                     ps.push(problem("hook_protected_field", &[id], format!("{op} lets hooks change {} at stage {stage:?}; the field that names the target of an Operation may only be read", target.id)));
@@ -1394,6 +1412,13 @@ fn resolve_declarations(
     }
 
     crate::protection::check(&p.protections, &mut ps);
+    if p.limits.empty() {
+        ps.push(problem(
+            "bad_limit",
+            &[],
+            "the profile's limits leave no room for any work".into(),
+        ));
+    }
 
     // 5. ports
     let mut fillers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();

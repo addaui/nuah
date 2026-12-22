@@ -381,6 +381,7 @@ impl Inner {
         let mut failure: Option<Error> = None;
         let mut committed: Option<u64> = None;
         let mut signals: Vec<Event> = vec![];
+        let _whole = crate::budget::open(self.plan.limits.transaction);
         let write = self.db.write(&mut |w| {
             delivered = 0;
             failure = None;
@@ -425,7 +426,7 @@ impl Inner {
                             member,
                         };
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            f(&mut tx, &d)
+                            f(&mut tx, &d).and_then(|_| crate::budget::check())
                         }));
                         match r {
                             Ok(Ok(())) => delivered += 1,

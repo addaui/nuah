@@ -394,6 +394,9 @@ pub struct OperationDecl {
     /// What it does to the world (ADR 0240). Absent means unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<crate::declaration::Effects>,
+    /// The time, calls and size of answer it needs at most; the Profile's `limits` hold beside it.
+    #[serde(skip_serializing_if = "crate::budget::OperationLimits::is_none")]
+    pub limits: crate::budget::OperationLimits,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

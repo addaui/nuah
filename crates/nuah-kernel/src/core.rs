@@ -270,6 +270,7 @@ impl Core {
         } else {
             Arc::new(crate::standins::NoNet)
         };
+        let net: Arc<dyn Net> = Arc::new(crate::budget::Timed(net));
         let vault: Arc<dyn Secrets> = if plan.ports.contains_key("secrets") {
             take!("secrets", Secrets)
         } else {

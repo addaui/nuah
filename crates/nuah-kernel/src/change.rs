@@ -257,6 +257,7 @@ pub fn compare_profiles(
         "accepted_risks",
         "telemetry",
         "changes",
+        "limits",
         "name",
     ] {
         let (b, a) = (&b[choice], &a[choice]);
