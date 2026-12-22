@@ -1159,6 +1159,7 @@ dependencies = [
  "rand_core 0.6.4",
  "rusqlite",
  "rustls",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio-postgres-rustls",

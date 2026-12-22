@@ -316,6 +316,26 @@ impl Ledger {
         out
     }
 
+    pub fn rehearsal(&self) -> Result<Option<crate::restore::Rehearsal>, String> {
+        read(&self.dir.join("rehearsal.json"))
+    }
+    pub fn keep_rehearsal(&self, r: &crate::restore::Rehearsal) -> Result<(), String> {
+        self.make()?;
+        write_private(
+            &self.dir.join("rehearsal.json"),
+            &serde_json::to_string(r).unwrap_or_default(),
+        )
+    }
+    /// A new folder only the owner can open, for a copy of the database.
+    pub fn place_for_a_copy(&self) -> Result<PathBuf, String> {
+        self.make()?;
+        let d = self.dir.join(format!("copy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&d).map_err(|e| format!("could not make {}: {e}", d.display()))?;
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        Ok(d)
+    }
+
     pub fn last_good(&self) -> Result<Option<LastGood>, String> {
         read(&self.dir.join("last-good.json"))
     }

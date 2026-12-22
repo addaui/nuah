@@ -25,4 +25,4 @@ pub use policy::{PolicyAllowAll, PolicyRoles};
 pub use secrets::SecretsFile;
 pub use sqlite::SqliteDb;
 pub use std_ports::*;
-pub use transfer::{export, import};
+pub use transfer::{export, import, verify};

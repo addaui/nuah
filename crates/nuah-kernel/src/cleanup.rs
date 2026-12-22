@@ -139,9 +139,15 @@ fn meta(r: &dyn DbRead, key: &str) -> Result<Option<Value>> {
 }
 /// Every stored Collection and the plugin that owns it.
 fn collections(r: &dyn DbRead) -> Result<Vec<Named>> {
-    const PREFIX: &str = "collection:";
+    Ok(meta_with(r, "collection:")?
+        .into_iter()
+        .map(|(c, b)| (c, b["owner"].as_str().unwrap_or("").into()))
+        .collect())
+}
+/// What the kernel keeps under names that start with `prefix`: the rest of the name, and the value.
+pub(crate) fn meta_with(r: &dyn DbRead, prefix: &str) -> Result<Vec<(String, Value)>> {
     let mut out = vec![];
-    let mut after = PREFIX.to_string();
+    let mut after = prefix.to_string();
     loop {
         let batch = r.scan("_meta", &after, 200)?;
         let Some(last) = batch.last() else {
@@ -150,10 +156,10 @@ fn collections(r: &dyn DbRead) -> Result<Vec<Named>> {
         after = last.id.clone();
         let mut past = last.collection != "_meta";
         for d in batch {
-            match d.id.strip_prefix(PREFIX) {
+            match d.id.strip_prefix(prefix) {
                 Some(c) if d.collection == "_meta" => {
                     if !d.deleted {
-                        out.push((c.into(), d.body["owner"].as_str().unwrap_or("").into()));
+                        out.push((c.into(), d.body));
                     }
                 }
                 _ => past = true,

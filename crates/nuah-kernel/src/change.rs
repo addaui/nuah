@@ -23,6 +23,10 @@ pub struct ChangePolicy {
     pub ready_within_secs: u32,
     /// Which new versions of the program start without a review.
     pub releases: crate::lock::Releases,
+    /// A change that puts stored data at risk needs a backup that was tried out, and passed, no more than this many days ago. Left out: such
+    /// a change only shows what is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rehearsed_within_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +46,7 @@ impl Default for ChangePolicy {
             recovery_attempts: 1,
             ready_within_secs: 30,
             releases: Default::default(),
+            rehearsed_within_days: None,
         }
     }
 }
@@ -127,6 +132,13 @@ impl ChangeImpact {
             && self.switched_off.is_empty()
             && self.grants.is_empty()
             && self.differences.is_empty()
+    }
+    /// Would going back need a backup, because stored data may be changed in a way the earlier choices cannot read?
+    pub fn puts_data_at_risk(&self) -> bool {
+        self.recovery.iter().any(|n| {
+            matches!(n.of, "schema" | "information")
+                && !matches!(n.is, Recoverable::Reversible | Recoverable::NotAffected)
+        })
     }
     /// Does the candidate let anyone or anything do more? What a person must decide and no automatic step may.
     pub fn widens_authority(&self) -> bool {

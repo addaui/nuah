@@ -22,6 +22,7 @@ pub mod ports;
 pub mod protection;
 pub mod pulse;
 pub mod references;
+pub mod rehearsal;
 pub mod resolver;
 pub mod schema;
 pub mod setup;

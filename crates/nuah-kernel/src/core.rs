@@ -93,12 +93,65 @@ impl Core {
         dist: &Distribution,
         watch: Option<crate::upgrade::OnUpgrade>,
     ) -> std::result::Result<Core, Vec<Problem>> {
+        Core::start_with(dist, watch, None)
+    }
+
+    /// Start on `copy` instead of the instance's own database, to see whether a backup can be run (ADMIN-04). The instance's database is
+    /// not opened, nothing is reported to its telemetry, and no service is started: that is the caller's to leave alone.
+    pub fn rehearse(
+        dist: &Distribution,
+        copy: Arc<dyn Db>,
+    ) -> std::result::Result<Core, Vec<Problem>> {
+        Core::start_with(dist, None, Some(copy))
+    }
+    /// Whether the secrets people stored open with the key this instance has.
+    pub fn stored_secrets(&self) -> Result<crate::rehearsal::Finding> {
+        crate::rehearsal::secrets(&self.inner)
+    }
+
+    /// The instance's database as it is, with nothing brought up to date or written: for the Host, to back it up or to fill it.
+    pub fn database(dist: &Distribution) -> std::result::Result<Arc<dyn Db>, Vec<Problem>> {
+        let (problems, plan) = resolve(dist);
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let none = |message: String| {
+            vec![Problem {
+                code: "no_database".into(),
+                plugins: vec![],
+                message,
+                details: Default::default(),
+            }]
+        };
+        let Some(adapter) = plan.ports.get("db") else {
+            return Err(none("this instance has no database".into()));
+        };
+        let settings = plan.settings.get(adapter).cloned();
+        match plan.active[adapter]
+            .plugin
+            .fill(&settings.unwrap_or_else(|| json!({})))
+        {
+            Ok(Some(PortImpl::Db(db))) => Ok(db),
+            Ok(_) => Err(none(format!("{adapter} gives no database"))),
+            Err(e) => Err(none(format!("{adapter} could not open: {}", e.message))),
+        }
+    }
+
+    fn start_with(
+        dist: &Distribution,
+        watch: Option<crate::upgrade::OnUpgrade>,
+        copy: Option<Arc<dyn Db>>,
+    ) -> std::result::Result<Core, Vec<Problem>> {
         let (mut problems, plan) = resolve(dist);
         if !problems.is_empty() {
             return Err(problems);
         }
         let mut ports: BTreeMap<&str, PortImpl> = BTreeMap::new();
         for (port, adapter) in &plan.ports {
+            if let (Some(db), "db") = (&copy, port.as_str()) {
+                ports.insert("db", PortImpl::Db(db.clone()));
+                continue;
+            }
             let ap = &plan.active[adapter];
             let settings = plan
                 .settings
@@ -130,7 +183,7 @@ impl Core {
             Vec<Arc<dyn MetricAdapter>>,
             Vec<Arc<dyn HeartbeatAdapter>>,
         ) = (vec![], vec![], vec![], vec![]);
-        for (port, adapters) in &plan.many {
+        for (port, adapters) in plan.many.iter().filter(|_| copy.is_none()) {
             for adapter in adapters {
                 let ap = &plan.active[adapter];
                 let settings = plan

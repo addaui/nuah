@@ -100,6 +100,9 @@ struct Plan {
     /// What was installed instead of what was reviewed, for `accept_release`.
     accepts: Vec<Problem>,
     impact: Value,
+    /// The last tried backup, when there is one.
+    #[serde(default)]
+    rehearsal: Value,
     widens_authority: bool,
     rule: Approval,
     approved: Option<Approved>,
@@ -112,7 +115,7 @@ impl Plan {
             "format": 1, "plan": self.plan, "state": if self.approved.is_some() { "approved" } else { "proposed" }, "ready": self.problems.is_empty(),
             "change": self.change, "why": self.why, "base": self.base, "at": self.at, "expires": self.at + PLAN_LASTS, "initiator": self.initiator,
             "approval": {"rule": self.rule, "by": self.approved}, "recovered_from": self.recovered_from, "problems": self.problems, "accepts": self.accepts,
-            "impact": self.impact, "widens_authority": self.widens_authority,
+            "impact": self.impact, "rehearsal": self.rehearsal, "widens_authority": self.widens_authority,
             "activation": {"mode": "restart", "availability": "The instance stops answering while it restarts. Work under way is stopped."},
         })
     }
@@ -213,6 +216,10 @@ impl ProfileStore {
     }
 
     /// Plugins that name a publisher this product does not approve for their scope. No plan accepts those.
+    /// One name for the program and plugins that are installed now.
+    pub(crate) fn program_now(&self) -> String {
+        digest(&(self.catalog.descriptors().manifests, &self.program.facts))
+    }
     fn unapproved(&self) -> Vec<Problem> {
         let mut out = vec![];
         for m in self.catalog.descriptors().manifests {
@@ -318,7 +325,7 @@ impl ProfileStore {
             }
             (None, _) => self.relock(&Profile::default(), kept.as_ref()),
         };
-        let installed = digest(&(self.catalog.descriptors().manifests, &self.program.facts));
+        let installed = self.program_now();
         Ok(Now {
             base: Base {
                 revision,
@@ -443,6 +450,22 @@ impl ProfileStore {
             self.relock(&candidate, Some(&now_is.lock))
         };
         problems.extend(self.unapproved());
+        // another version of the program may bring stored data up to date; what is planned to get out of trouble waits for no rehearsal
+        let at_risk = impact.puts_data_at_risk() || matches!(change, Change::AcceptRelease);
+        let (rehearsal, proved) = self.rehearsal(policy.rehearsed_within_days);
+        if let (Some(days), true, false, None) = (
+            policy.rehearsed_within_days,
+            at_risk,
+            proved,
+            recovered_from,
+        ) {
+            problems.push(Problem {
+                code: "restore_not_proved".into(),
+                plugins: vec![],
+                message: format!("This change puts stored data at risk, and this instance asks for a backup that was tried out with this program in the last {days} days. Make one with `backup` and try it out with `rehearse`."),
+                details: Value::Null,
+            });
+        }
         // the same change to the same base has the same name, whoever asks and from wherever
         let id = digest(&(
             self.ledger.key(false).map_err(Error::internal)?,
@@ -461,6 +484,7 @@ impl ProfileStore {
             base: now_is.base.clone(),
             widens_authority: impact.widens_authority() || !accepts.is_empty(),
             impact: json!(impact),
+            rehearsal: rehearsal.map_or(Value::Null, |r| json!({"at": r.at, "taken_at": r.backup.taken_at, "passed": r.passed, "still_holds": proved, "results": r.results})),
             candidate,
             lock,
             initiator: who.clone(),
@@ -982,6 +1006,7 @@ impl ProfileStore {
             "plans": self.ledger.plans().iter().filter_map(|id| self.ledger.plan::<Plan>(id).ok().flatten()).map(|p| json!({"plan": p.plan, "change": p.change, "initiator": p.initiator, "at": p.at, "approved": p.approved, "out_of_date": p.base.moved(&now_is.base)})).collect::<Vec<_>>(),
             "last_good": self.last_good_revision(),
             "recovery": profile.changes,
+            "rehearsal": self.rehearsal(profile.changes.rehearsed_within_days).0.map(|r| json!({"at": r.at, "taken_at": r.backup.taken_at, "passed": r.passed, "results": r.results})),
         }))
     }
 

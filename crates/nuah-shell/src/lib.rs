@@ -12,6 +12,7 @@
 //!   <product> setup --profile profile.json         change a Profile with the product's bootstrap
 //!   <product> status | history                     what was chosen, what it resolves to, what is seen; the saved revisions
 //!   <product> plan | propose | approve | apply     change the configuration ([`admin`])
+//!   <product> backup | rehearse | restore <file>    copy the database out, try the copy out, put it into an empty database ([`restore`])
 //!   <product> recover --yes                        go back to the last revision that worked
 //!
 //! [ADR 0031]: https://docs.addaui.com/nuah/adr/0031-products-add-to-nuah-and-never-edit-it-ports-declare-cardinality-projections-are-plugins/
@@ -20,6 +21,7 @@ pub mod admin;
 pub mod change;
 pub mod edit;
 pub mod ledger;
+pub mod restore;
 pub mod setup;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};

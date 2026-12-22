@@ -7,6 +7,7 @@
 //!   approve  <plan>
 //!   apply    <plan>, or the same as plan; `--yes` approves it on the spot
 //!   recover  [--to <n>] --yes
+//!   backup <file>, rehearse <file>, restore <file> --yes [--incomplete]
 //!   status, history [--from <n> --to <n>]
 //!
 //! Exit codes: 0 done, 1 failed, 2 wrong use, 3 a person has to approve it first, 4 out of date, 5 the choices have problems.
@@ -97,6 +98,30 @@ pub enum Admin {
         #[command(flatten)]
         at: At,
     },
+    /// Write everything in the database to a new file. It holds what people wrote: keep it private.
+    Backup {
+        to: PathBuf,
+        #[command(flatten)]
+        at: At,
+    },
+    /// Try a backup out in a copy of its own, and remember what came of it.
+    Rehearse {
+        from: PathBuf,
+        #[command(flatten)]
+        at: At,
+    },
+    /// Put a backup into the instance's database, which must be empty. Stop the instance first.
+    Restore {
+        from: PathBuf,
+        /// Go on when something in the backup is missing or does not fit.
+        #[arg(long)]
+        incomplete: bool,
+        /// Approve it now.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        at: At,
+    },
     /// What was chosen, what it resolves to and what is seen.
     Status {
         #[command(flatten)]
@@ -121,6 +146,9 @@ impl Admin {
             | Admin::Approve { at, .. }
             | Admin::Apply { at, .. }
             | Admin::Recover { at, .. }
+            | Admin::Backup { at, .. }
+            | Admin::Rehearse { at, .. }
+            | Admin::Restore { at, .. }
             | Admin::Status { at }
             | Admin::History { at, .. } => at,
         }
@@ -210,6 +238,20 @@ pub fn run(store: &ProfileStore, cmd: Admin) -> (Value, i32) {
                     yes,
                 )
             }),
+        Admin::Backup { to, .. } => store.back_up(&to).map(|v| (v, 0)),
+        Admin::Rehearse { from, .. } => store.rehearse_restore(&from).map(|v| {
+            let code = if v["passed"] == true { 0 } else { FAILED };
+            (v, code)
+        }),
+        Admin::Restore {
+            from,
+            incomplete,
+            yes,
+            ..
+        } => store.restore_from(&from, yes, incomplete).map(|v| {
+            let code = if yes { 0 } else { NEEDS_APPROVAL };
+            (v, code)
+        }),
         Admin::Status { .. } => store.status_now().map(|v| (v, 0)).map_err(Error::internal),
         Admin::History { from, to, .. } => store
             .history_now(&json!({"from": from, "to": to}))
@@ -219,7 +261,7 @@ pub fn run(store: &ProfileStore, cmd: Admin) -> (Value, i32) {
         let code = match (e.reason.as_deref(), e.category) {
             (Some("change.needs_approval" | "change.same_person"), _) => NEEDS_APPROVAL,
             (Some("change.stale"), _) => OUT_OF_DATE,
-            (Some("change.problems"), _) => PROBLEMS,
+            (Some("change.problems" | "restore.incomplete"), _) => PROBLEMS,
             (_, Category::Invalid) => WRONG_USE,
             _ => FAILED,
         };
