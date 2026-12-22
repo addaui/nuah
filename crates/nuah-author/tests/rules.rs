@@ -718,7 +718,7 @@ impl Plugin for People {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({"id": "@test/people", "version": "1.0.0", "namespaces": ["people"],
             "operations": {"people.standing": {"kind": "query", "input": {"type": "object", "additionalProperties": false, "required": ["days"], "properties": {"days": {"type": "integer", "format": "int32"}}},
-                "output": {"type": "object", "required": ["good"], "properties": {"good": {"type": "boolean"}}}}}})).unwrap()
+                "output": {"type": "object", "required": ["good"], "properties": {"good": {"type": ["boolean", "string"]}}}}}})).unwrap()
     }
     fn bind(&self, b: &mut Bindings) {
         b.op("people.standing", |tx, i| {
