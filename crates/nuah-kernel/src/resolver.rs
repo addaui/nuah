@@ -57,6 +57,10 @@ pub struct Profile {
     pub changes: crate::change::ChangePolicy,
     /// The most time and work one call may take.
     pub limits: crate::budget::WorkLimits,
+    /// Extension point -> what the operator says about it.
+    pub points: BTreeMap<String, crate::points::PointChoice>,
+    /// Operation -> the plugins whose Hooks change the same field of it, in the order they run (ADR 0340).
+    pub hook_order: BTreeMap<String, Vec<String>>,
 }
 
 /// One plugin's part of the file.
@@ -107,6 +111,16 @@ struct ProfileFile {
     changes: crate::change::ChangePolicy,
     #[serde(skip_serializing_if = "crate::budget::WorkLimits::is_default")]
     limits: crate::budget::WorkLimits,
+    #[serde(
+        deserialize_with = "crate::strict_json::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    points: BTreeMap<String, crate::points::PointChoice>,
+    #[serde(
+        deserialize_with = "crate::strict_json::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    hook_order: BTreeMap<String, Vec<String>>,
 }
 
 impl From<ProfileFile> for Profile {
@@ -138,6 +152,8 @@ impl From<ProfileFile> for Profile {
             protections: f.protections,
             changes: f.changes,
             limits: f.limits,
+            points: f.points,
+            hook_order: f.hook_order,
         }
     }
 }
@@ -176,6 +192,8 @@ impl From<Profile> for ProfileFile {
             protections: p.protections,
             changes: p.changes,
             limits: p.limits,
+            points: p.points,
+            hook_order: p.hook_order,
         }
     }
 }
@@ -390,6 +408,29 @@ pub struct HookEntry {
     pub targets: BTreeMap<String, Option<HookAccess>>,
 }
 
+impl Plan {
+    /// The Hooks of one stage on an Operation, in the order they run. Where the operator ordered some, those take each other's places.
+    pub fn hooks_on(&self, stage: Stage, op: &str) -> Vec<&HookEntry> {
+        let mut all: Vec<&HookEntry> = self
+            .hooks
+            .iter()
+            .filter(|h| h.stage == stage && h.matches(op))
+            .collect();
+        if let Some(order) = self.hook_order.get(op) {
+            let place = |h: &HookEntry| order.iter().position(|p| *p == h.plugin);
+            let spots: Vec<usize> = (0..all.len())
+                .filter(|i| place(all[*i]).is_some())
+                .collect();
+            let mut named: Vec<&HookEntry> = spots.iter().map(|i| all[*i]).collect();
+            named.sort_by_key(|h| place(h));
+            for (i, h) in spots.into_iter().zip(named) {
+                all[i] = h;
+            }
+        }
+        all
+    }
+}
+
 impl HookEntry {
     pub fn matches(&self, op: &str) -> bool {
         self.targets.contains_key(op)
@@ -450,6 +491,54 @@ fn hook_targets(
     out
 }
 
+/// Two plugins that may change the same field of an Operation, or answer in its place, get their order from the operator. The numbers
+/// their authors chose without knowing of each other do not settle it (ADR 0340).
+fn check_hook_order(plan: &Plan, ps: &mut Vec<Problem>) {
+    let mut by: BTreeMap<&String, Vec<(&String, &HookAccess)>> = BTreeMap::new();
+    for h in &plan.hooks {
+        for (op, access) in &h.targets {
+            if let Some(a) = access {
+                by.entry(op).or_default().push((&h.plugin, a));
+            }
+        }
+    }
+    for (op, all) in &by {
+        for (n, (one, a)) in all.iter().enumerate() {
+            for (other, b) in all[n + 1..].iter().filter(|(o, _)| o != one) {
+                let mut fields: Vec<&str> = a
+                    .writes
+                    .iter()
+                    .filter(|f| b.writes.contains(f))
+                    .map(String::as_str)
+                    .collect();
+                if a.answers && b.answers {
+                    fields.push("(the result)");
+                }
+                let order = plan.hook_order.get(*op);
+                if fields.is_empty() || order.is_some_and(|o| o.contains(one) && o.contains(other))
+                {
+                    continue;
+                }
+                let mut two = [one.as_str(), other.as_str()];
+                two.sort_unstable();
+                let mut p = problem("hook_conflict", &two, format!("{} and {} both change {} of {op}; the profile's `hook_order` must say which comes first", two[0], two[1], fields.join(", ")));
+                p.details = json!({"operation": op, "fields": fields});
+                ps.push(p);
+            }
+        }
+    }
+    for (op, order) in &plan.hook_order {
+        let unique: BTreeSet<&String> = order.iter().collect();
+        if unique.len() != order.len() || !plan.ops.contains_key(op) {
+            ps.push(problem(
+                "bad_hook_order",
+                &[],
+                format!("the profile's `hook_order` for {op} names a plugin twice, or an operation nobody has"),
+            ));
+        }
+    }
+}
+
 pub struct ActivePlugin {
     pub plugin: Arc<dyn Plugin>,
     pub manifest: Manifest,
@@ -481,6 +570,8 @@ pub struct Plan {
     pub grants: BTreeMap<String, Vec<String>>,
     pub telemetry: crate::telemetry::TelemetrySettings,
     pub limits: crate::budget::WorkLimits,
+    pub points: BTreeMap<String, crate::points::PointChoice>,
+    pub hook_order: BTreeMap<String, Vec<String>>,
     pub hash: String,
 }
 
@@ -729,6 +820,8 @@ fn resolve_declarations(
     }
     plan.telemetry = p.telemetry.clone();
     plan.limits = p.limits.clone();
+    plan.points = p.points.clone();
+    plan.hook_order = p.hook_order.clone();
 
     let mut catalog = BTreeMap::new();
     for m in manifests {
@@ -1412,6 +1505,7 @@ fn resolve_declarations(
     }
 
     crate::protection::check(&p.protections, &mut ps);
+    crate::points::check(&enabled, &p.points, &mut ps);
     if p.limits.empty() {
         ps.push(problem(
             "bad_limit",
@@ -1591,6 +1685,7 @@ fn resolve_declarations(
             .then_with(|| a.plugin.cmp(&b.plugin))
             .then_with(|| a.handler.cmp(&b.handler))
     });
+    check_hook_order(&plan, &mut ps);
 
     let mut parts: BTreeMap<&str, Value> = BTreeMap::new();
     for (id, m) in &enabled {

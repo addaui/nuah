@@ -131,6 +131,17 @@ pub struct Requires {
 pub struct ExtensionPointDef {
     #[serde(default)]
     pub policy: CallPolicy,
+    /// What the answers are for, which decides what they may be and how several become one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<crate::points::Purpose>,
+    /// What happens when a Provider does not answer. Left out: a check, a fact, a change and a single Provider stop the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_failure: Option<crate::points::OnFailure>,
+    /// What the operator may choose instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may: Vec<crate::points::OnFailure>,
+    #[serde(default, skip_serializing_if = "crate::points::PointLimits::is_none")]
+    pub limits: crate::points::PointLimits,
     /// The version of what the point promises (its methods, its `data`, and for a browser point the shared libraries and the
     /// module's API). Plugins require a range of it, never the plugin that defines it ([ADR 0095]).
     ///

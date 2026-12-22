@@ -5,7 +5,7 @@
 use crate::core::Inner;
 use crate::db::*;
 use crate::error::{Category, Error, Result};
-use crate::manifest::{CallPolicy, Manifest, OpKind};
+use crate::manifest::{Manifest, OpKind};
 use crate::ports::{Auth, Clock, Ids, Net, Policy};
 use crate::references::{RefKind, Reference};
 use serde::{Deserialize, Serialize};
@@ -1033,69 +1033,6 @@ impl<'a> Tx<'a> {
                 Some(json!({"plugin": id, "data": entry.data, "module": module}))
             })
             .collect())
-    }
-
-    /// Call whatever fills an Extension point this plugin requires, following the point's policy.
-    pub fn extension_call(&mut self, point: &str, input: Value) -> Result<Value> {
-        let allowed = self.inner.manifest(&self.plugin).is_some_and(|m| {
-            m.requires.extension_points.iter().any(|p| {
-                crate::manifest::point_requirement(p)
-                    .map(|(n, _)| n)
-                    .unwrap_or(p)
-                    == point
-            })
-        });
-        if !allowed {
-            return Err(Error::internal(format!(
-                "plugin {} did not declare it uses {point}",
-                self.plugin
-            )));
-        }
-        let def = self
-            .inner
-            .extension_def(point)
-            .ok_or_else(|| Error::internal(format!("unknown extension point {point}")))?;
-        crate::schema::validate(&def.input, &input)
-            .map_err(|e| Error::internal(format!("{point}: {}", e.message)))?;
-        let providers = self.inner.providers_of(point);
-        let caller = std::mem::take(&mut self.plugin);
-        let caller_data = std::mem::take(&mut self.provide_data);
-        let mut results: Vec<Value> = vec![];
-        let mut answer = Value::Null;
-        for (pid, f, data) in providers {
-            self.plugin = pid.clone();
-            self.provide_data = data;
-            let r = self.with_savepoint(|tx| f(tx, input.clone()));
-            match (def.policy, r) {
-                (CallPolicy::Single, Ok(v)) => {
-                    answer = v;
-                    break;
-                }
-                (CallPolicy::Single, Err(e)) => {
-                    self.plugin = caller;
-                    self.provide_data = caller_data;
-                    return Err(e);
-                }
-                (CallPolicy::First, Ok(v)) if !v.is_null() => {
-                    answer = v;
-                    break;
-                }
-                (CallPolicy::First, _) => {}
-                (CallPolicy::Many, Ok(v)) => {
-                    results.push(json!({ "provider": pid, "ok": true, "output": v }))
-                }
-                (CallPolicy::Many, Err(e)) => {
-                    results.push(json!({ "provider": pid, "ok": false, "error": e.message }))
-                }
-            }
-        }
-        self.plugin = caller;
-        self.provide_data = caller_data;
-        Ok(if def.policy == CallPolicy::Many {
-            Value::Array(results)
-        } else {
-            answer
-        })
     }
 
     /// Make a conflict out of a plain failure of a stale-state check.

@@ -676,12 +676,7 @@ impl Inner {
             )
             .with_params(json!({"protection": s.protection, "operation": op})));
         }
-        for h in self
-            .plan
-            .hooks
-            .iter()
-            .filter(|h| h.stage == Stage::Before && h.matches(op))
-        {
+        for h in self.plan.hooks_on(Stage::Before, op) {
             let f = self.plan.active[&h.plugin].bindings.before[&h.handler].clone();
             let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
             let r = match &h.targets[op] {
@@ -748,9 +743,8 @@ impl Inner {
 
         let arounds: Vec<_> = self
             .plan
-            .hooks
-            .iter()
-            .filter(|h| h.stage == Stage::Around && h.matches(op))
+            .hooks_on(Stage::Around, op)
+            .into_iter()
             .map(|h| {
                 (
                     h.plugin.as_str(),
@@ -774,12 +768,7 @@ impl Inner {
             })?;
         }
         if let Some(actual) = evidence.handler_input.take() {
-            for h in self
-                .plan
-                .hooks
-                .iter()
-                .filter(|h| h.stage == Stage::After && h.matches(op))
-            {
+            for h in self.plan.hooks_on(Stage::After, op) {
                 let f = self.plan.active[&h.plugin].bindings.after[&h.handler].clone();
                 let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
                 let result = match &h.targets[op] {

@@ -19,6 +19,7 @@ pub mod lock;
 pub mod manifest;
 pub mod pipeline;
 pub mod plugin;
+pub mod points;
 pub mod ports;
 pub mod protection;
 pub mod pulse;
@@ -59,6 +60,7 @@ pub use crate::lock::{Installed, Lock, LockedPlugin, LockedProgram, Origin, Rele
 pub use crate::manifest::*;
 pub use crate::pipeline::{CallRequest, CallResponse};
 pub use crate::plugin::*;
+pub use crate::points::{OnFailure, PointChoice, PointLimits, Purpose};
 pub use crate::ports::*;
 pub use crate::protection::{Protection, Protections, Suspended};
 pub use crate::pulse::{PulseBatch, PulseEvent, PulseSignal};

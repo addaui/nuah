@@ -258,6 +258,8 @@ pub fn compare_profiles(
         "telemetry",
         "changes",
         "limits",
+        "points",
+        "hook_order",
         "name",
     ] {
         let (b, a) = (&b[choice], &a[choice]);
