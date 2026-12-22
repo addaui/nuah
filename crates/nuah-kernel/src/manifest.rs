@@ -124,6 +124,9 @@ pub struct Requires {
     pub extension_points: Vec<String>,
     /// Capabilities asked for: `emit`, `call`. Granted by the operator in the Profile ([ADR 0006]).
     pub capabilities: Vec<String>,
+    /// Those of `capabilities` it also works without, so the operator may grant some and not others.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -704,6 +707,12 @@ pub struct Manifest {
     /// Items this plugin puts into Slots that Faces offer.
     #[serde(default)]
     pub slots: Vec<SlotFill>,
+    /// Places a person can go, for every Face ([`crate::face`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub destinations: Vec<crate::face::Destination>,
+    /// Ways to open one resource.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openers: Vec<crate::face::Opener>,
     /// A Theme's data for Faces.
     #[serde(default)]
     pub theme: Option<Value>,
@@ -714,6 +723,9 @@ pub struct Manifest {
     /// Faces finds its files in `<faces dir>/<plugin id>` unless the Profile names another directory.
     #[serde(default)]
     pub face: Option<String>,
+    /// What that Face can show, so a change can say what it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offers: Option<crate::face::FaceOffers>,
     /// Sites a Face may call straight from the browser because a feature of this plugin needs them (a provider whose terms forbid a
     /// proxy), as origins: `https://api.example.com`. A projection that sets a browser security policy allows exactly these and no
     /// other; see [`valid_connect_origin`].

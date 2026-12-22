@@ -122,6 +122,8 @@ pub struct ChangeImpact {
     pub suspended: Vec<Suspended>,
     /// What only preparation can tell.
     pub deferred: Vec<DeferredCheck>,
+    /// What a Face will not show as meant, that the present choices do not have.
+    pub faces: Vec<crate::face::FaceGap>,
     pub recovery: Vec<RecoveryNote>,
     pub unknowns: Vec<String>,
 }
@@ -336,6 +338,7 @@ pub fn compare_profiles(
             .into_iter()
             .collect()
     };
+    let (_, faces, _) = split(&crate::face::gaps(&rb), &crate::face::gaps(&ra));
     let (_, operations_added, operations_lost) = split(&ops(&rb), &ops(&ra));
     let points = |l: &[Manifest]| -> BTreeSet<String> {
         l.iter()
@@ -423,6 +426,7 @@ pub fn compare_profiles(
         resolved,
         suspended,
         deferred: after.deferred,
+        faces,
         recovery,
         unknowns,
     }

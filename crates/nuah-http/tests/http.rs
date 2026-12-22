@@ -10,7 +10,8 @@ use std::time::Duration;
 struct Echo;
 impl Plugin for Echo {
     fn manifest(&self) -> Manifest {
-        serde_json::from_value(json!({"id":"@test/echo","version":"1","namespaces":["echo"],
+        serde_json::from_value(json!({"id":"@test/echo","version":"1","namespaces":["echo"],"resources":["echo.item"],
+            "openers":[{"id":"echo.open","label":{"en":"Say it"},"resource":"echo.item","operation":"echo.say","args":{"text":"$ref.id"}}],
             "requires":{"capabilities":["emit"]},
             "events":{"echo.noted":{}},
             "operations":{"echo.say":{"kind":"query","input":{"type":"object","properties":{"text":{"type":"string"}}}},
@@ -18,6 +19,7 @@ impl Plugin for Echo {
                 "echo.wave":{"kind":"command","input":{"type":"object"}}}})).unwrap()
     }
     fn bind(&self, b: &mut Bindings) {
+        b.resource("echo.item", |_, _, _| Ok(None));
         b.op("echo.say", |tx, i| {
             Ok(json!({"text": i["text"], "who": tx.who().subject}))
         });
@@ -168,6 +170,56 @@ fn a_product_less_core_is_served_over_http_and_stops() {
     );
     services.stop();
     assert!(agent().get(&format!("{base}/healthz")).call().is_err());
+}
+
+#[test]
+fn a_reference_is_opened_for_a_signed_in_person_and_never_answered_with_an_address() {
+    let port = free_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let (_core, services) = start(port);
+    let ask = |token: Option<&str>, body: Value| {
+        let mut r = agent()
+            .post(&format!("{base}/link/open"))
+            .header("Content-Type", "application/json")
+            .header("X-Nuah-Face", "test");
+        if let Some(t) = token {
+            r = r.header("Authorization", &format!("Bearer {t}"));
+        }
+        let mut res = r.send(body.to_string()).unwrap();
+        let v: Value = res.body_mut().read_json().unwrap();
+        (res.status().as_u16(), v)
+    };
+    let item = json!({"ref": {"kind": "echo.item", "id": "https://evil.example"}});
+    assert_eq!(ask(None, item.clone()).0, 401);
+    let login = json!({"username": "alice", "password": "pw"});
+    let signed = post(&base, "auth.sign_in", login, None, None).1;
+    let token = signed["output"]["token"].as_str().unwrap();
+    let (s, o) = ask(Some(token), item);
+    // what looks like an address stays the name of the thing, given to the operation
+    assert_eq!(
+        (s, &o["state"], &o["operation"], &o["input"]),
+        (
+            200,
+            &json!("open"),
+            &json!("echo.say"),
+            &json!({"text": "https://evil.example"})
+        ),
+        "{o}"
+    );
+    let (s, o) = ask(
+        Some(token),
+        json!({"ref": {"kind": "other.item", "id": "1"}}),
+    );
+    assert_eq!((s, o), (200, json!({"state": "none"})));
+    assert_eq!(
+        ask(
+            Some(token),
+            json!({"ref": {"kind": "echo.item", "id": "1", "url": "x"}})
+        )
+        .0,
+        400
+    );
+    services.stop();
 }
 
 #[test]

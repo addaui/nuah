@@ -14,6 +14,7 @@ pub mod declaration;
 pub mod delegation;
 pub mod describe;
 pub mod error;
+pub mod face;
 pub mod inspection;
 pub mod lock;
 pub mod manifest;
@@ -56,6 +57,9 @@ pub use crate::declaration::{
 };
 pub use crate::delegation::{Delegation, NewDelegation};
 pub use crate::error::{Category, Error, Result};
+pub use crate::face::{
+    Area, Destination, FaceGap, FaceOffers, Opener, OpenerChoice, Opening, ResourceRef, SlotOffer,
+};
 pub use crate::lock::{Installed, Lock, LockedPlugin, LockedProgram, Origin, Releases};
 pub use crate::manifest::*;
 pub use crate::pipeline::{CallRequest, CallResponse};

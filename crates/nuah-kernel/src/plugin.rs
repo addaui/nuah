@@ -1050,6 +1050,27 @@ impl<'a> Tx<'a> {
         out
     }
 
+    /// The Operations of other plugins this one was granted to call and this person may be allowed, as each owner declares them. An
+    /// Operation whose plugin looks after the instance itself is marked `platform`.
+    pub fn callable(&self) -> Vec<Value> {
+        let plan = &self.inner.plan;
+        let granted = plan.grants.get(&self.plugin);
+        plan.ops
+            .iter()
+            .filter(|(op, owner)| {
+                **owner != self.plugin
+                    && granted.is_some_and(|g| g.contains(&format!("call:{owner}:{op}")))
+                    && self.inner.offered(self.who, op)
+            })
+            .map(|(op, owner)| {
+                let m = &plan.active[owner].manifest;
+                let d = &m.operations[op];
+                json!({"operation": op, "plugin": owner, "kind": d.kind, "description": d.description, "input": d.input,
+                    "output": d.output, "effects": d.effects, "platform": m.class().class == crate::PluginClass::Platform})
+            })
+            .collect()
+    }
+
     /// What the enabled Providers of a point declared (ADR 0095): for each `provides` entry its plugin, its data and, for a browser point,
     /// the address of the plugin's Browser module (with the file's hash), in the order the point calls them (ADR 0167). Only for a point
     /// this plugin defines or requires.

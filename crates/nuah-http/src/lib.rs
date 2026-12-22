@@ -6,6 +6,7 @@
 //!
 //!   GET  /healthz                   liveness, nothing else
 //!   GET  /link/describe             public before sign-in, full after
+//!   POST /link/open                 how the caller opens a resource reference (ADR 0301)
 //!   POST /link/call/{op}            run an Operation; the JSON body is the input
 //!   GET  /pulse                     server-sent events; resume with ?after=<cursor> or Last-Event-ID
 //!   GET  /link/openapi.json | tools.json | client.ts   generated from the contract (sign-in required)
@@ -486,6 +487,37 @@ async fn describe(State(app): State<App>, headers: HeaderMap) -> Result<Response
     })
     .await?;
     Ok(no_store(Json(body)))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenRequest {
+    #[serde(rename = "ref")]
+    reference: nuah_kernel::ResourceRef,
+    #[serde(default)]
+    intent: Option<String>,
+    /// The opener this person chose before.
+    #[serde(default)]
+    preferred: Option<String>,
+}
+
+/// How this person opens a reference. It names an Operation and its input, never an address, and does not say whether the resource is there.
+async fn open(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let ask: OpenRequest =
+        serde_json::from_slice(&body).map_err(|e| Error::invalid("ref", &e.to_string()))?;
+    let (core, cred) = (app.core.clone(), credential(&headers));
+    let found = blocking(move || {
+        core.authenticate(cred.as_deref()).map(|who| {
+            let intent = ask.intent.as_deref().unwrap_or("open");
+            core.opening(&who, &ask.reference, intent, ask.preferred.as_deref())
+        })
+    })
+    .await??;
+    Ok(no_store(Json(found)))
 }
 
 /// The contract documents describe what the caller may do, so they need a signed-in caller.
@@ -1040,6 +1072,7 @@ pub fn router_with(
             "/link/call/{op}",
             post(call).layer(axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024)),
         )
+        .route("/link/open", post(open))
         .route("/link/openapi.json", get(openapi_doc))
         .route("/link/tools.json", get(tools_doc))
         .route("/link/client.ts", get(client_ts))

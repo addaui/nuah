@@ -606,16 +606,17 @@ pub fn asks<'a>(m: &Manifest, beside: impl Iterator<Item = &'a Manifest> + Clone
         }
     };
     for c in &m.requires.capabilities {
+        let optional = m.requires.optional.contains(c);
         match c.strip_prefix("call:") {
-            None => add(c.clone(), None, false),
+            None => add(c.clone(), None, optional),
             Some(target) if target.starts_with('@') => {
-                add(c.clone(), target.split_once(':').map(|t| t.0), false)
+                add(c.clone(), target.split_once(':').map(|t| t.0), optional)
             }
             Some(point) => {
                 for other in beside.clone().filter(|o| o.id != m.id) {
                     for p in other.provides.iter().filter(|p| p.extension_point == point) {
                         for op in &p.operations {
-                            add(format!("call:{}:{op}", other.id), Some(&other.id), false);
+                            add(format!("call:{}:{op}", other.id), Some(&other.id), optional);
                         }
                     }
                 }
@@ -992,7 +993,9 @@ fn resolve_declarations(
             || !m.scopes.is_empty()
             || !m.resources.is_empty()
             || !m.defines.extension_points.is_empty()
-            || !m.slots.is_empty();
+            || !m.slots.is_empty()
+            || !m.destinations.is_empty()
+            || !m.openers.is_empty();
         if needs_ns && m.namespaces.is_empty() {
             ps.push(problem(
                 "no_namespace",
@@ -1220,6 +1223,15 @@ fn resolve_declarations(
                     "unknown_port",
                     &[id],
                     format!("{id} requires the port {port}, which does not exist"),
+                ));
+            }
+        }
+        for c in &m.requires.optional {
+            if !m.requires.capabilities.contains(c) {
+                ps.push(problem(
+                    "unknown_capability",
+                    &[id],
+                    format!("{id} says it works without {c}, which it does not ask for"),
                 ));
             }
         }
@@ -1507,6 +1519,7 @@ fn resolve_declarations(
         }
     }
 
+    crate::face::check(&enabled, &mut ps);
     crate::protection::check(&p.protections, &mut ps);
     crate::points::check(&enabled, &p.points, &mut ps);
     if p.limits.empty() {
@@ -1838,7 +1851,13 @@ fn prepare_bindings(
             .is_some_and(|(_, d)| d.browser);
         // an optional provider of a point nobody enabled defines offers nothing, so it needs no handler either
         let absent = pr.optional && !plan.ext_points.contains_key(&pr.extension_point);
-        if !browser && !absent && !b.provides.contains_key(&pr.extension_point) {
+        // a point that says no input is never called: its Providers only hand over Operations
+        let hands_over = !pr.operations.is_empty()
+            && plan
+                .ext_points
+                .get(&pr.extension_point)
+                .is_some_and(|(_, d)| d.input.is_null());
+        if !browser && !absent && !hands_over && !b.provides.contains_key(&pr.extension_point) {
             miss(ps, "extension point", &pr.extension_point);
         }
     }
@@ -1852,7 +1871,7 @@ fn prepare_bindings(
 
 /// Fill in defaults so the rest of the kernel can rely on them.
 /// `$name` or `$name.path.to.field`: where a Slot item's argument comes from.
-fn is_context_ref(s: &str) -> bool {
+pub(crate) fn is_context_ref(s: &str) -> bool {
     s.strip_prefix('$').is_some_and(|r| {
         !r.is_empty()
             && r.split('.').all(|w| {

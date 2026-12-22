@@ -46,16 +46,15 @@ impl Core {
                     reasons.extend(hd.reasons.clone());
                 }
             }
-            let allowed = match (&d.permission, d.resource.is_some()) {
-                (Some(p), false) => inner.policy.allows(who, p, None, &inner.plan.table),
-                _ => true, // decided per resource
-            };
+            // where a resource decides, this is the best it could be
+            let allowed = inner.may_offer(who, d);
             ops.insert(name.clone(), json!({
                 "plugin": owner, "kind": d.kind, "description": d.description, "permission": d.permission,
                 "public": d.public, "resource": d.resource, "input": d.input, "output": d.output,
                 "reasons": reasons, "allowed": allowed,
                 // what the plugin declares, not what was observed; absent stays unknown
                 "effects": d.effects,
+                "rules": d.rules,
             }));
         }
         let mut events = Map::new();
@@ -121,7 +120,8 @@ impl Core {
         let mut d = json!({
             "envelope": ENVELOPE_VERSION, "contract": inner.plan.hash, "profile": inner.profile_name,
             "who": who, "plugins": plugins, "operations": ops, "events": events,
-            "permissions": perms, "themes": themes, "fonts": fonts, "extension_points": points, "slots": slots, "browser": self.browser_modules(),
+            "permissions": perms, "themes": themes, "fonts": fonts, "extension_points": points, "slots": slots,
+            "destinations": inner.destinations(who), "openers": inner.openers(who), "browser": self.browser_modules(),
         });
         // what the instance is built from, for a signed-in person (ADR 0100)
         let about = inner
