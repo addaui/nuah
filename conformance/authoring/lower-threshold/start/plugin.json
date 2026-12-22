@@ -1,0 +1,20 @@
+{
+  "manifest": 2, "id": "@task/discount", "publisher": "task", "version": "1.0.0", "name": "Discount", "description": "Takes ten off large amounts and keeps notes",
+  "runtime": "worker", "namespaces": ["discount"],
+  "requires": {"ports": ["db"]},
+  "data": {"schema": {"version": 1, "collections": {"discount.notes": {"type": "object", "per_subject": true, "required": ["text"], "additionalProperties": false,
+    "properties": {"text": {"type": "string", "maxLength": 200}}}}}},
+  "permissions": {"discount.use": {"description": "Ask for discounts and keep notes", "default": ["member"]}},
+  "operations": {
+    "discount.total": {"kind": "query", "description": "What is left to pay", "permission": "discount.use",
+      "input": {"type": "object", "required": ["amount"], "additionalProperties": false, "properties": {"amount": {"type": "integer", "format": "int32", "minimum": 0}}},
+      "output": {"type": "object", "required": ["total"], "additionalProperties": false, "properties": {"total": {"type": "integer", "format": "int32"}}}},
+    "discount.note": {"kind": "command", "description": "Keep a note", "permission": "discount.use",
+      "input": {"type": "object", "required": ["text"], "additionalProperties": false, "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 200}}},
+      "output": {"type": "object", "additionalProperties": false},
+      "effects": {"changes": "Adds one note", "recovery": "irreversible"}},
+    "discount.notes": {"kind": "query", "description": "Your notes", "permission": "discount.use",
+      "input": {"type": "object", "additionalProperties": false},
+      "output": {"type": "object", "required": ["texts"], "additionalProperties": false, "properties": {"texts": {"type": "array", "items": {"type": "string"}}}}}
+  }
+}

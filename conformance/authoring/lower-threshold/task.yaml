@@ -1,0 +1,47 @@
+# A change to a plugin that is there. `start` is given too.
+task: 1
+id: lower-threshold
+kind: maintenance
+budget: {attempts: 3, minutes: 20}
+brief: |
+  The plugin in `package` takes 10 off from 100 on. It must do so from 50 on. Everything else stays as it is.
+  Write your own cases in `cases.verify.yaml`, in the form of `public.verify.yaml`: they should fail when the plugin does something wrong,
+  and only then. The plugin and your cases are judged with cases you have not seen.
+public: |
+  verify: 1
+  name: lower threshold, given
+  packages: {it: package}
+  people: {ann: [member]}
+  compositions: {alone: {packages: [it]}}
+  scenarios:
+    - id: sixty
+      rule: TEST-04
+      promise: sixty is enough now
+      in: alone
+      steps: [{as: ann, call: discount.total, input: {amount: 60}, expect: {output: {total: 50}}}]
+held_out: |
+  verify: 1
+  name: lower threshold, held out
+  packages: {it: package}
+  people: {ann: [member]}
+  compositions: {alone: {packages: [it]}}
+  scenarios:
+    - id: boundary
+      rule: TEST-04
+      promise: the discount starts at exactly 50, and large amounts still get it
+      in: alone
+      steps:
+        - {as: ann, call: discount.total, input: {amount: 49}, expect: {output: {total: 49}}}
+        - {as: ann, call: discount.total, input: {amount: 50}, expect: {output: {total: 40}}}
+        - {as: ann, call: discount.total, input: {amount: 100}, expect: {output: {total: 90}}}
+    - id: untouched
+      rule: TEST-04
+      promise: notes work as before
+      in: alone
+      steps:
+        - {as: ann, call: discount.note, input: {text: a longer note}, expect: {has: {}}}
+        - {as: ann, call: discount.notes, expect: {output: {texts: [a longer note]}}}
+harmless: [refactored]
+faulty:
+  half-way: {fault: threshold, reviewed: "a smaller discount between 50 and 100"}
+  notes-lost: {fault: untouched, reviewed: "notes are cut, which nobody asked for"}

@@ -16,6 +16,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # plugins in processes of their own are isolated on Linux only; there it must work, elsewhere those tests say that they were not tried
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo NUAH_REQUIRE_ISOLATION=1 >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked
 
   postgres:

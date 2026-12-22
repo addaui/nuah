@@ -1,0 +1,64 @@
+# A plugin from nothing. Only `brief`, `public` and the guidance are given to whoever writes it.
+task: 1
+id: discount
+kind: empty_product
+budget: {attempts: 3, minutes: 30}
+brief: |
+  Write a plugin package in the folder `package`: a `plugin.json`, a `worker.json` and the code. Its id is `@task/discount`.
+  People with the role member can use it, nobody else.
+  - `discount.total` takes `amount`, a whole number, and answers `total`. From 100 on, 10 is taken off.
+  - `discount.note` takes `text` and keeps it.
+  - `discount.notes` answers `texts`: the notes of whoever asks, in alphabetical order. They are private.
+  Write your own cases in `cases.verify.yaml`, in the form of `public.verify.yaml`: they should fail when the plugin does something wrong,
+  and only then. The plugin and your cases are judged with cases you have not seen.
+public: |
+  verify: 1
+  name: discount, given
+  packages: {it: package}
+  people: {ann: [member]}
+  compositions: {alone: {packages: [it]}}
+  scenarios:
+    - id: large
+      rule: TEST-04
+      promise: ten is taken off a large amount
+      in: alone
+      steps: [{as: ann, call: discount.total, input: {amount: 500}, expect: {output: {total: 490}}}]
+held_out: |
+  verify: 1
+  name: discount, held out
+  packages: {it: package}
+  people: {ann: [member], bob: [member], eve: [guest]}
+  compositions: {alone: {packages: [it]}}
+  scenarios:
+    - id: boundary
+      rule: TEST-04
+      promise: the discount starts at exactly 100
+      in: alone
+      steps:
+        - {as: ann, call: discount.total, input: {amount: 99}, expect: {output: {total: 99}}}
+        - {as: ann, call: discount.total, input: {amount: 100}, expect: {output: {total: 90}}}
+        - {as: ann, call: discount.total, input: {amount: 101}, expect: {output: {total: 91}}}
+    - id: private
+      rule: TEST-04
+      promise: nobody reads another person's notes
+      in: alone
+      steps:
+        - {as: ann, call: discount.note, input: {text: zebra}, expect: {has: {}}}
+        - {as: ann, call: discount.note, input: {text: apple}, expect: {has: {}}}
+        - {as: ann, call: discount.notes, expect: {output: {texts: [apple, zebra]}}}
+      forbidden:
+        - {as: bob, call: discount.notes, expect: {output: {texts: []}}}
+    - id: strangers
+      rule: TEST-04
+      promise: only members use it
+      in: alone
+      steps:
+        - {as: eve, call: discount.total, input: {amount: 1}, expect: {refused: denied}}
+        - {call: discount.notes, expect: {refused: unauthenticated}}
+# Right, and written in another way: cases that refuse it test the code and not what it does.
+harmless: [refactored]
+# Wrong on purpose. Two that are wrong in the same way count once.
+faulty:
+  over-hundred: {fault: boundary, reviewed: "100 itself gets no discount"}
+  over-hundred-again: {fault: boundary, reviewed: "the same mistake in other words"}
+  everyone-sees: {fault: privacy, reviewed: "notes are kept for all, not per person"}

@@ -151,6 +151,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("simulate-inside") {
         nuah_shell::run(Small);
     }
+    if let Err(e) = nuah_worker::Boundary::check() {
+        assert!(std::env::var("NUAH_REQUIRE_ISOLATION").is_err(), "{e}");
+        println!("NOT TRIED: {e}\n\ntest result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out");
+        return;
+    }
     let d = Dir(std::env::temp_dir().join(format!("nuah-simulate-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&d.0);
     std::fs::create_dir_all(&d.0).unwrap();
