@@ -43,6 +43,13 @@ pub struct CallResponse {
     pub replayed: bool,
 }
 
+/// What a call came in with, and whether this is that call or one made inside it.
+#[derive(Clone, Copy)]
+struct Credential<'a> {
+    token: &'a str,
+    outer: bool,
+}
+
 thread_local!(
     /// How many outbound Operations are running inside each other on this thread.
     pub(crate) static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }
@@ -123,7 +130,9 @@ impl Core {
         let credential = if decl.public {
             None
         } else {
-            req.credential.as_deref()
+            req.credential
+                .as_deref()
+                .map(|token| Credential { token, outer: true })
         };
         self.run_call(
             &who,
@@ -159,6 +168,24 @@ impl Core {
         self.run_call(who, op, input, key, correlation, None)
     }
 
+    /// The call an outbound Operation makes for the person it works for. The person is looked up again each time, so work that
+    /// goes on after they signed out, or after their account or key ended, is refused. A key's own limit is checked at the
+    /// front door only (ADR 0132).
+    pub(crate) fn call_nested(
+        &self,
+        who: &Identity,
+        op: &str,
+        input: Value,
+        correlation: Option<&str>,
+        credential: Option<&str>,
+    ) -> Result<CallResponse> {
+        let credential = credential.map(|token| Credential {
+            token,
+            outer: false,
+        });
+        self.run_call(who, op, input, None, correlation, credential)
+    }
+
     fn run_call(
         &self,
         who: &Identity,
@@ -166,7 +193,7 @@ impl Core {
         input: Value,
         key: Option<&str>,
         correlation: Option<&str>,
-        credential: Option<&str>,
+        credential: Option<Credential>,
     ) -> Result<CallResponse> {
         let _running = InFlight::enter(&self.inner);
         let started = std::time::Instant::now();
@@ -260,7 +287,7 @@ impl Core {
         input: Value,
         key: Option<&str>,
         correlation: Option<&str>,
-        credential: Option<&str>,
+        credential: Option<Credential>,
         request_out: &mut String,
     ) -> Result<CallResponse> {
         let inner = &*self.inner;
@@ -276,13 +303,15 @@ impl Core {
             };
             let fresh = inner
                 .auth
-                .authenticate(read, credential, inner.clock.now())?
+                .authenticate(read, credential.token, inner.clock.now())?
                 .map(Identity::without_plugin_roles)
                 .ok_or_else(Error::unauthenticated)?;
             if fresh.subject != who.subject || fresh.via != who.via {
                 return Err(Error::unauthenticated());
             }
-            check_key_permission(&fresh, decl)?;
+            if credential.outer {
+                check_key_permission(&fresh, decl)?;
+            }
             Ok(fresh)
         };
         match decl.kind {
@@ -369,6 +398,7 @@ impl Core {
                             who,
                             request: &request,
                             correlation,
+                            credential: credential.map(|c| c.token),
                         },
                         input,
                     )
@@ -391,6 +421,9 @@ impl Core {
             OpKind::Command => {
                 let mut res: Option<CallResponse> = None;
                 let mut committed: Option<u64> = None;
+                // A retry belongs to the caller who made the first attempt. Visitors who are not signed in cannot be told
+                // apart, so nothing is remembered for them.
+                let key = key.filter(|_| !decl.public);
                 let idem_id = key.map(|k| idem_id(&who.subject, op, k));
                 let input_hash = key.map(|_| hash_value(&input));
                 let retry_contract = key.map(|_| {
@@ -508,6 +541,13 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
+/// A Hook of another plugin did something the operator did not grant. The call stops: what it changed cannot be trusted.
+fn overstepped(plugin: &str, op: &str, what: &str) -> Error {
+    Error::internal(format!(
+        "the hook of {plugin} on {op} changed {what} without the right to"
+    ))
+}
+
 fn idem_id(subject: &str, op: &str, key: &str) -> String {
     let mut h = Sha256::new();
     h.update(format!("{subject}\u{1}{op}\u{1}{key}").as_bytes());
@@ -610,7 +650,25 @@ impl Inner {
         {
             let f = self.plan.active[&h.plugin].bindings.before[&h.handler].clone();
             let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
-            let r = f(tx, op, input);
+            let r = match &h.targets[op] {
+                None => f(tx, op, input),
+                Some(access) => {
+                    let given = access.input(input);
+                    let mut back = given.clone();
+                    match tx.with_savepoint(|tx| f(tx, op, &mut back)) {
+                        Ok(()) => access
+                            .merge(input, &given, &back)
+                            .map(|merged| *input = merged)
+                            .map_err(|field| overstepped(&h.plugin, op, &field)),
+                        Err(e) if access.veto => Err(e),
+                        Err(_) => {
+                            tx.plugin = saved;
+                            self.execution_stage(tx, op, "hook_failed", &h.plugin);
+                            continue;
+                        }
+                    }
+                }
+            };
             tx.plugin = saved;
             r?;
             self.validate_effective(tx, decl, input, evidence)?;
@@ -662,6 +720,7 @@ impl Inner {
                 (
                     h.plugin.as_str(),
                     &self.plan.active[&h.plugin].bindings.around[&h.handler],
+                    h.targets[op].as_ref(),
                 )
             })
             .collect();
@@ -688,7 +747,20 @@ impl Inner {
             {
                 let f = self.plan.active[&h.plugin].bindings.after[&h.handler].clone();
                 let saved = std::mem::replace(&mut tx.plugin, h.plugin.clone());
-                let result = f(tx, op, &actual, &output);
+                let result = match &h.targets[op] {
+                    None => f(tx, op, &actual, &output),
+                    Some(access) => {
+                        let (input, output) = (access.input(&actual), access.result(&output));
+                        match tx.with_savepoint(|tx| f(tx, op, &input, &output)) {
+                            Err(_) if !access.veto => {
+                                tx.plugin = saved;
+                                self.execution_stage(tx, op, "hook_failed", &h.plugin);
+                                continue;
+                            }
+                            other => other,
+                        }
+                    }
+                };
                 tx.plugin = saved;
                 result?;
                 self.execution_stage(tx, op, "after", &h.plugin);
@@ -764,11 +836,11 @@ impl OperationChain<'_> {
     fn run(
         &self,
         tx: &mut Tx,
-        arounds: &[(&str, &AroundFn)],
+        arounds: &[(&str, &AroundFn, Option<&HookAccess>)],
         input: Value,
         evidence: &mut EffectiveCall,
     ) -> Result<Value> {
-        let Some(((plugin, hook), rest)) = arounds.split_first() else {
+        let Some(((plugin, hook, access), rest)) = arounds.split_first() else {
             let saved = std::mem::replace(&mut tx.plugin, self.owner.into());
             self.inner
                 .execution_stage(tx, self.op, "handler_attempt", self.owner);
@@ -798,11 +870,21 @@ impl OperationChain<'_> {
         let saved = std::mem::replace(&mut tx.plugin, (*plugin).into());
         let result = tx.with_savepoint(|tx| {
             let mut used = false;
-            let mut next = |tx: &mut Tx, input: Value| {
+            let given = access.map_or_else(|| input.clone(), |a| a.input(&input));
+            let mut real: Option<Value> = None;
+            let mut next = |tx: &mut Tx, back: Value| {
                 if used {
                     return Err(Error::internal("an around hook called next twice"));
                 }
                 used = true;
+                let input = match access {
+                    None => back,
+                    Some(a) => a.merge(&input, &given, &back).map_err(|field| {
+                        let error = overstepped(plugin, self.op, &field);
+                        evidence.refusal = Some(error.clone());
+                        error
+                    })?,
+                };
                 if let Err(error) = self
                     .inner
                     .validate_effective(tx, self.decl, &input, evidence)
@@ -813,13 +895,28 @@ impl OperationChain<'_> {
                     return Err(error);
                 }
                 self.inner.execution_stage(tx, self.op, "continued", plugin);
-                tx.with_savepoint(|tx| self.run(tx, rest, input, evidence))
+                let output = tx.with_savepoint(|tx| self.run(tx, rest, input, evidence))?;
+                Ok(match access {
+                    None => output,
+                    Some(a) => {
+                        let shown = a.result(&output);
+                        real = Some(output);
+                        shown
+                    }
+                })
             };
-            let output = hook(tx, self.op, input, &mut next);
+            let output = hook(tx, self.op, given.clone(), &mut next);
             // A Hook can recover from an ordinary handler failure. It cannot override a mandatory refusal.
             match &evidence.refusal {
                 Some(error) => Err(error.clone()),
-                None => output,
+                None => match (access, output) {
+                    (None, output) | (_, output @ Err(_)) => output,
+                    (Some(a), Ok(answer)) => match real {
+                        Some(whole) if a.result(&whole) == answer => Ok(whole),
+                        _ if a.answers => Ok(answer),
+                        _ => Err(overstepped(plugin, self.op, "the result")),
+                    },
+                },
             }
         });
         if result.is_err() {

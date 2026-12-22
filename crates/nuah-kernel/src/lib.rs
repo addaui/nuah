@@ -18,6 +18,7 @@ pub mod resolver;
 pub mod schema;
 pub mod setup;
 pub mod standins;
+pub mod strict_json;
 pub mod telemetry;
 pub mod text;
 pub mod upgrade;
@@ -31,6 +32,7 @@ pub use crate::plugin::*;
 pub use crate::ports::*;
 pub use crate::pulse::{PulseBatch, PulseEvent, PulseSignal};
 pub use crate::resolver::*;
+pub use crate::strict_json::strict_json;
 pub use crate::telemetry::{
     Check, ErrorInfo, Health, HeartbeatAdapter, Kind, Level, LogAdapter, MetricAdapter, Metrics,
     Record, Series, Snapshot, Span, TelemetrySettings, TraceAdapter,

@@ -71,7 +71,7 @@ impl ProfileStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("cannot read {}: {e}", self.path.display())),
             Ok(text) => {
-                let v: Value = serde_json::from_str(&text)
+                let v: Value = nuah_kernel::strict_json(&text)
                     .map_err(|e| format!("{} is not JSON: {e}", self.path.display()))?;
                 profile_from_json(&v).map(Some)
             }
@@ -407,7 +407,7 @@ pub fn move_to_successors(
     also: &[(String, String)],
 ) -> std::io::Result<Vec<(String, String)>> {
     let text = std::fs::read_to_string(path)?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+    let v: serde_json::Value = nuah_kernel::strict_json(&text).map_err(std::io::Error::other)?;
     let mut p = nuah_kernel::setup::profile_from_json(&v).map_err(std::io::Error::other)?;
     let moved = nuah_kernel::successors(catalog, &mut p, also);
     if !moved.is_empty() {
@@ -424,7 +424,7 @@ pub fn upgrade_saved(
     f: &mut dyn FnMut(&mut Profile) -> Vec<String>,
 ) -> std::io::Result<Vec<String>> {
     let text = std::fs::read_to_string(path)?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(std::io::Error::other)?;
+    let v: serde_json::Value = nuah_kernel::strict_json(&text).map_err(std::io::Error::other)?;
     let mut p = nuah_kernel::setup::profile_from_json(&v).map_err(std::io::Error::other)?;
     let notes = f(&mut p);
     if !notes.is_empty() {

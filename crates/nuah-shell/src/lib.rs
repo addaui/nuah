@@ -196,7 +196,7 @@ pub fn run(product: impl Product) -> ! {
             let read = |p: &PathBuf| -> Value {
                 let text = std::fs::read_to_string(p)
                     .unwrap_or_else(|e| die(&format!("cannot read {}: {e}", p.display())));
-                serde_json::from_str(&text)
+                nuah_kernel::strict_json(&text)
                     .unwrap_or_else(|e| die(&format!("{} is not JSON: {e}", p.display())))
             };
             let (text, pass) = schema_check(&read(&released), &read(&new));
@@ -770,7 +770,7 @@ fn context(
 fn read_profile(path: &std::path::Path) -> Profile {
     let text = std::fs::read_to_string(path)
         .unwrap_or_else(|e| die(&format!("cannot read {}: {e}", path.display())));
-    let v: Value = serde_json::from_str(&text)
+    let v: Value = nuah_kernel::strict_json(&text)
         .unwrap_or_else(|e| die(&format!("{} is not JSON: {e}", path.display())));
     nuah_kernel::setup::profile_from_json(&v)
         .unwrap_or_else(|e| die(&format!("{}: {e}", path.display())))

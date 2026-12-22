@@ -94,7 +94,7 @@ pub enum OpKind {
     Outbound,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Before,
@@ -116,6 +116,7 @@ pub enum CallPolicy {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct Requires {
     pub plugins: Vec<String>,
     /// Core Ports used: db, auth, policy, clock, ids.
@@ -126,6 +127,7 @@ pub struct Requires {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExtensionPointDef {
     #[serde(default)]
     pub policy: CallPolicy,
@@ -150,11 +152,13 @@ pub struct ExtensionPointDef {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct Defines {
     pub extension_points: BTreeMap<String, ExtensionPointDef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Provide {
     pub extension_point: String,
     #[serde(default)]
@@ -172,6 +176,7 @@ pub struct Provide {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IndexDecl {
     pub collection: String,
     /// One field; or give `fields` for several.
@@ -329,6 +334,7 @@ impl TryFrom<RawDataDecl> for DataDecl {
 ///
 /// [ADR 0005]: https://docs.addaui.com/nuah/adr/0005-policy-sees-the-resource-results-carry-what-you-may-do/
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResourceRef {
     /// Resource type, declared by the plugin that answers for it.
     #[serde(rename = "type")]
@@ -341,6 +347,7 @@ pub struct ResourceRef {
 /// array of objects; empty means the result itself) the kernel adds `can`, the permissions the Subject
 /// holds on the resource whose id is in field `id` of that object.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Affordances {
     #[serde(rename = "type")]
     pub kind: String,
@@ -351,6 +358,7 @@ pub struct Affordances {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct OperationDecl {
     pub kind: OpKind,
     pub description: String,
@@ -362,12 +370,17 @@ pub struct OperationDecl {
     pub affordances: Option<Affordances>,
     pub input: Value,
     pub output: Value,
+    /// What Hooks of other plugins may see and do here, by stage. A stage left out takes none (ADR 0230). The plugin's own Hooks
+    /// are part of its own work and need no entry.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub hooks: BTreeMap<Stage, HookAccess>,
     /// Reason codes this Operation may fail with (code -> English text), all under the plugin's namespaces.
     pub reasons: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct PermissionDecl {
     pub description: String,
     /// Roles that hold it by default; the Profile may change this.
@@ -391,6 +404,7 @@ pub enum SlotResult {
 /// [ADR 0012]: https://docs.addaui.com/nuah/adr/0012-slot-actions-name-operations-faces-declare-slots/
 /// [ADR 0016]: https://docs.addaui.com/nuah/adr/0016-slot-items-are-declared-in-manifests-listed-by-describe-and-checked-against-each-face/
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SlotFill {
     /// The Slot, named by the Face: `project.actions`.
     pub slot: String,
@@ -412,7 +426,126 @@ pub struct SlotFill {
     pub order: i32,
 }
 
+/// What a Hook may see and do on an Operation of another plugin. The owner of the Operation offers it, the Hook asks for it (never
+/// for more), and the operator grants exactly what was asked. Fields are top-level names; whoever may change one may read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HookAccess {
+    /// Input fields the Hook receives.
+    pub reads: Vec<String>,
+    /// Input fields it may also change, add or take out (`before` and `around`).
+    pub writes: Vec<String>,
+    /// Fields of the result it receives (`around` and `after`).
+    pub output: Vec<String>,
+    /// Its refusal or failure stops the call. Without this the call goes on as if the Hook were not there.
+    pub veto: bool,
+    /// An `around` Hook may answer without the handler, or change the result.
+    pub answers: bool,
+}
+
+impl HookAccess {
+    pub(crate) fn within(&self, offer: &HookAccess) -> bool {
+        let all = |want: &[String], have: &[&[String]]| {
+            want.iter().all(|f| have.iter().any(|h| h.contains(f)))
+        };
+        all(&self.reads, &[&offer.reads, &offer.writes])
+            && all(&self.writes, &[&offer.writes])
+            && all(&self.output, &[&offer.output])
+            && (offer.veto || !self.veto)
+            && (offer.answers || !self.answers)
+    }
+
+    /// The input as the Hook gets it.
+    pub(crate) fn input(&self, full: &Value) -> Value {
+        pick(full, |k| self.reads.contains(k) || self.writes.contains(k))
+    }
+
+    /// The result as the Hook gets it.
+    pub(crate) fn result(&self, full: &Value) -> Value {
+        pick(full, |k| self.output.contains(k))
+    }
+
+    /// Put what the Hook changed back into the whole input, or name the first field it had no right to change.
+    pub(crate) fn merge(
+        &self,
+        full: &Value,
+        given: &Value,
+        back: &Value,
+    ) -> std::result::Result<Value, String> {
+        let (Some(given), Some(back)) = (given.as_object(), back.as_object()) else {
+            return Err("the whole input".into());
+        };
+        let mut out = full.clone();
+        for k in given.keys().chain(back.keys()) {
+            if given.get(k) == back.get(k) {
+                continue;
+            }
+            if !self.writes.contains(k) {
+                return Err(k.clone());
+            }
+            match (back.get(k), out.as_object_mut()) {
+                (Some(v), Some(o)) => {
+                    o.insert(k.clone(), v.clone());
+                }
+                (None, Some(o)) => {
+                    o.remove(k);
+                }
+                _ => return Err(k.clone()),
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn pick(v: &Value, keep: impl Fn(&String) -> bool) -> Value {
+    let fields = v.as_object().into_iter().flatten();
+    Value::Object(
+        fields
+            .filter(|(k, _)| keep(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    )
+}
+
+impl HookDecl {
+    /// The grant this Hook needs in the Profile for one Operation of another plugin. It spells out all the Hook may see and do, so
+    /// a release that asks for more needs a new grant.
+    pub fn grant(&self, owner: &str, op: &str) -> String {
+        let stage = match self.stage {
+            Stage::Before => "before",
+            Stage::Around => "around",
+            Stage::After => "after",
+        };
+        let a = &self.access;
+        let mut parts = vec![];
+        for (name, fields) in [
+            ("reads", &a.reads),
+            ("writes", &a.writes),
+            ("output", &a.output),
+        ] {
+            if !fields.is_empty() {
+                let sorted: std::collections::BTreeSet<&str> =
+                    fields.iter().map(String::as_str).collect();
+                parts.push(format!(
+                    "{name}={}",
+                    sorted.into_iter().collect::<Vec<_>>().join(",")
+                ));
+            }
+        }
+        if a.veto {
+            parts.push("veto".into());
+        }
+        if a.answers {
+            parts.push("answers".into());
+        }
+        format!("hook:{stage}:{owner}:{op}:{}", parts.join(";"))
+            .trim_end_matches(':')
+            .into()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HookDecl {
     pub stage: Stage,
     /// An Operation name, `ns.*` or `*`.
@@ -421,6 +554,12 @@ pub struct HookDecl {
     pub order: i32,
     /// The name the code binds its handler under.
     pub handler: String,
+    /// What it needs on an Operation of another plugin. Not used on the plugin's own Operations.
+    #[serde(default)]
+    pub access: HookAccess,
+    /// The plugin works without this Hook, so the operator may leave it ungranted.
+    #[serde(default)]
+    pub optional: bool,
     /// Reason codes this hook may refuse with, under the hook plugin's namespaces. They are added to
     /// the contract of every Operation the hook is attached to.
     #[serde(default)]
@@ -428,6 +567,7 @@ pub struct HookDecl {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListenerDecl {
     pub id: String,
     /// Event kinds, `ns.*` allowed.
@@ -437,12 +577,14 @@ pub struct ListenerDecl {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct EventDecl {
     pub description: String,
     pub data: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub id: String,
     pub version: String,
@@ -628,8 +770,9 @@ impl Manifest {
     }
 
     pub fn parse(src: &str) -> Result<Manifest, String> {
-        let m: Manifest =
-            serde_json::from_str(src).map_err(|e| format!("manifest does not parse: {e}"))?;
+        let m: Manifest = crate::strict_json::strict_json(src)
+            .and_then(serde_json::from_value)
+            .map_err(|e| format!("manifest does not parse: {e}"))?;
         for (point, file) in &m.browser {
             if !valid_browser_file(file) {
                 return Err(format!("bad_browser_file: the Browser module for {point} must be a relative path of letters, digits, '.', '_', '-' and '/', without '..': {file:?}"));
@@ -932,9 +1075,12 @@ mod class_tests {
 
     #[test]
     fn nothing_a_plugin_writes_in_its_manifest_can_name_its_own_class() {
-        // there is no `class` or `kind` field to write: a manifest that tries is read, and the field ignored
-        let c = m(json!({"fills": "db", "class": "feature", "kind": "feature"})).class();
-        assert_eq!(c.class, PluginClass::Platform);
+        // there is no `class` or `kind` field to write: a manifest that tries is refused
+        for field in ["class", "kind"] {
+            let mut j = json!({"id": "@t/plugin", "version": "1.0.0", "fills": "db"});
+            j[field] = json!("feature");
+            assert!(Manifest::parse(&j.to_string()).unwrap_err().contains(field));
+        }
     }
 
     #[test]

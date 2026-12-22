@@ -3,7 +3,9 @@
 //! so every handler can trust the shape of its input.
 //!
 //! Supported: type (string or list), enum, required, properties, additionalProperties (false, or a
-//! schema for the other keys), minLength, maxLength, minimum, maximum, items, minItems, maxItems.
+//! schema for the other keys), minLength, maxLength, minimum, maximum, items, minItems, maxItems,
+//! minProperties, maxProperties. A rule outside this list is refused when the declaration is read ([`unsupported`]): a rule that is
+//! written down and never checked is worse than none.
 
 use crate::error::{Error, Result};
 use serde_json::Value;
@@ -79,6 +81,23 @@ fn check(schema: &Value, v: &Value, path: &str, defer_references: bool) -> Resul
                     if !map.contains_key(key) {
                         return Err(Error::invalid(&join(path, key), "is required"));
                     }
+                }
+            }
+            let count = map.len() as u64;
+            if let Some(min) = obj.get("minProperties").and_then(|m| m.as_u64()) {
+                if count < min {
+                    return Err(Error::invalid(
+                        name,
+                        &format!("needs at least {min} entries"),
+                    ));
+                }
+            }
+            if let Some(max) = obj.get("maxProperties").and_then(|m| m.as_u64()) {
+                if count > max {
+                    return Err(Error::invalid(
+                        name,
+                        &format!("allows at most {max} entries"),
+                    ));
                 }
             }
             let props = obj.get("properties").and_then(|p| p.as_object());
@@ -160,6 +179,82 @@ fn check(schema: &Value, v: &Value, path: &str, defer_references: bool) -> Resul
     Ok(())
 }
 
+const TYPES: [&str; 7] = [
+    "string", "boolean", "null", "object", "array", "number", "integer",
+];
+/// Words that only describe a value; nothing is checked for them. Names starting with `x-` are Nuah's own notes.
+const NOTES: [&str; 8] = [
+    "title",
+    "description",
+    "default",
+    "examples",
+    "deprecated",
+    "readOnly",
+    "writeOnly",
+    "$comment",
+];
+
+/// Every rule in `schema` this checker would not enforce, each with the path it stands at.
+pub fn unsupported(schema: &Value) -> Vec<String> {
+    let mut out = vec![];
+    collect(schema, "", &mut out);
+    out
+}
+
+fn collect(schema: &Value, path: &str, out: &mut Vec<String>) {
+    let at = |k: &str| join(path, k);
+    let obj = match schema {
+        Value::Null => return,
+        Value::Object(o) => o,
+        _ => {
+            return out.push(format!(
+                "{} is not a schema",
+                if path.is_empty() { "input" } else { path }
+            ))
+        }
+    };
+    for (k, v) in obj {
+        let ok = match k.as_str() {
+            "type" => {
+                let known = |t: &Value| t.as_str().is_some_and(|t| TYPES.contains(&t));
+                match v {
+                    Value::Array(a) => !a.is_empty() && a.iter().all(known),
+                    one => known(one),
+                }
+            }
+            "enum" => v.is_array(),
+            "required" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+            "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties"
+            | "maxProperties" => v.is_u64(),
+            "minimum" | "maximum" => v.is_number(),
+            "properties" => {
+                if let Some(p) = v.as_object() {
+                    for (name, sub) in p {
+                        collect(sub, &at(name), out);
+                    }
+                }
+                v.is_object()
+            }
+            "additionalProperties" => {
+                if v.is_object() {
+                    collect(v, &at("*"), out);
+                }
+                v.is_object() || v.is_boolean()
+            }
+            "items" => {
+                if v.is_object() {
+                    collect(v, &at("[]"), out);
+                }
+                v.is_object()
+            }
+            note => note.starts_with("x-") || NOTES.contains(&note),
+        };
+        if !ok {
+            out.push(at(k));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +280,26 @@ mod tests {
             "7.0 is a float, not an integer"
         );
         assert!(validate(&s, &json!({"d":3})).is_err());
+    }
+
+    #[test]
+    fn a_rule_that_would_not_be_checked_is_named_with_its_path() {
+        let s = json!({"type":"object","properties":{
+            "code":{"type":"string","pattern":"^a"},"n":{"type":"strng"},
+            "l":{"type":"array","items":{"type":"string","format":"email"}},
+            "title":{"type":"string","title":"Name","x-tier":"owner","default":""}},
+            "additionalProperties":{"oneOf":[]}});
+        let mut found = unsupported(&s);
+        found.sort();
+        assert_eq!(found, ["*.oneOf", "code.pattern", "l.[].format", "n.type"]);
+        assert!(unsupported(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn the_number_of_entries_of_an_object_is_checked() {
+        let s = json!({"type":"object","minProperties":1,"maxProperties":2});
+        assert!(validate(&s, &json!({})).is_err());
+        assert!(validate(&s, &json!({"a":1,"b":2})).is_ok());
+        assert!(validate(&s, &json!({"a":1,"b":2,"c":3})).is_err());
     }
 }

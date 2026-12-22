@@ -47,6 +47,7 @@ impl Plugin for Notes {
                 "notes.book.list": {"kind": "query", "affordances": {"type":"notes.book","id":"id","at":"books"}},
                 "notes.add": {"kind": "command", "permission": "notes.write", "resource": {"type":"notes.book","id":"book"},
                     "reasons": {"notes.too_many": "A book holds at most 3 notes"},
+                    "hooks": {"before": {"writes": ["text"], "veto": true}, "around": {"writes": ["text"], "output": ["id", "text"], "veto": true}},
                     "input": {"type":"object","required":["book","text"],"properties":{"book":{"type":"string"},"text":{"type":"string","minLength":1,"maxLength":200}},"additionalProperties":false},
                     "output": {"type":"object","required":["id","text"]}},
                 "notes.add_two": {"kind": "command", "permission": "notes.write", "resource": {"type":"notes.book","id":"book"},
@@ -275,8 +276,8 @@ impl Plugin for Wrapper {
         m(
             json!({"id": "@test/wrapper", "version": "1.0.0", "namespaces": ["wrapper"],
             "hooks": [
-                {"stage": "around", "on": "notes.add", "order": 0, "handler": "wrapper.shout"},
-                {"stage": "before", "on": "notes.add", "order": 5, "handler": "wrapper.first"}
+                {"stage": "around", "on": "notes.add", "order": 0, "handler": "wrapper.shout", "access": {"writes": ["text"], "output": ["id", "text"], "veto": true}},
+                {"stage": "before", "on": "notes.add", "order": 5, "handler": "wrapper.first", "access": {"writes": ["text"], "veto": true}}
             ]}),
         )
     }
@@ -310,6 +311,11 @@ pub fn profile(enabled: &[&str]) -> Profile {
     };
     p.grants
         .insert("@test/notes".into(), vec!["emit".into(), "call".into()]);
+    if enabled.contains(&"@test/wrapper") {
+        let hooks = Wrapper.manifest().hooks;
+        let grants = hooks.iter().map(|h| h.grant("@test/notes", "notes.add"));
+        p.grants.insert("@test/wrapper".into(), grants.collect());
+    }
     p
 }
 

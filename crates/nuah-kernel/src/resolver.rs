@@ -73,8 +73,11 @@ struct ProfileFile {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     contract: Option<String>,
+    #[serde(deserialize_with = "crate::strict_json::unique_map")]
     plugins: BTreeMap<String, EntryFile>,
+    #[serde(deserialize_with = "crate::strict_json::unique_map")]
     bindings: BTreeMap<String, String>,
+    #[serde(deserialize_with = "crate::strict_json::unique_map")]
     permissions: BTreeMap<String, Vec<String>>,
     telemetry: crate::telemetry::TelemetrySettings,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -349,15 +352,68 @@ pub struct HookEntry {
     pub order: i32,
     pub plugin: String,
     pub handler: String,
+    /// The Operations it runs on. None is the plugin's own Operation; otherwise what the operator granted.
+    pub targets: BTreeMap<String, Option<HookAccess>>,
 }
 
 impl HookEntry {
     pub fn matches(&self, op: &str) -> bool {
-        match self.on.strip_suffix(".*") {
-            Some(prefix) => op.starts_with(&format!("{prefix}.")),
-            None => self.on == "*" || self.on == op,
+        self.targets.contains_key(op)
+    }
+}
+
+fn hook_names(on: &str, op: &str) -> bool {
+    match on.strip_suffix(".*") {
+        Some(prefix) => op.starts_with(&format!("{prefix}.")),
+        None => on == "*" || on == op,
+    }
+}
+
+/// Which Operations a Hook runs on. On its own plugin's it always does. On another's the owner must offer the stage and the
+/// operator must grant exactly what the Hook asks (ADR 0230, 0335).
+fn hook_targets(
+    id: &str,
+    h: &HookDecl,
+    enabled: &BTreeMap<String, Manifest>,
+    ops: &BTreeMap<String, String>,
+    granted: &[String],
+    asked: &mut BTreeSet<String>,
+    ps: &mut Vec<Problem>,
+) -> BTreeMap<String, Option<HookAccess>> {
+    let mut out = BTreeMap::new();
+    for (op, owner) in ops.iter().filter(|(op, _)| hook_names(&h.on, op)) {
+        if owner == id {
+            out.insert(op.clone(), None);
+            continue;
+        }
+        let named = h.on == *op;
+        let d = &enabled[owner].operations[op];
+        if d.kind == OpKind::Outbound && h.stage != Stage::Before {
+            continue; // reported by `hook_on_outbound` when it names the Operation
+        }
+        let grant = h.grant(owner, op);
+        asked.insert(grant.clone());
+        let Some(offer) = d.hooks.get(&h.stage) else {
+            if named {
+                ps.push(problem("hook_not_offered", &[id, owner], format!("{id} hooks {op} at stage {:?}, which {owner} does not offer to other plugins", h.stage)));
+            }
+            continue;
+        };
+        if !h.access.within(offer) || (h.stage == Stage::Around && !h.access.veto) {
+            if named {
+                ps.push(problem("hook_not_offered", &[id, owner], format!("{id} asks for more on {op} at stage {:?} than {owner} offers (an around hook always needs `veto`)", h.stage)));
+            }
+            continue;
+        }
+        if granted.contains(&grant) {
+            out.insert(op.clone(), Some(h.access.clone()));
+        } else if !h.optional {
+            let mut p = problem("hook_not_granted", &[id, owner], format!("{id} wants to take part in {op} of {owner}; the profile does not grant it {grant}"));
+            p.details = json!({ "grant": grant });
+            ps.push(p);
         }
     }
+    out
 }
 
 pub struct ActivePlugin {
@@ -737,7 +793,49 @@ fn resolve_declarations(
 
     // 4. references between declarations
     for (id, m) in &enabled {
+        let mut schemas: Vec<(String, &Value)> = vec![("its settings".into(), &m.settings_schema)];
+        for (n, d) in &m.operations {
+            schemas.push((format!("the input of {n}"), &d.input));
+            schemas.push((format!("the output of {n}"), &d.output));
+        }
+        for (n, d) in &m.events {
+            schemas.push((format!("the event {n}"), &d.data));
+        }
+        for (n, d) in &m.defines.extension_points {
+            schemas.push((format!("the data of {n}"), &d.data));
+            schemas.push((format!("the input of {n}"), &d.input));
+            schemas.push((format!("the output of {n}"), &d.output));
+        }
+        for (what, schema) in schemas {
+            for rule in crate::schema::unsupported(schema) {
+                ps.push(problem(
+                    "unsupported_value_rule",
+                    &[id],
+                    format!("{id}: {what} has a rule Nuah cannot check: {rule}"),
+                ));
+            }
+        }
         for (op, d) in &m.operations {
+            for (stage, a) in &d.hooks {
+                if let Some(target) = d.resource.as_ref().filter(|r| a.writes.contains(&r.id)) {
+                    ps.push(problem("hook_protected_field", &[id], format!("{op} lets hooks change {} at stage {stage:?}; the field that names the target of an Operation may only be read", target.id)));
+                }
+                for (schema, fields) in [
+                    (&d.input, vec![&a.reads, &a.writes]),
+                    (&d.output, vec![&a.output]),
+                ] {
+                    let Some(known) = schema["properties"].as_object() else {
+                        continue;
+                    };
+                    for f in fields
+                        .into_iter()
+                        .flatten()
+                        .filter(|f| !known.contains_key(*f))
+                    {
+                        ps.push(problem("hook_unknown_field", &[id], format!("{op} offers hooks the field {f} at stage {stage:?}, which its schema does not have")));
+                    }
+                }
+            }
             if let Some(perm) = &d.permission {
                 if !permission_owner.contains_key(perm) {
                     ps.push(problem(
@@ -835,7 +933,7 @@ fn resolve_declarations(
             }
         }
         for g in p.grants.get(id).into_iter().flatten() {
-            if !m.requires.capabilities.contains(g) {
+            if !g.starts_with("hook:") && !m.requires.capabilities.contains(g) {
                 ps.push(problem("capability_not_requested", &[id], format!("the profile grants {id} the capability {g}, which its manifest never asked for")));
             }
         }
@@ -1145,14 +1243,38 @@ fn resolve_declarations(
 
     // 7. hooks, permission table, settings, hash
     for (id, m) in &enabled {
+        let mut asked = BTreeSet::new();
         for h in &m.hooks {
+            let granted = p.grants.get(id).map(Vec::as_slice).unwrap_or_default();
+            let targets = hook_targets(id, h, &enabled, &plan.ops, granted, &mut asked, &mut ps);
             plan.hooks.push(HookEntry {
+                targets,
                 stage: h.stage,
                 on: h.on.clone(),
                 order: h.order,
                 plugin: id.clone(),
                 handler: h.handler.clone(),
             });
+        }
+        for g in p
+            .grants
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|g| g.starts_with("hook:"))
+        {
+            // a grant for a plugin that is switched off waits for it, like its settings do
+            let owner_on = g
+                .splitn(4, ':')
+                .nth(2)
+                .is_some_and(|o| enabled.contains_key(o));
+            if owner_on && !asked.contains(g) {
+                ps.push(problem(
+                    "capability_not_requested",
+                    &[id],
+                    format!("the profile grants {id} {g}, which none of its hooks asks for"),
+                ));
+            }
         }
         for (perm, d) in &m.permissions {
             plan.table.insert(perm.clone(), d.default.clone());

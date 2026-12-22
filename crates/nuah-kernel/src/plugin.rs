@@ -972,6 +972,8 @@ pub struct Outbound<'a> {
     pub(crate) who: &'a crate::ports::Identity,
     pub(crate) request: &'a str,
     pub(crate) correlation: Option<&'a str>,
+    /// What the person signed in with, so work that takes long can see that they still may.
+    pub(crate) credential: Option<&'a str>,
 }
 
 /// What the program running the Core offers to plugins ([ADR 0041]): the state of the identity file and the
@@ -1082,6 +1084,13 @@ impl<'a> Outbound<'a> {
         let id = format!("{}\u{1f}{}\u{1f}{}", self.plugin, self.who.subject, name);
         let mut found = None;
         self.core.inner.db.read(&mut |r| {
+            if let Some(c) = self.credential {
+                let now = self.core.inner.clock.now();
+                let still = self.core.inner.auth.authenticate(r, c, now)?;
+                if still.is_none_or(|i| i.subject != self.who.subject) {
+                    return Err(Error::unauthenticated());
+                }
+            }
             found = r
                 .get(SECRETS, &id)?
                 .filter(|d| !d.deleted)
@@ -1094,7 +1103,7 @@ impl<'a> Outbound<'a> {
     pub fn call(&self, op: &str, input: Value) -> Result<Value> {
         self.core.inner.check_call(&self.plugin, op)?;
         self.core
-            .call_as_with(self.who, op, input, None, self.correlation)
+            .call_nested(self.who, op, input, self.correlation, self.credential)
             .map(|r| r.output)
     }
 
@@ -1110,6 +1119,7 @@ impl<'a> Outbound<'a> {
         self.core.inner.check_call(&self.plugin, op)?;
         let (core, who) = (self.core.clone(), self.who.clone());
         let (op, correlation) = (op.to_string(), self.correlation.map(str::to_string));
+        let credential = self.credential.map(str::to_string);
         // the new thread goes on counting where this one is, so a plugin cannot call itself without end this way
         let depth = crate::pipeline::DEPTH.with(|d| d.get());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1118,7 +1128,13 @@ impl<'a> Outbound<'a> {
             .spawn(move || {
                 crate::pipeline::DEPTH.with(|d| d.set(depth));
                 let r = core
-                    .call_as_with(&who, &op, input, None, correlation.as_deref())
+                    .call_nested(
+                        &who,
+                        &op,
+                        input,
+                        correlation.as_deref(),
+                        credential.as_deref(),
+                    )
                     .map(|r| r.output);
                 let _ = tx.send(r);
             })
