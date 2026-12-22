@@ -277,6 +277,7 @@ impl UpgradeProblem {
             "names_merge" => format!("{at}: two stored names become this one name; one of them would overwrite the other"),
             "documents_do_not_fit" => format!("{at}: {} stored document(s) do not fit the new schema after the declared changes (for example {}: {})", p["count"], p["example"], p["reason"]),
             "unique_conflict" => format!("{at}: {} stored document(s) share values the new unique index on {} forbids (for example {})", p["count"], p["fields"], p["example"]),
+            "still_used" => format!("{at} would be deleted, but {} document(s) of other collections still need what is in it", p["count"]),
             other => format!("{at}: {other}"),
         }
     }

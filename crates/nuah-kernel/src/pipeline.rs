@@ -341,6 +341,7 @@ impl Core {
                         depth: 0,
                         secrets: Default::default(),
                         provide_data: Value::Null,
+                        system: false,
                     };
                     out = Some(guarded(|| inner.execute(&mut tx, op, input.clone()))?);
                     Ok(())
@@ -375,6 +376,7 @@ impl Core {
                         depth: 0,
                         secrets: Default::default(),
                         provide_data: Value::Null,
+                        system: false,
                     };
                     prepared = Some((
                         guarded(|| inner.prepare_outbound(&mut tx, op, input.clone()))?,
@@ -452,7 +454,7 @@ impl Core {
                     let now = inner.clock.now();
                     if let Some(id) = &idem_id {
                         // Authorization comes first, so a removed member cannot read an old result by replaying a key.
-                        let probe = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::R(&*w), events: &mut vec![], docs: &mut vec![], signals: vec![], depth: 0, secrets: Default::default(), provide_data: Value::Null };
+                        let probe = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::R(&*w), events: &mut vec![], docs: &mut vec![], signals: vec![], depth: 0, secrets: Default::default(), provide_data: Value::Null, system: false };
                         schema::validate(&decl.input, &input)?;
                         inner.authorize(&probe, decl, &input)?;
                         if let Some(d) = w.get("_idem", id)? {
@@ -485,7 +487,7 @@ impl Core {
                     let (mut events, mut docs) = (vec![], vec![]);
                     let mut evidence = EffectiveCall::default();
                     let output = {
-                        let mut tx = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::W(&mut *w), events: &mut events, docs: &mut docs, signals: vec![], depth: 0, secrets: Default::default(), provide_data: Value::Null };
+                        let mut tx = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::W(&mut *w), events: &mut events, docs: &mut docs, signals: vec![], depth: 0, secrets: Default::default(), provide_data: Value::Null, system: false };
                         let out = guarded(|| inner.execute_with_evidence(&mut tx, op, input.clone(), &mut evidence))?;
                         signals = std::mem::take(&mut tx.signals);
                         out

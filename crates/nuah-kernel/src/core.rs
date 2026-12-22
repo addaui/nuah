@@ -694,6 +694,16 @@ fn housekeeping(core: Core, stop: Arc<std::sync::atomic::AtomicBool>) {
             .tick(core.inner.clock.now(), || core.health());
         if rounds % 600 == 0 {
             let _ = core.prune_log(crate::pipeline::CHANGE_RETENTION);
+            if let Err(e) = core.clean_up() {
+                core.log_error(
+                    Level::Error,
+                    "nuah.kernel",
+                    "cleanup.failed",
+                    json!({}),
+                    &e,
+                    None,
+                );
+            }
         }
         // A commit wakes the loop at once; once a second covers another process writing the same database.
         let started = Instant::now();
@@ -972,6 +982,7 @@ impl Inner {
     fn prepare_storage(&self, watch: Option<crate::upgrade::OnUpgrade>) -> Result<()> {
         let mut have_of: BTreeMap<&String, u32> = BTreeMap::new();
         let mut upgrading = vec![];
+        self.hand_over()?;
         let mut refused: Vec<crate::upgrade::UpgradeProblem> = vec![];
         // for an Upgrade report: each plugin's name and versions, stored and new
         let mut versions = serde_json::Map::new();
@@ -1096,6 +1107,19 @@ impl Inner {
             }
             match crate::upgrade::plan(id, &old, &new) {
                 Ok(plan) => {
+                    let held = self.held_by_others(&plan)?;
+                    if !held.is_empty() {
+                        refused.extend(held.into_iter().map(|(collection, count)| {
+                            crate::upgrade::UpgradeProblem {
+                                plugin: id.clone(),
+                                collection,
+                                path: String::new(),
+                                code: "still_used".into(),
+                                params: json!({"count": count}),
+                            }
+                        }));
+                        continue;
+                    }
                     let stepped = new
                         .steps
                         .iter()
@@ -1158,6 +1182,7 @@ impl Inner {
         }
         for (id, a) in &self.plan.active {
             // ownership is claimed once, in the database
+            let mut new = BTreeSet::new();
             self.db.write(&mut |w| {
                 let now = self.clock.now();
                 for c in &a.manifest.data.collections {
@@ -1171,6 +1196,7 @@ impl Inner {
                         }
                         Some(_) => {}
                         None => {
+                            new.insert(c.clone());
                             w.put(
                                 "_meta",
                                 &key,
@@ -1210,6 +1236,8 @@ impl Inner {
                     }
                 }
             }
+            self.record_lifecycles(id, &new)?;
+            self.record_references(id, a)?;
             let (want, have) = (data.version, have_of[id]);
             if have == 0 {
                 // new data: the plugin seeds what a first start needs, and the schema it was written under is recorded
@@ -1269,6 +1297,32 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// The Collections an upgrade would drop although documents elsewhere still need what is in them, with how many.
+    fn held_by_others(&self, plan: &crate::upgrade::UpgradePlan) -> Result<Vec<(String, u64)>> {
+        let gone: Vec<&str> = plan
+            .collections
+            .iter()
+            .filter(|c| c.removed)
+            .map(|c| c.from.as_str())
+            .collect();
+        let mut out = vec![];
+        self.db.read(&mut |r| {
+            out.clear();
+            for c in &gone {
+                let mut q = Query::new().eq("to_in", *c).eq("as", "retains");
+                for g in &gone {
+                    q = q.ne("from_in", *g);
+                }
+                let n = r.count(crate::references::EDGES, &q.conds)?;
+                if n > 0 {
+                    out.push((c.to_string(), n));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// Before an upgrade with no Upgrade step: apply the declared changes to every stored Document in memory and check
@@ -1559,6 +1613,7 @@ impl Inner {
             let wr = tx.wr()?;
             for w in work.iter().filter(|w| w.removed || w.to != w.from) {
                 wr.delete("_meta", &format!("collection:{}", w.from), Expect::Any, now)?;
+                wr.delete("_meta", &format!("refs:{}", w.from), Expect::Any, now)?;
             }
             wr.put(
                 "_meta",
@@ -1582,6 +1637,10 @@ impl Inner {
         // the indexes of a Collection that was renamed or removed go with its old name
         for w in work.iter().filter(|w| w.removed || w.to != w.from) {
             self.db.retain_indexes(&w.from, &[])?;
+            self.forget_references(id, &w.from)?;
+            if !w.removed {
+                self.retarget_references(id, &w.from, &w.to)?;
+            }
         }
         Ok(())
     }
@@ -1617,6 +1676,7 @@ impl Inner {
                     depth: 0,
                     secrets: Default::default(),
                     provide_data: Value::Null,
+                    system: true,
                 };
                 out = f(&mut tx);
                 if out.is_err() {

@@ -247,6 +247,9 @@ pub struct DataDecl {
     pub per_subject: std::collections::BTreeSet<String>,
     /// The fields of each owned Collection the schema marks `"x-secret": true`; their values stay out of events and logs.
     pub secrets: BTreeMap<String, Vec<String>>,
+    /// What each owned Collection holds and points at ([`Information`](crate::references::Information)), from the `x-` words of its schema.
+    #[serde(skip)]
+    pub information: BTreeMap<String, crate::references::Information>,
 }
 
 /// `DataDecl` as written in a Manifest, before the schema file is unpacked.
@@ -282,6 +285,7 @@ impl TryFrom<RawDataDecl> for DataDecl {
             searches: BTreeMap::new(),
             per_subject: Default::default(),
             secrets: BTreeMap::new(),
+            information: BTreeMap::new(),
         };
         let Some(schema) = r.schema else { return Ok(d) };
         if !d.collections.is_empty()
@@ -319,6 +323,10 @@ impl TryFrom<RawDataDecl> for DataDecl {
             let secret = crate::upgrade::secret_fields(s);
             if !secret.is_empty() {
                 d.secrets.insert(c.clone(), secret);
+            }
+            // a mistake is reported by the Resolver, with the plugin's name
+            if let Ok(i) = crate::references::Information::of(s) {
+                d.information.insert(c.clone(), i);
             }
         }
         if !d.searches.is_empty()

@@ -5,6 +5,7 @@
 
 pub mod agreement;
 pub mod change;
+pub mod cleanup;
 pub mod contract;
 pub mod core;
 pub mod db;
@@ -20,6 +21,7 @@ pub mod plugin;
 pub mod ports;
 pub mod protection;
 pub mod pulse;
+pub mod references;
 pub mod resolver;
 pub mod schema;
 pub mod setup;
@@ -38,6 +40,10 @@ pub use crate::change::{
     compare_profiles, go_back, Approval, ChangeImpact, ChangePolicy, Difference, GrantChange,
     Recoverable, RecoveryNote,
 };
+pub use crate::cleanup::{
+    Blocker, Candidate, Cleanup, Dataset, Done, Removal, Scope, Storage, Waste, CLEANUP_MOST,
+    CLEANUP_VALID,
+};
 pub use crate::core::{Core, Services};
 pub use crate::db::*;
 pub use crate::declaration::{
@@ -52,6 +58,9 @@ pub use crate::plugin::*;
 pub use crate::ports::*;
 pub use crate::protection::{Protection, Protections, Suspended};
 pub use crate::pulse::{PulseBatch, PulseEvent, PulseSignal};
+pub use crate::references::{
+    Coverage, Extracts, Information, Lifecycle, RefDecl, RefKind, Reference,
+};
 pub use crate::resolver::*;
 pub use crate::strict_json::strict_json;
 pub use crate::telemetry::{

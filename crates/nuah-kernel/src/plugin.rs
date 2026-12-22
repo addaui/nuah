@@ -7,6 +7,7 @@ use crate::db::*;
 use crate::error::{Category, Error, Result};
 use crate::manifest::{CallPolicy, Manifest, OpKind};
 use crate::ports::{Auth, Clock, Ids, Net, Policy};
+use crate::references::{RefKind, Reference};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -212,6 +213,12 @@ pub trait Plugin: Send + Sync {
     fn init_data(&self, _tx: &mut Tx) -> Result<()> {
         Ok(())
     }
+    /// The references in `body` that the schema cannot mark, for a Collection that declares `x-extracts` (ADR 0244): the pictures
+    /// inside a rich text, for example. Called on every write and when the record is made again; it must depend on `body` alone,
+    /// and name only the targets `x-extracts` lists. Raise its `version` when this reads differently.
+    fn references(&self, _collection: &str, _body: &Value) -> Vec<crate::references::Reference> {
+        vec![]
+    }
     /// An Upgrade step ([ADR 0091]): called for every batch of every Collection when the data moves past a Data version
     /// listed in `steps`, after the kernel applied the declared renames, removals and defaults. `batch` holds the
     /// Documents (id, body) under their new Collection name `collection`; change bodies in place, remove an entry to
@@ -252,6 +259,8 @@ pub struct Tx<'a> {
     pub(crate) secrets: std::sync::Mutex<Vec<String>>,
     /// The data of the `provides` entry a Provider is being called for; `Null` outside such a call.
     pub(crate) provide_data: Value,
+    /// The kernel's own work (first data, an upgrade), done for nobody: what is there may be pointed at and seen.
+    pub(crate) system: bool,
 }
 
 /// The body field the Core keeps the person in for a `per_subject` Collection. A plugin can neither set nor see it.
@@ -575,7 +584,35 @@ impl<'a> Tx<'a> {
             .get(collection, id)?
             .filter(|d| !d.deleted)
             .and_then(|d| self.mine(&subject, d))
+            .map(|d| self.only_within_reach(collection, vec![d]))
+            .transpose()?
+            .and_then(|mut d| d.pop())
             .map(|d| self.seen(collection, self.only_declared(collection, d))))
+    }
+    /// Without the derived documents whose sources the caller may not see, or whose rights nobody can answer for (doctrine DATA-02).
+    fn only_within_reach(&self, collection: &str, docs: Vec<Doc>) -> Result<Vec<Doc>> {
+        if !self.guards_sources(collection) {
+            return Ok(docs);
+        }
+        let mut out = vec![];
+        for d in docs {
+            let sources = crate::references::from(self.rd(), collection, &d.id)?;
+            let mut open = true;
+            for s in sources.iter().filter(|s| s.kind == RefKind::DerivedFrom) {
+                open &= self.inner.reaches(self.rd(), self.who, &s.to, &s.id)?;
+            }
+            if open {
+                out.push(d);
+            }
+        }
+        Ok(out)
+    }
+    fn guards_sources(&self, collection: &str) -> bool {
+        !self.system
+            && self
+                .inner
+                .information(collection)
+                .is_some_and(|(_, i)| i.made_from())
     }
     pub fn query(&self, collection: &str, q: &Query) -> Result<Page> {
         self.may_read(collection)?;
@@ -603,8 +640,8 @@ impl<'a> Tx<'a> {
             q.conds = Self::with_subject(&subject, &q.conds);
         }
         let mut page = self.rd().query(collection, &q)?;
-        page.items = page
-            .items
+        page.items = self
+            .only_within_reach(collection, page.items)?
             .into_iter()
             .filter_map(|d| self.mine(&subject, d))
             .map(|d| self.seen(collection, self.only_declared(collection, d)))
@@ -617,6 +654,22 @@ impl<'a> Tx<'a> {
         let subject = self.subject_for(collection)?;
         if subject.is_some() {
             self.refuse_subject_paths(conds.iter().map(|c| c.field.as_str()))?;
+        }
+        if self.guards_sources(collection) {
+            let mut q = Query {
+                conds: Self::with_subject(&subject, conds),
+                limit: 500,
+                ..Query::new()
+            };
+            let mut n = 0;
+            loop {
+                let page = self.rd().query(collection, &q)?;
+                n += self.only_within_reach(collection, page.items)?.len() as u64;
+                match page.next {
+                    Some(next) => q.offset = next,
+                    None => return Ok(n),
+                }
+            }
         }
         self.rd()
             .count(collection, &Self::with_subject(&subject, conds))
@@ -659,7 +712,8 @@ impl<'a> Tx<'a> {
             &Self::with_subject(&subject, conds),
             limit,
         )?;
-        Ok(found
+        Ok(self
+            .only_within_reach(collection, found)?
             .into_iter()
             .filter_map(|d| self.mine(&subject, d))
             .map(|d| self.seen(collection, d))
@@ -692,6 +746,7 @@ impl<'a> Tx<'a> {
         let owner = self.plugin.clone();
         self.note_secrets(collection, &body);
         let subject = self.subject_for(collection)?;
+        let points_at = self.may_point(collection, id, &body)?;
         let mut body = body;
         if let Some(s) = &subject {
             if let Some(old) = self.rd().get(collection, id)?.filter(|d| !d.deleted) {
@@ -702,6 +757,9 @@ impl<'a> Tx<'a> {
             body[SUBJECT] = Value::String(s.clone());
         }
         let doc = self.wr()?.put(collection, id, &owner, body, expect, now)?;
+        if let Some(refs) = points_at {
+            crate::references::set(self.wr()?, collection, id, &refs, now)?;
+        }
         let kind = if doc.rev == 1 {
             ChangeKind::Created
         } else {
@@ -716,11 +774,59 @@ impl<'a> Tx<'a> {
         self.mine(&subject, doc)
             .ok_or_else(|| Error::internal("a stored document lost its person"))
     }
+    /// The references of a body about to be written; `None` when the Collection has none. A new one that holds its target, or makes
+    /// this document part of it, needs the caller to reach the target; one that was there already stays as it is.
+    fn may_point(
+        &self,
+        collection: &str,
+        id: &str,
+        body: &Value,
+    ) -> Result<Option<std::collections::BTreeSet<Reference>>> {
+        let Some((_, info)) = self.inner.information(collection) else {
+            return Ok(None);
+        };
+        if info.targets().is_empty() {
+            return Ok(None);
+        }
+        let refs = self.inner.references_in(collection, body)?;
+        if info.made_from() && !refs.iter().any(|r| r.kind == RefKind::DerivedFrom) {
+            return Err(Error::internal(format!(
+                "a document of {collection} is made from others and must name them"
+            )));
+        }
+        if self.system {
+            return Ok(Some(refs));
+        }
+        let before = crate::references::from(self.rd(), collection, id)?;
+        for r in refs.difference(&before) {
+            if !matches!(r.kind, RefKind::Retains | RefKind::PartOf) {
+                continue;
+            }
+            let own = self.inner.information(&r.to).is_some_and(|(o, i)| {
+                o == self.plugin
+                    && i.resource.is_none()
+                    && matches!(self.subject_for(&r.to), Ok(None))
+            });
+            // with no one to ask, a plugin answers for its own documents
+            let ok = if own {
+                self.rd().get(&r.to, &r.id)?.is_some_and(|d| !d.deleted)
+            } else {
+                self.inner.reaches(self.rd(), self.who, &r.to, &r.id)?
+            };
+            if !ok {
+                return Err(crate::references::out_of_reach(&r.to));
+            }
+        }
+        Ok(Some(refs))
+    }
     /// Create with a fresh id; fails if the id exists.
     pub fn create(&mut self, collection: &str, body: Value) -> Result<Doc> {
         let id = self.new_id();
         self.put(collection, &id, body, Expect::Absent)
     }
+    /// Delete a document this plugin owns, with what is part of it or made from it in this plugin's Collections. Refused with a
+    /// `conflict` while another document still needs it (`kernel.still_used`), while it is on hold (`kernel.on_hold`) or while it
+    /// must be kept (`kernel.kept`); then nothing is deleted.
     pub fn delete(&mut self, collection: &str, id: &str) -> Result<bool> {
         self.may_write(collection)?;
         let now = self.now();
@@ -734,8 +840,33 @@ impl<'a> Tx<'a> {
                 return Ok(false);
             }
         }
-        let tomb = self.wr()?.delete(collection, id, Expect::Any, now)?;
-        if let Some(t) = &tomb {
+        if self.rd().get(collection, id)?.is_none_or(|d| d.deleted) {
+            return Ok(false);
+        }
+        let all = self
+            .inner
+            .goes_with(self.rd(), &self.plugin, collection, id)?;
+        for (c, i) in &all {
+            if let Some(b) = self
+                .inner
+                .blockers(self.rd(), c, i, &all, now)?
+                .into_iter()
+                .next()
+            {
+                return Err(b.error());
+            }
+        }
+        for (c, i) in &all {
+            self.finish_delete(c, i)?;
+        }
+        Ok(true)
+    }
+
+    /// Delete one document whose deletion was checked, and forget what it pointed at.
+    pub(crate) fn finish_delete(&mut self, collection: &str, id: &str) -> Result<()> {
+        let now = self.now();
+        if let Some(t) = self.wr()?.delete(collection, id, Expect::Any, now)? {
+            crate::references::set(self.wr()?, collection, id, &Default::default(), now)?;
             self.docs.push(DocRef {
                 collection: collection.into(),
                 id: id.into(),
@@ -743,7 +874,7 @@ impl<'a> Tx<'a> {
                 kind: ChangeKind::Deleted,
             });
         }
-        Ok(tomb.is_some())
+        Ok(())
     }
 
     /// Record that something happened, in the same commit as the work that caused it.

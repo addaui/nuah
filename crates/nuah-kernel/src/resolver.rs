@@ -478,8 +478,9 @@ pub struct Plan {
 }
 
 /// `serve`: the plugin runs a long-lived service (a Projection, for one). See ADR 0031. `net`: an outbound Operation may use the `net` Port (ADR 0040).
-const CAPABILITIES: [&str; 7] = [
-    "emit", "serve", "net", "shell", "secrets", "inspect", "delegate",
+/// `storage`: inspect and clean up storage across plugins (ADR 0246).
+const CAPABILITIES: [&str; 8] = [
+    "emit", "serve", "net", "shell", "secrets", "inspect", "delegate", "storage",
 ];
 
 /// One grant a plugin asks for.
@@ -816,6 +817,61 @@ fn resolve_declarations(
         {
             for u in crate::upgrade::static_problems(id, &file) {
                 ps.push(problem(&u.code, &[id], format!("{id}: {}", u.message())));
+            }
+            // what the schema says about references and lifecycles (ADR 0244, ADR 0245)
+            for c in file.live_collections() {
+                let said = crate::references::Information::of(&file.collections[&c]);
+                let wrong = match said {
+                    Err(e) => Some(e),
+                    Ok(i) => i
+                        .resource
+                        .filter(|r| !m.resources.contains(r))
+                        .map(|r| format!("`x-resource` names {r}, which it does not answer for")),
+                };
+                if let Some(e) = wrong {
+                    ps.push(problem("bad_reference", &[id], format!("{id}: {c}: {e}")));
+                }
+            }
+        }
+    }
+
+    // someone must be able to say who may see what a reference holds on to (ADR 0244)
+    for (id, m) in &enabled {
+        for (c, t) in m
+            .data
+            .information
+            .iter()
+            .flat_map(|(c, i)| i.targets().into_iter().map(move |t| (c, t)))
+        {
+            for (owner, o) in &enabled {
+                let renamed = o.data.schemas.iter().any(|(_, s)| {
+                    s["renamed_from"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|n| n == t.to.as_str()))
+                });
+                if renamed {
+                    ps.push(problem(
+                        "reference_unanswered",
+                        &[id, owner],
+                        format!("{c} of {id} points at {}, which {owner} has renamed", t.to),
+                    ));
+                }
+                let Some(i) = o.data.information.get(&t.to) else {
+                    continue;
+                };
+                let answered = i.resource.is_some() || o.data.per_subject.contains(&t.to);
+                let needs = match t.kind {
+                    crate::references::RefKind::Link => false,
+                    crate::references::RefKind::DerivedFrom => true,
+                    _ => owner != id,
+                };
+                if needs && !answered {
+                    ps.push(problem(
+                        "reference_unanswered",
+                        &[id, owner],
+                        format!("{c} of {id} points at {}, and {owner} does not say which resource type answers who may see one (`x-resource`)", t.to),
+                    ));
+                }
             }
         }
     }

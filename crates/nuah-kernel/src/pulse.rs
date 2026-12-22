@@ -409,6 +409,7 @@ impl Inner {
                     depth: 0,
                     secrets: Default::default(),
                     provide_data: Value::Null,
+                    system: false,
                 };
                 for rec in &records {
                     for ev in &rec.events {
