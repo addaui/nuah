@@ -85,6 +85,22 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
+/// The digest of a file, read piece by piece.
+pub fn digest_file(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let (mut f, mut h, mut buf) = (
+        std::fs::File::open(path)?,
+        Sha256::new(),
+        vec![0u8; 1 << 16],
+    );
+    loop {
+        match f.read(&mut buf)? {
+            0 => return Ok(format!("sha256:{:x}", h.finalize())),
+            n => h.update(&buf[..n]),
+        }
+    }
+}
+
 /// The digest of a JSON value, whatever the order its keys were written in.
 pub fn digest(v: &impl Serialize) -> String {
     fn sorted(v: serde_json::Value) -> serde_json::Value {

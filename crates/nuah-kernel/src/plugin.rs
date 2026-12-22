@@ -993,6 +993,8 @@ pub trait ShellServices: Send + Sync {
     /// `{"without": plugin}` and `{"go_back": revision, "with_grants": bool}`; a draft that establishes the first administrator names the
     /// sign-in plugin in `first_account`.
     fn plan(&self, change: &Value, who: &crate::ports::Identity) -> Result<Value>;
+    /// A plan that waits, as `plan` answered it.
+    fn show(&self, plan: &str) -> Result<Value>;
     /// A person agrees to exactly this plan.
     fn approve(&self, plan: &str, who: &crate::ports::Identity) -> Result<Value>;
     /// Write what the plan says, if nothing it was made from has changed. It runs from the next start.

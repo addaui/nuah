@@ -10,10 +10,17 @@
 //!   <product> reset-password <name>               set a new password (read on stdin) for a locked-out account
 //!   <product> hash-password                        read a password on stdin, print its stored form
 //!   <product> setup --profile profile.json         change a Profile with the product's bootstrap
+//!   <product> status | history                     what was chosen, what it resolves to, what is seen; the saved revisions
+//!   <product> plan | propose | approve | apply     change the configuration ([`admin`])
+//!   <product> recover --yes                        go back to the last revision that worked
 //!
 //! [ADR 0031]: https://docs.addaui.com/nuah/adr/0031-products-add-to-nuah-and-never-edit-it-ports-declare-cardinality-projections-are-plugins/
 
+pub mod admin;
+pub mod change;
 pub mod edit;
+pub mod ledger;
+pub mod setup;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use nuah_adapters::AuthPassword;
@@ -47,6 +54,11 @@ pub trait Product {
     /// [ADR 0100]: https://docs.addaui.com/nuah/adr/0100-a-distribution-says-what-it-is-built-from-its-version-and-commit-and-nuahs-shown-to-signed-in-people/
     fn about(&self) -> serde_json::Value {
         serde_json::json!({"name": self.name(), "version": null, "commit": null, "components": []})
+    }
+    /// Which publisher this product approves for a scope of plugin ids (`("nuah", "nuah")`). A plugin that names another one is refused, and
+    /// the lock binds each plugin to its publisher. A scope left out is its own publisher.
+    fn publishers(&self) -> Vec<(String, String)> {
+        vec![]
     }
     /// What setup starts from when there is no Profile file yet: the product's defaults. `home` is the directory
     /// of the identity file, for defaults that live next to it (a database file).
@@ -103,6 +115,21 @@ pub struct SetupContext {
     pub faces_dir: PathBuf,
     /// True when `serve` found no identity file and will run the one saved; false for the `setup` command.
     pub until_saved: bool,
+    /// What the program says about itself, for the lock.
+    pub program: change::Program,
+}
+
+impl SetupContext {
+    /// The one place setup reads the Profile from and changes it through.
+    pub fn store(&self) -> edit::ProfileStore {
+        edit::ProfileStore::new(
+            &self.product,
+            self.catalog.clone(),
+            self.starting_point.clone(),
+            self.identity_file.clone(),
+        )
+        .with_program(self.program.clone())
+    }
 }
 
 #[derive(Parser)]
@@ -113,6 +140,9 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Plan, approve and apply changes to the configuration, and look at it.
+    #[command(flatten)]
+    Admin(admin::Admin),
     HashPassword,
     /// Create or change a Profile with the product's bootstrap.
     Setup {
@@ -149,6 +179,9 @@ enum Cmd {
         /// The directory holding the Faces (`<dir>/nuah/console`, `<dir>/nuah/setup-web`, ...). Default: `faces`.
         #[arg(long, env = "NUAH_FACES")]
         faces: Option<PathBuf>,
+        /// Run the program as it is installed now, where it is not the one that was reviewed.
+        #[arg(long)]
+        accept_release: bool,
     },
     /// Set a new password for an account, for an operator locked out of the instance: reads the password on
     /// stdin, starts the Core without its services and calls the auth plugin's `auth.account.set_password`.
@@ -184,6 +217,23 @@ pub fn run(product: impl Product) -> ! {
     let matches = Args::command().name(name).get_matches();
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     match args.cmd {
+        Cmd::Admin(cmd) => {
+            let path = identity_path(cmd.at().profile.clone(), cmd.at().home.clone());
+            if !path.exists() {
+                die(&format!("{} does not exist", path.display()));
+            }
+            let store = store_for(&product, &path);
+            let listen = read_profile(&path)
+                .settings
+                .get("@nuah/http")
+                .and_then(|s| s["listen"].as_str().map(String::from));
+            if let Some(l) = std::env::var("NUAH_LISTEN").ok().or(listen) {
+                store.set_default_reach(Some(nuah_kernel::Reach::of_listen(&l)));
+            }
+            let (out, code) = admin::run(&store, cmd);
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            std::process::exit(code);
+        }
         Cmd::HashPassword => {
             let mut s = String::new();
             std::io::stdin().read_to_string(&mut s).expect("read stdin");
@@ -243,6 +293,7 @@ pub fn run(product: impl Product) -> ! {
             secure_cookie,
             log_level,
             faces,
+            accept_release,
         } => {
             let path = identity_path(profile, home.clone());
             if !path.exists() {
@@ -269,14 +320,21 @@ pub fn run(product: impl Product) -> ! {
                 log_level,
                 faces,
             };
-            let store = std::sync::Arc::new(edit::ProfileStore::new(
-                product.name(),
-                product.catalog(),
-                product.starting_point(&home_of(&path)),
-                path.clone(),
-            ));
-            let mut restarted = false;
+            let store = std::sync::Arc::new(store_for(&product, &path));
+            if accept_release {
+                store
+                    .change_now(&change::Change::AcceptRelease)
+                    .unwrap_or_else(|e| die(&e.message));
+            }
             loop {
+                // the program is the one that was reviewed, or a newer one this instance's rule lets in
+                let mut notes = store.check_release().unwrap_or_else(|problems| {
+                    for p in &problems {
+                        eprintln!("{}: {}", p.code, p.message);
+                    }
+                    die(&format!("this program is not the one that was reviewed for this instance; nothing was started. Look at the difference with `{0} plan --accept-release`, then run `{0} apply --accept-release --yes`", product.name()))
+                });
+                notes.extend(bring_up_to_date(&product, &path));
                 // the address the Core will answer on, for the pages shown before it does
                 let listen = flags.listen.clone().or_else(|| {
                     read_profile(&path).settings["@nuah/http"]["listen"]
@@ -324,32 +382,46 @@ pub fn run(product: impl Product) -> ! {
                         }
                     }
                 };
+                let run = store.begin(&notes).unwrap_or_else(|e| die(&e));
                 let started = start_core(&product, &path, &flags, Some(&store), Some(&watch));
                 // the starting page gives the address back before the Core, or the report, listens on it
                 if let Some(stop) = page.borrow_mut().take() {
                     stop();
                 }
-                let (core, file_changed) = match started {
-                    Ok(x) => x,
-                    Err(problems) if restarted => {
-                        // A saved change did not start: put the file as it was back, once, and run that.
-                        for p in &problems {
-                            eprintln!("{}: {}", p.code, p.message);
+                // started means it answers: the services run and the database reads
+                let started = started.and_then(|(core, file_changed)| {
+                    core.attach_shell(store.clone());
+                    let services = core
+                        .start_services()
+                        .map_err(|e| vec![not_ready(e.message)])?;
+                    match wait_until_ready(&core, read_profile(&path).changes.ready_within_secs) {
+                        Ok(()) => Ok((core, file_changed, services)),
+                        Err(why) => {
+                            services.stop();
+                            Err(vec![not_ready(why)])
                         }
-                        store.set_notice(Some(format!("The saved configuration did not start ({}), so the earlier file is running. Fix the problem and save again.", problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("; "))));
-                        let bak = path.with_extension("json.bak");
-                        if std::fs::copy(&bak, &path).is_err() {
-                            die("the saved profile does not resolve, and there is no earlier file to go back to");
-                        }
-                        eprintln!(
-                            "the saved profile does not resolve: went back to the earlier file"
-                        );
-                        restarted = false;
-                        continue;
                     }
+                });
+                let (core, file_changed, services) = match started {
+                    Ok(x) => x,
                     Err(problems) => {
                         for p in &problems {
                             eprintln!("{}: {}", p.code, p.message);
+                        }
+                        store.failed(&run, &problems);
+                        // A change that did not start: back to the last revision that worked, as often as the rule allows.
+                        match store.recover_by_itself() {
+                            Ok(r) => {
+                                let why = problems
+                                    .iter()
+                                    .map(|p| p.message.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("; ");
+                                eprintln!("revision {} did not start: went back to revision {} (now revision {})", r["failed"], r["recovered_from"], r["revision"]);
+                                store.set_notice(Some(format!("Revision {} did not start ({why}), so the choices of revision {}, which worked, are running as revision {}. Revision {} is kept in the history.", r["failed"], r["recovered_from"], r["revision"], r["failed"])));
+                                continue;
+                            }
+                            Err(why) => eprintln!("not going back by itself: {why}"),
                         }
                         // a refused upgrade changed nothing: show the report, and start again if the operator leaves a plugin out
                         if let Some(refused) =
@@ -373,7 +445,7 @@ pub fn run(product: impl Product) -> ! {
                                 .unwrap_or_else(|e| die(&e));
                             continue;
                         }
-                        die("the profile does not resolve")
+                        die(&format!("the instance did not start. See what is wrong with `{0} status`, and go back to an earlier revision with `{0} recover --yes`", product.name()))
                     }
                 };
                 let source = path.display().to_string();
@@ -390,8 +462,14 @@ pub fn run(product: impl Product) -> ! {
                 if let Some(locked) = file_changed {
                     core.log(Level::Warn, "nuah.shell", "shell.contract_changed", json!({"locked": locked, "now": core.contract_hash(), "hint": "a plugin upgrade changed the API this file was saved against"}));
                 }
-                core.attach_shell(store.clone());
-                let services = core.start_services().unwrap_or_else(|e| die(&e.message));
+                if let Err(e) = store.ready(&run, &core) {
+                    core.log(
+                        Level::Warn,
+                        "nuah.shell",
+                        "shell.history",
+                        json!({"error": e}),
+                    );
+                }
                 core.log(Level::Info, "nuah.shell", "shell.running", json!({"product": product.name(), "contract": core.contract_hash(), "services": services.running()}));
                 let for_panics = core.clone();
                 let previous = std::panic::take_hook();
@@ -426,11 +504,11 @@ pub fn run(product: impl Product) -> ! {
                     json!({}),
                 );
                 services.stop();
+                store.stopped(&run);
                 let _ = std::panic::take_hook();
                 if !again {
                     break;
                 }
-                restarted = true;
             }
         }
         Cmd::ResetPassword {
@@ -447,6 +525,7 @@ pub fn run(product: impl Product) -> ! {
                 .read_to_string(&mut pw)
                 .expect("read stdin");
             let pw = pw.trim_end_matches(['\r', '\n']);
+            bring_up_to_date(&product, &path);
             let core = start_core(&product, &path, &ServeFlags::default(), None, None)
                 .unwrap_or_else(|problems| {
                     for p in &problems {
@@ -581,6 +660,87 @@ struct ServeFlags {
     faces: Option<PathBuf>,
 }
 
+fn store_for(product: &impl Product, path: &std::path::Path) -> edit::ProfileStore {
+    edit::ProfileStore::new(
+        product.name(),
+        product.catalog(),
+        product.starting_point(&home_of(path)),
+        path.to_path_buf(),
+    )
+    .with_program(program_of(product))
+}
+
+/// What the running program is: what the product says, and the digest of the program file.
+fn program_of(product: &impl Product) -> change::Program {
+    static DIGEST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let about = product.about();
+    let said = |k: &str| about[k].as_str().map(String::from);
+    change::Program {
+        publishers: product.publishers(),
+        facts: nuah_kernel::LockedProgram {
+            name: product.name().into(),
+            version: said("version"),
+            commit: said("commit"),
+            digest: DIGEST
+                .get_or_init(|| nuah_kernel::lock::digest_file(&std::env::current_exe().ok()?).ok())
+                .clone(),
+        },
+    }
+}
+
+fn not_ready(message: String) -> nuah_kernel::Problem {
+    nuah_kernel::Problem {
+        code: "not_ready".into(),
+        plugins: vec![],
+        message,
+        details: Value::Null,
+    }
+}
+
+fn wait_until_ready(core: &Core, within_secs: u32) -> Result<(), String> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(within_secs.into());
+    loop {
+        let h = core.health();
+        if h.ready {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= end {
+            return Err(format!(
+                "it was not ready within {within_secs} seconds: {}",
+                h.checks
+                    .iter()
+                    .filter(|c| !c.ok)
+                    .map(|c| format!("{}: {}", c.name, c.detail))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// What a new version of the program changes in the saved file: a plugin it replaced (renamed or rebuilt) gives way to its successor,
+/// settings and grants included, and the product adds what it now needs. Says what it did.
+fn bring_up_to_date(product: &impl Product, path: &std::path::Path) -> Vec<String> {
+    let mut out = vec![];
+    match edit::move_to_successors(&product.catalog(), path, &product.replaced()) {
+        Ok(moved) => out.extend(
+            moved
+                .into_iter()
+                .map(|(old, new)| format!("{old} is now {new}")),
+        ),
+        Err(e) => eprintln!("profile: could not move to successors: {e}"),
+    }
+    match edit::upgrade_saved(path, &mut |p| product.upgrade_profile(p)) {
+        Ok(notes) => out.extend(notes),
+        Err(e) => eprintln!("profile: could not upgrade the saved profile: {e}"),
+    }
+    for n in &out {
+        eprintln!("profile: {n}");
+    }
+    out
+}
+
 /// Read the file, apply the flags, resolve and start a Core (no services). Also returns the contract the file
 /// was locked to when that differs from the contract now.
 fn start_core(
@@ -590,24 +750,6 @@ fn start_core(
     store: Option<&edit::ProfileStore>,
     watch: Option<nuah_kernel::upgrade::OnUpgrade>,
 ) -> Result<(Core, Option<String>), Vec<nuah_kernel::Problem>> {
-    // a plugin this version of the product replaced (renamed or rebuilt) gives way to its successor, settings and grants included, in
-    // the saved file too, so the console and the product's settings edit the Profile as it now is
-    match edit::move_to_successors(&product.catalog(), path, &product.replaced()) {
-        Ok(moved) => {
-            for (old, new) in moved {
-                eprintln!("profile: {old} is now {new}");
-            }
-        }
-        Err(e) => eprintln!("profile: could not move to successors: {e}"),
-    }
-    match edit::upgrade_saved(path, &mut |p| product.upgrade_profile(p)) {
-        Ok(notes) => {
-            for n in notes {
-                eprintln!("profile: {n}");
-            }
-        }
-        Err(e) => eprintln!("profile: could not upgrade the saved profile: {e}"),
-    }
     let mut profile = read_profile(path);
     // The lock is checked against the file as it was saved, before this run's command-line changes.
     let changed = profile.contract.clone().filter(|c| {
@@ -756,6 +898,7 @@ fn context(
 ) -> SetupContext {
     let home = home_of(&identity_file);
     SetupContext {
+        program: program_of(product),
         product: product.name().into(),
         catalog: product.catalog(),
         starting_point: product.starting_point(&home),

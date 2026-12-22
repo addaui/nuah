@@ -48,6 +48,8 @@ export interface Info {
   path: string
   file_exists: boolean
   load_error?: string | null
+  /** Names the configuration this was read from. */
+  base?: string
   notice?: string | null
   reach_default?: Reach | null
 }

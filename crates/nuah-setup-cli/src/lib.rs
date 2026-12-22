@@ -7,12 +7,10 @@
 //! [ADR 0039]: https://docs.addaui.com/nuah/adr/0039-accounts-belong-to-the-auth-plugin-and-live-in-the-database-faces-setup-and-console-are-plugins/
 //! [ADR 0041]: https://docs.addaui.com/nuah/adr/0041-the-console-edits-the-identity-file-through-a-host-capability-and-an-operator-can-recover-a-locked-out-instance/
 
-use nuah_shell::edit::{
-    first_account_plugin, first_account_problem, has_accounts, put_first_account, ProfileStore,
-    MIN_PASSWORD,
-};
+use nuah_shell::change::Change;
+use nuah_shell::setup::{fill, missing, review, Answers, FirstAccount};
 use nuah_shell::{Bootstrap, SetupContext};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::io::{BufRead, IsTerminal, Write};
 use std::sync::Mutex;
 
@@ -110,17 +108,27 @@ impl Io {
                 .ok_or_else(|| "setup was cut short: no more input".to_string())
         }
     }
+    /// A new password, typed twice.
+    fn new_password(&mut self, question: &str, min: usize) -> Result<String, String> {
+        loop {
+            let one = self.password(&format!("{question} (at least {min} characters)"))?;
+            if one.chars().count() < min {
+                self.say("  Too short.");
+                continue;
+            }
+            if self.password("  Again")? == one {
+                return Ok(one);
+            }
+            self.say("  They do not match.");
+        }
+    }
 }
 
 impl Bootstrap for SetupCli {
     fn run(&self, ctx: SetupContext) -> Result<(), String> {
         let mut io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        let store = ProfileStore::new(
-            &ctx.product,
-            ctx.catalog.clone(),
-            ctx.starting_point.clone(),
-            ctx.identity_file.clone(),
-        );
+        let store = ctx.store();
+        let base = store.base()?;
         let mut p = store
             .stored()?
             .unwrap_or_else(|| ctx.starting_point.clone());
@@ -200,44 +208,52 @@ impl Bootstrap for SetupCli {
             }
         }
 
-        // the first administrator
-        let mut problems = vec![];
-        let mut initializing = None;
-        if let Some(plugin) = first_account_plugin(&ctx.catalog, &p) {
-            if !has_accounts(&p, &plugin) {
+        // what the choices still need from a person
+        let catalog = ctx.catalog.descriptors();
+        let mut answers = Answers::default();
+        for m in missing(&catalog, &p) {
+            if m.input == "first_account" {
                 io.say("Create the first administrator.");
-                let name = io.ask(
+                let username = io.ask(
                     "  Username (letters, numbers, dots, dashes, underscores)",
                     "",
                 )?;
-                let password = loop {
-                    let one =
-                        io.password(&format!("  Password (at least {MIN_PASSWORD} characters)"))?;
-                    if one.chars().count() < MIN_PASSWORD {
-                        io.say("  Too short.");
-                        continue;
-                    }
-                    if io.password("  Again")? == one {
-                        break one;
-                    }
-                    io.say("  They do not match.");
-                };
-                match first_account_problem(&plugin, &name, &password) {
-                    Some(problem) => problems.push(problem),
-                    None => {
-                        put_first_account(&mut p, &plugin, &name, &password);
-                        initializing = Some(plugin);
-                    }
-                }
+                let password = io.new_password("  Password", m.password_min)?;
+                answers.first_account = Some(FirstAccount {
+                    username,
+                    password,
+                    display: String::new(),
+                });
+            } else {
+                io.say("Choose a password for the settings area. It is not anyone's sign-in.");
+                answers.settings_password = Some(io.new_password("  Password", m.password_min)?);
             }
         }
-
-        let problems = store.commit_initializing(p, problems, initializing.as_deref())?;
-        if !problems.is_empty() {
-            for pr in &problems {
-                io.say(&format!("  {}: {}", pr.code, pr.message));
+        let refuse = |io: &mut Io, problems: &[Value]| {
+            for pr in problems {
+                io.say(&format!(
+                    "  {}: {}",
+                    pr["code"].as_str().unwrap_or(""),
+                    pr["message"].as_str().unwrap_or("")
+                ));
             }
-            return Err("the choices do not resolve; nothing was written".into());
+            Err("the choices do not resolve; nothing was written".to_string())
+        };
+        let wrong = review(&catalog, &p, &answers);
+        if !wrong.is_empty() {
+            return refuse(&mut io, &wrong.iter().map(|p| json!(p)).collect::<Vec<_>>());
+        }
+        let first_account = fill(&catalog, &mut p, &answers, &["admin"], None)
+            .map_err(|_| "the answers do not fit")?;
+        if let Err(e) = store.change_now(&Change::Profile {
+            profile: Box::new(p),
+            base: Some(base),
+            first_account,
+        }) {
+            return match e.params["problems"].as_array() {
+                Some(problems) => refuse(&mut io, problems),
+                None => Err(e.message),
+            };
         }
         io.say(&format!("Saved {}.", ctx.identity_file.display()));
         Ok(())

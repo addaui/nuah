@@ -57,15 +57,15 @@ function review(title, node, okLabel) {
 // ---- tabs ----
 let TAB = null;
 function tabs() {
-  const list = [["overview", "Overview", true], ["config", "Plugins and settings", allowed("console.profile.get")], ["auth", "Sign-in", allowed("console.auth.switch")], ["accounts", "Accounts", allowed("auth.account.list")], ["ops", "Operations", true], ["live", "Live", true]].filter((t) => t[2]);
+  const list = [["overview", "Overview", true], ["config", "Plugins and settings", allowed("console.profile.get")], ["history", "History", allowed("console.history")], ["auth", "Sign-in", allowed("console.auth.switch")], ["accounts", "Accounts", allowed("auth.account.list")], ["ops", "Operations", true], ["live", "Live", true]].filter((t) => t[2]);
   $("tabs").replaceChildren(...list.map(([id, label]) => h("button", { role: "tab", "aria-selected": String(TAB === id), "data-tab": id, onclick: () => go(id) }, label)));
-  for (const [id] of [["overview"], ["config"], ["auth"], ["accounts"], ["ops"], ["live"]]) $("tab-" + id).hidden = id !== TAB;
+  for (const [id] of [["overview"], ["config"], ["history"], ["auth"], ["accounts"], ["ops"], ["live"]]) $("tab-" + id).hidden = id !== TAB;
 }
 function go(id) {
   if (TAB === "config" && id !== "config" && dirty()) { if (!confirm("You have unsaved changes on Plugins and settings. Leave anyway?")) return; }
   TAB = id; try { history.replaceState(null, "", "#" + id); } catch {}
   tabs();
-  if (id === "config") config(); if (id === "accounts") accounts(); if (id === "auth") authTab();
+  if (id === "config") config(); if (id === "accounts") accounts(); if (id === "auth") authTab(); if (id === "history") historyTab();
 }
 
 async function load() {
@@ -82,7 +82,7 @@ async function load() {
   const want = location.hash.slice(1);
   TAB = ["overview", "config", "auth", "accounts", "ops", "live"].includes(want) ? want : "overview";
   tabs();
-  if (TAB === "config") config(); if (TAB === "accounts") accounts(); if (TAB === "auth") authTab();
+  if (TAB === "config") config(); if (TAB === "accounts") accounts(); if (TAB === "auth") authTab(); if (TAB === "history") historyTab();
   notice();
 }
 
@@ -203,6 +203,48 @@ let checkTimer = 0, checkSeq = 0, problems = [];
 const classOf = (p) => (p.class && p.class.class) || "platform";
 const entryOf = (id) => (C.profile.plugins || {})[id];
 
+// ---- changes: every one is planned, shown, approved by a person and only then written ----
+const RECOVERY = { reversible: "can be taken back", conditional: "can be taken back under conditions", forward_repair: "can only be repaired", restore_required: "needs a restored copy", compensatable: "can be made up for", irreversible: "cannot be taken back", unknown: "not known", not_affected: "not affected" };
+const RECOVERY_OF = { configuration: "Settings", implementation: "Program", schema: "Stored data format", information: "What people made", external_effects: "Work done elsewhere" };
+function whatItDoes(plan) {
+  const i = plan.impact, line = (label, items) => items.length ? h("div", {}, h("strong", {}, label + ": "), items.join(", ")) : null;
+  return h("div", { class: "impact" },
+    plan.problems.length ? h("div", { class: "err" }, plan.problems.map((p) => h("div", {}, p.message))) : null,
+    plan.why.map((w) => h("div", { class: "muted" }, w)),
+    line("Switched on", i.switched_on), line("Switched off", i.switched_off),
+    line("May newly", i.grants.flatMap((g) => g.added.map((a) => nameOf(g.plugin) + ": " + a))), line("May no longer", i.grants.flatMap((g) => g.removed.map((a) => nameOf(g.plugin) + ": " + a))),
+    line("Stops working", i.operations_lost), line("Someone else does the work", i.providers.map((p) => p.key + ": " + (p.before || "nobody") + " → " + (p.after || "nobody"))),
+    line("Differs from what was reviewed", plan.accepts.map((p) => p.message)),
+    line("Other changes", i.differences.map((d) => (d.plugin ? nameOf(d.plugin) + " " : d.choice + " ") + d.key + (d.secret ? " (secret)" : ""))),
+    h("div", {}, h("strong", {}, "Going back: "), i.recovery.filter((r) => r.is !== "not_affected").map((r) => h("div", { class: "muted" }, RECOVERY_OF[r.of] + " " + RECOVERY[r.is] + ". " + r.why))),
+    line("Not known", i.unknowns), h("div", { class: "muted" }, plan.activation.availability));
+}
+// Shows a plan, and on yes approves and applies it. False when it was not written.
+async function carryOut(plan, title, node) {
+  if (!plan.ready) { await review("This cannot be saved", whatItDoes(plan), "Close"); return false; }
+  if (!(await review(title, h("div", {}, node || null, whatItDoes(plan)), "Save"))) return false;
+  await call("console.change.approve", { plan: plan.plan });
+  await call("console.change.apply", { plan: plan.plan });
+  return true;
+}
+const when = (ms) => ms ? new Date(ms).toLocaleString() : "";
+const SOURCE = { plan: "Changed", setup: "Set up", file: "The file was edited by hand", release: "New version of the program", recovery: "Went back" };
+async function historyTab() {
+  const err = $("history-err"); err.textContent = "";
+  let s, past; try { [s, past] = await Promise.all([call("console.status", {}), call("console.history", {})]); s = s.output; past = past.output; } catch (e) { err.textContent = say(e); return; }
+  const cardOf = (label, value, note) => h("div", { class: "stat" }, h("span", {}, label), h("b", {}, value), note ? h("span", {}, note) : null);
+  $("history-now").replaceChildren(
+    cardOf("Chosen", "Version " + s.chosen.revision, s.chosen.edited_by_hand ? "The file was edited by hand since" : when(s.chosen.at)),
+    cardOf("Fits together", s.resolved.problems.length ? s.resolved.problems.length + " problems" : "Yes", s.resolved.problems.map((p) => p.message).join(" ")),
+    cardOf("Running", "Version " + (s.observed.revision ?? "?"), s.waiting_for_restart ? "Waiting for a restart" : "Start " + s.observed.generation));
+  const act = async (fn) => { err.textContent = ""; try { if (await fn()) { $("restartbar").hidden = false; $("restartbar").className = "banner ok"; $("restart-msg").textContent = "Saved. The change takes effect when the instance restarts."; go("config"); return; } } catch (e) { err.textContent = say(e); } };
+  $("plans").replaceChildren(...(s.plans.length ? [h("h2", {}, "Planned, not written")] : []), ...s.plans.map((p) => h("div", { class: "plugin" }, h("div", { class: "head" }, h("span", { class: "name" }, p.initiator.display || p.initiator.subject), h("span", { class: "chip" }, p.out_of_date.length ? "out of date" : p.approved ? "approved" : "waiting for approval")), h("div", { class: "desc" }, when(p.at) + (p.out_of_date.length ? ". " + p.out_of_date.join("; ") : "")),
+    p.out_of_date.length ? null : h("button", { onclick: () => act(async () => carryOut((await call("console.change.show", { plan: p.plan })).output, "Save this change?")) }, "Look at it"))));
+  $("revisions").replaceChildren(...past.revisions.map((r) => h("div", { class: "plugin" }, h("div", { class: "head" }, h("span", { class: "name" }, "Version " + r.revision), h("span", { class: "chip" }, SOURCE[r.source] || r.source), r.revision === s.chosen.revision ? h("span", { class: "chip" }, "chosen now") : null),
+    h("div", { class: "desc" }, when(r.at) + ", " + (r.initiator.display || r.initiator.subject) + (r.approved && r.approved.by.subject !== r.initiator.subject ? ", approved by " + (r.approved.by.display || r.approved.by.subject) : "") + (r.why.length ? ". " + r.why.join(". ") : "")),
+    r.revision === s.chosen.revision || !allowed("console.change.plan") ? null : h("button", { onclick: () => act(async () => carryOut((await call("console.change.plan", { go_back: r.revision })).output, "Go back to version " + r.revision + "?")) }, "Go back to this"))));
+}
+
 // ---- sign-in (ADR 0085): how people sign in, with every option and what each means ----
 const AUTH_TEXT = {
   "@nuah/auth-open": ["No sign-in", "Whoever opens the app is the Owner. Fine for one person on a private computer or network. Anyone who can reach the address can read, change and delete everything."],
@@ -232,6 +274,7 @@ async function authTab() {
       if (f.get("username")) { input.username = String(f.get("username")); input.password = String(f.get("password")); }
       try {
         const out = (await call("console.auth.switch", input)).output;
+        if (!(await carryOut(out, "Switch to " + title.toLowerCase() + "?"))) return;
         $("auth-done").hidden = false;
         $("auth-msg").textContent = "Saved. Restart to use it" + (out.adopts_owner ? "; then sign in as @" + input.username + ". Everything the Owner made is yours." : ".");
       } catch (x) { $("auth-err").textContent = say(x); }
@@ -247,7 +290,7 @@ $("auth-restart").addEventListener("click", async () => {
     await new Promise((r) => setTimeout(r, 500));
     try { if ((await fetch("/healthz", { cache: "no-store" })).ok && i > 1) { location.reload(); return; } } catch {}
   }
-  $("auth-msg").textContent = "The instance did not come back. Check its log; the previous file is kept as nuah.json.bak next to it."; btn.disabled = false;
+  $("auth-msg").textContent = "The instance did not come back. Check its log. On the machine, the command \"recover --yes\" goes back to the last version that worked."; btn.disabled = false;
 });
 
 async function config() {
@@ -389,11 +432,10 @@ $("config-class").addEventListener("change", () => C && drawConfig());
 $("config-discard").addEventListener("click", () => { if (!dirty() || confirm("Throw away the changes you have not saved?")) config(); });
 $("config-save").addEventListener("click", async () => {
   const list = changes();
-  const node = h("div", {}, h("p", {}, "These changes will be written to the identity file. The old file is kept next to it as a backup."),
-    list.map((c) => h("div", {}, h("strong", {}, c.id), " ", h("span", { class: "muted" }, c.what), h("div", { class: "diff" }, "before: " + JSON.stringify(c.before ?? null, null, 1) + "\nafter:  " + JSON.stringify(c.after ?? null, null, 1)))));
-  if (!(await review("Save these changes?", node, "Save"))) return;
+  const node = h("div", {}, list.map((c) => h("div", {}, h("strong", {}, c.id), " ", h("span", { class: "muted" }, c.what), h("div", { class: "diff" }, "before: " + JSON.stringify(c.before ?? null, null, 1) + "\nafter:  " + JSON.stringify(c.after ?? null, null, 1)))));
   try {
-    await call("console.profile.save", { profile: draft() });
+    const plan = (await call("console.change.plan", { profile: draft(), base: C.base })).output;
+    if (!(await carryOut(plan, "Save these changes?", node))) return;
     $("restartbar").hidden = false; $("restart-msg").textContent = "Saved. The change takes effect when the instance restarts."; $("restartbar").className = "banner ok";
     await config(); $("restartbar").hidden = false;
   } catch (e) { $("restartbar").hidden = false; $("restartbar").className = "banner bad"; $("restart-msg").textContent = "Not saved: " + say(e); }
@@ -408,7 +450,7 @@ $("config-restart").addEventListener("click", async () => {
     try { if ((await fetch("/healthz", { cache: "no-store" })).ok && i > 1) { location.reload(); return; } } catch {}
   }
   $("restartbar").className = "banner bad";
-  msg.textContent = "The instance did not come back. Check its log; the previous file is kept as nuah.json.bak next to it.";
+  msg.textContent = "The instance did not come back. Check its log. On the machine, the command \"recover --yes\" goes back to the last version that worked.";
   btn.disabled = false;
 });
 window.addEventListener("beforeunload", (e) => { if (C && TAB === "config" && dirty()) { e.preventDefault(); e.returnValue = ""; } });

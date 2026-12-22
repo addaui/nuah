@@ -19,12 +19,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use nuah_http::{guard, header_str, refuse, Config};
 use nuah_kernel::setup::redact_profile;
-use nuah_kernel::{Core, Problem, Profile, ShellServices};
-use nuah_shell::edit::{
-    first_account_plugin, first_account_problem, has_accounts, has_settings_password,
-    put_first_account, put_settings_password, settings_password_problem, settings_password_slot,
-    ProfileStore,
-};
+use nuah_kernel::{Category, Core, Profile, ShellServices};
+use nuah_shell::change::Change;
+use nuah_shell::edit::ProfileStore;
+use nuah_shell::setup::{fill, review, Answers};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -74,66 +72,28 @@ async fn state(State(s): State<Setup>) -> Response {
     }
 }
 
-/// Read a draft from the body and put back the secrets it did not retype. `first_account` (username, password) and `settings_password` are
-/// not part of a Profile: it becomes the first administrator in the settings of the plugin that keeps accounts,
-/// as a password hash, when `hash` is true.
-fn draft(
-    s: &Setup,
-    body: &Value,
-    hash: bool,
-) -> Result<(Profile, Vec<Problem>, Option<String>), Response> {
+/// A draft with the answers beside it: `first_account` (username, password), `settings_password` and the `base` it was made from are not
+/// part of a Profile.
+fn draft(s: &Setup, body: &Value) -> Result<(Profile, Answers, Option<String>), Response> {
+    let bad = |m: &str| refuse(StatusCode::BAD_REQUEST, "invalid", "setup.bad_profile", m);
     let mut body = body.clone();
-    let first = body.as_object_mut().and_then(|o| o.remove("first_account"));
-    let settings_password = body
-        .as_object_mut()
-        .and_then(|o| o.remove("settings_password"))
-        .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_default();
-    let mut p =
-        s.0.store
-            .draft(&body)
-            .map_err(|m| refuse(StatusCode::BAD_REQUEST, "invalid", "setup.bad_profile", &m))?;
-    let mut problems = vec![];
-    let mut initializing = None;
-    if let Some(plugin) = first_account_plugin(&s.0.store.catalog, &p) {
-        let name = first
-            .as_ref()
-            .and_then(|f| f["username"].as_str())
-            .unwrap_or("")
-            .to_string();
-        let password = first
-            .as_ref()
-            .and_then(|f| f["password"].as_str())
-            .unwrap_or("")
-            .to_string();
-        if !has_accounts(&p, &plugin) {
-            match first_account_problem(&plugin, &name, &password) {
-                Some(problem) => problems.push(problem),
-                None if hash => {
-                    put_first_account(&mut p, &plugin, &name, &password);
-                    initializing = Some(plugin);
-                }
-                None => {}
-            }
-        }
-    }
-    // a password for the settings area, for a plugin that has one to pick (no sign-in with a settings password)
-    if let Some((plugin, key)) = settings_password_slot(&s.0.store.catalog, &p) {
-        if !has_settings_password(&p, &plugin, &key) {
-            match settings_password_problem(&plugin, &settings_password) {
-                Some(problem) => problems.push(problem),
-                None if hash => put_settings_password(&mut p, &plugin, &key, &settings_password),
-                None => {}
-            }
-        }
-    }
-    Ok((p, problems, initializing))
+    let mut take = |k: &str| {
+        body.as_object_mut()
+            .and_then(|o| o.remove(k))
+            .unwrap_or(Value::Null)
+    };
+    let answers = json!({"first_account": take("first_account"), "settings_password": take("settings_password")});
+    let base = take("base").as_str().map(String::from);
+    let answers = serde_json::from_value(answers).map_err(|e| bad(&e.to_string()))?;
+    let p = s.0.store.draft(&body).map_err(|m| bad(&m))?;
+    Ok((p, answers, base))
 }
 
 async fn check(State(s): State<Setup>, Json(body): Json<Value>) -> Response {
-    match draft(&s, &body, false) {
+    match draft(&s, &body) {
         Err(r) => r,
-        Ok((p, mut problems, _)) => {
+        Ok((p, answers, _)) => {
+            let mut problems = review(&s.0.store.catalog.descriptors(), &p, &answers);
             problems.extend(Core::check_for_setup(&s.0.store.dist(p)));
             Json(json!({"problems": problems})).into_response()
         }
@@ -141,31 +101,35 @@ async fn check(State(s): State<Setup>, Json(body): Json<Value>) -> Response {
 }
 
 async fn save(State(s): State<Setup>, Json(body): Json<Value>) -> Response {
-    let (p, problems, initializing) = match draft(&s, &body, true) {
+    let (mut p, answers, base) = match draft(&s, &body) {
         Err(r) => return r,
         Ok(x) => x,
     };
-    let shown = redact_profile(&s.0.store.dist(p.clone()));
-    match s
-        .0
-        .store
-        .commit_initializing(p, problems, initializing.as_deref())
-    {
-        Ok(problems) if problems.is_empty() => Json(
-            json!({"ok": true, "saved": s.0.store.path.display().to_string(), "profile": shown}),
-        )
-        .into_response(),
-        Ok(problems) => (
+    let store = &s.0.store;
+    let no = |problems: Value| {
+        (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"ok": false, "problems": problems})),
         )
-            .into_response(),
-        Err(e) => refuse(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "setup.write_failed",
-            &e,
-        ),
+            .into_response()
+    };
+    let first_account = match fill(
+        &store.catalog.descriptors(),
+        &mut p,
+        &answers,
+        &["admin"],
+        None,
+    ) {
+        Ok(first) => first,
+        Err(problems) => return no(json!(problems)),
+    };
+    let shown = redact_profile(&store.dist(p.clone()));
+    match store.change_now(&Change::Profile { profile: Box::new(p), base, first_account }) {
+        Ok(done) => Json(json!({"ok": true, "saved": store.path.display().to_string(), "profile": shown, "revision": done["revision"]})).into_response(),
+        Err(e) if e.params["problems"].is_array() => no(e.params["problems"].clone()),
+        // somebody else saved first: said where the wizard shows what is wrong
+        Err(e) if e.category == Category::Conflict => no(json!([{"code": "changed_meanwhile", "plugins": [], "message": e.message}])),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", "setup.write_failed", &e.message),
     }
 }
 

@@ -17,6 +17,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use nuah_http::{guard, header_str, refuse, Config};
 use nuah_kernel::Problem;
+use nuah_shell::change::Change;
 use nuah_shell::edit::ProfileStore;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -27,8 +28,11 @@ pub fn report_state(store: &ProfileStore, refused: &Problem) -> Result<Value, St
     let mut without_map = Map::new();
     let mut impact_map = Map::new();
     let mut mentioned: Vec<String> = refused.plugins.clone();
-    let (base_revision, previews) = store.disablement_previews(&refused.plugins)?;
-    for impact in previews {
+    let base_revision = store.base()?;
+    let profile = store.stored()?.ok_or("no saved Profile")?;
+    let catalog = store.catalog.descriptors();
+    for plugin in &refused.plugins {
+        let (_, impact) = nuah_kernel::disablement_impact(&catalog, &profile, plugin);
         let also = impact
             .dependants
             .iter()
@@ -89,7 +93,20 @@ fn start_without_reviewed(
             "{plugin} is not one of the plugins whose upgrade was refused"
         ));
     }
-    store.commit_disablement(plugin, base_revision)
+    if base_revision.is_some_and(|b| store.base().as_deref() != Ok(b)) {
+        return Err("The configuration changed. Load this page again.".into());
+    }
+    let (_, impact) = nuah_kernel::disablement_impact(
+        &store.catalog.descriptors(),
+        &store.stored()?.ok_or("no saved Profile")?,
+        plugin,
+    );
+    store
+        .change_now(&Change::Without(plugin.into()))
+        .map_err(|e| e.message)?;
+    Ok(std::iter::once(plugin.to_string())
+        .chain(impact.dependants.into_iter().map(|d| d.plugin))
+        .collect())
 }
 
 pub struct ReportConfig {

@@ -155,6 +155,8 @@ export function draft(info: Info, c: Choices): Record<string, unknown> {
   const body: Record<string, unknown> = { ...info.profile, name: c.name, plugins, bindings, reach: c.reach, accepted_risks: c.accepted ? risky(info, c).map((p) => p.id) : [] }
   if (needsFirst(info, c)) body.first_account = { ...c.first }
   if (settingsPasswordSlot(info, c)) body.settings_password = c.settingsPassword
+  // names the configuration this draft was made from, so that nobody else's change is written over
+  if (info.base) body.base = info.base
   return body
 }
 

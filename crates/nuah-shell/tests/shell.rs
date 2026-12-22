@@ -4,7 +4,9 @@
 
 use nuah_adapters::*;
 use nuah_kernel::*;
+use nuah_shell::change::Change;
 use nuah_shell::edit::{write_profile, ProfileStore};
+use nuah_shell::setup::{fill, missing, review, switch_sign_in, Answers, FirstAccount};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -106,16 +108,41 @@ fn the_console_reads_and_changes_the_identity_file_and_asks_for_a_restart() {
     // a draft that changes a setting, with the hidden secret sent back as it came, is saved and the old file is kept
     let mut draft = got["profile"].clone();
     draft["plugins"]["@nuah/auth-password"]["settings"]["session_hours"] = json!(5);
-    let saved = core
-        .call_as(
-            &root,
-            "console.profile.save",
-            json!({"profile": draft}),
-            None,
-        )
-        .unwrap()
-        .output;
+    let call = |who: &Identity, op: &str, input: Value| {
+        core.call_as(who, op, input, None).map(|r| r.output)
+    };
+    let plan = call(
+        &root,
+        "console.change.plan",
+        json!({"profile": draft, "base": got["base"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        (&plan["ready"], &plan["state"]),
+        (&json!(true), &json!("proposed")),
+        "{plan}"
+    );
+    let id = json!({"plan": plan["plan"]});
+    let e = call(&root, "console.change.apply", id.clone()).unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("console.needs_approval"));
+    // a key acts for a person; it is not that person deciding
+    let agent = Identity {
+        via: Some("key-1".into()),
+        ..root.clone()
+    };
+    let e = call(&agent, "console.change.approve", id.clone()).unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("console.not_a_person"));
+    call(&root, "console.change.approve", id.clone()).unwrap();
+    let saved = call(&agent, "console.change.apply", id.clone()).unwrap();
     assert_eq!(saved["restart_required"], true);
+    // one approval, one change
+    assert_eq!(
+        call(&root, "console.change.apply", id)
+            .unwrap_err()
+            .reason
+            .as_deref(),
+        Some("console.unknown_plan")
+    );
     let now: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         now["plugins"]["@nuah/auth-password"]["settings"]["session_hours"],
@@ -128,16 +155,41 @@ fn the_console_reads_and_changes_the_identity_file_and_asks_for_a_restart() {
             .starts_with("$argon2"),
         "the secret the draft did not retype is kept"
     );
-    assert!(path.with_extension("json.bak").exists());
+    let lock = std::fs::read_to_string(path.with_extension("lock")).unwrap();
+    assert!(
+        lock.contains("@nuah/http")
+            && !lock.contains("$argon2")
+            && !lock.contains("first-password")
+    );
     assert!(now["contract"].is_string(), "the contract lock is written");
 
     // a draft that does not resolve writes nothing
     let before = std::fs::read_to_string(&path).unwrap();
     let mut bad = got["profile"].clone();
     bad["plugins"]["@test/no-such-plugin"] = json!({"enabled": true});
-    let e = core
-        .call_as(&root, "console.profile.save", json!({"profile": bad}), None)
-        .unwrap_err();
+    // a draft made from what was there before is refused, whatever it holds: somebody's change would be lost
+    let e = call(
+        &root,
+        "console.change.plan",
+        json!({"profile": bad, "base": got["base"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("console.stale"));
+    let base = call(&root, "console.profile.get", json!({})).unwrap()["base"].clone();
+    let plan = call(
+        &root,
+        "console.change.plan",
+        json!({"profile": bad, "base": base}),
+    )
+    .unwrap();
+    assert_eq!(plan["ready"], false);
+    assert!(!plan["impact"]["introduced"].as_array().unwrap().is_empty());
+    let e = call(
+        &root,
+        "console.change.approve",
+        json!({"plan": plan["plan"]}),
+    )
+    .unwrap_err();
     assert_eq!(e.reason.as_deref(), Some("console.problems"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 
@@ -203,7 +255,7 @@ fn the_console_needs_the_host_capability_granted_and_a_host_that_offers_it() {
     let root = sign_in(&core, "root", "first-password").unwrap();
     for (op, input) in [
         ("console.profile.get", json!({})),
-        ("console.profile.save", json!({"profile": {}})),
+        ("console.change.plan", json!({"profile": {}})),
         ("console.restart", json!({})),
     ] {
         let e = core.call_as(&root, op, input, None).unwrap_err();
@@ -287,40 +339,133 @@ fn a_draft_is_checked_against_the_address_the_instance_listens_on_so_setup_and_c
 
 #[test]
 fn a_settings_password_is_asked_for_hashed_and_stored_where_the_plugin_says() {
-    use nuah_shell::edit::{
-        has_settings_password, put_settings_password, settings_password_problem,
-        settings_password_slot,
-    };
     let mut cat = catalog().0;
     cat.push(Arc::new(AuthOpen));
-    let cat = Catalog(cat);
+    let cat = Catalog(cat).descriptors();
     let mut p = profile(false);
     p.enabled.retain(|e| e != "@nuah/auth-password");
     p.settings.remove("@nuah/auth-password");
     p.enabled.push("@nuah/auth-open".into());
 
     // the plugin names the setting that holds the hash; nothing is stored yet
-    let (plugin, key) =
-        settings_password_slot(&cat, &p).expect("auth-open asks for a settings password");
+    let m = missing(&cat, &p);
     assert_eq!(
-        (plugin.as_str(), key.as_str()),
-        ("@nuah/auth-open", "admin_password_hash")
+        (
+            m.len(),
+            m[0].input,
+            m[0].plugin.as_str(),
+            m[0].setting.as_str()
+        ),
+        (
+            1,
+            "settings_password",
+            "@nuah/auth-open",
+            "admin_password_hash"
+        )
     );
-    assert!(!has_settings_password(&p, &plugin, &key));
 
-    // too short is a Problem, long enough is stored as a hash and never as the password
-    assert!(settings_password_problem(&plugin, "short").is_some());
-    assert!(settings_password_problem(&plugin, "long enough pw").is_none());
-    put_settings_password(&mut p, &plugin, &key, "long enough pw");
+    // too short is a Problem and changes nothing; an answer for another question does not fill this one
+    let with = |pw: &str| Answers {
+        settings_password: Some(pw.into()),
+        ..Default::default()
+    };
+    let before = p.clone();
+    assert_eq!(
+        review(&cat, &p, &with("short"))[0].code,
+        "settings_password_missing"
+    );
+    let other = Answers {
+        first_account: Some(FirstAccount {
+            username: "sam".into(),
+            password: "long enough pw".into(),
+            display: String::new(),
+        }),
+        ..Default::default()
+    };
+    assert!(fill(&cat, &mut p, &other, &["admin"], None).is_err());
+    assert_eq!(
+        serde_json::to_value(&p).unwrap(),
+        serde_json::to_value(&before).unwrap()
+    );
+
+    // long enough is stored as a hash and never as the password
+    assert_eq!(
+        fill(&cat, &mut p, &with("long enough pw"), &["admin"], None).unwrap(),
+        None
+    );
     let stored = p.settings["@nuah/auth-open"]["admin_password_hash"]
         .as_str()
-        .unwrap();
+        .unwrap()
+        .to_string();
     assert!(stored.starts_with("$argon2") && !stored.contains("long enough pw"));
-    assert!(has_settings_password(&p, &plugin, &key));
+    // what is protected already is not asked for and not replaced
+    assert!(missing(&cat, &p).is_empty());
+    fill(&cat, &mut p, &with("another password"), &["admin"], None).unwrap();
+    assert_eq!(p.settings["@nuah/auth-open"]["admin_password_hash"], stored);
 
-    // a plugin that does not ask, or one that is off, has no slot
-    let off = profile(false);
-    assert!(settings_password_slot(&cat, &off).is_none());
+    // a plugin that does not ask, or one that is off, needs nothing
+    assert!(missing(&cat, &profile(false)).is_empty());
+}
+
+fn first(name: &str) -> Answers {
+    Answers {
+        first_account: Some(FirstAccount {
+            username: name.into(),
+            password: "long enough pw".into(),
+            display: String::new(),
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn switching_from_no_sign_in_makes_the_first_administrator_the_owner_so_nothing_is_lost() {
+    let mut cat = catalog().0;
+    cat.push(Arc::new(AuthOpen));
+    cat.push(Arc::new(AuthLocal));
+    let cat = Catalog(cat).descriptors();
+    let mut p = profile(false);
+    p.enabled.retain(|e| e != "@nuah/auth-password");
+    p.settings.remove("@nuah/auth-password");
+    p.enabled.push("@nuah/auth-open".into());
+    p.bindings.insert("auth".into(), "@nuah/auth-open".into());
+    let (q, who, adopts) = switch_sign_in(&cat, &p, "@nuah/auth-password", &first("Sam")).unwrap();
+    assert!(adopts && who.as_deref() == Some("@nuah/auth-password"));
+    assert!(
+        !q.enabled.contains(&"@nuah/auth-open".to_string())
+            && q.enabled.contains(&"@nuah/auth-password".to_string())
+    );
+    let a = &q.settings["@nuah/auth-password"]["accounts"][0];
+    assert_eq!(
+        (&a["username"], &a["subject"], &a["roles"]),
+        (&json!("Sam"), &json!("owner"), &json!(["member", "admin"]))
+    );
+    assert!(
+        !q.bindings.contains_key("auth"),
+        "the old choice of Adapter goes"
+    );
+    assert!(
+        q.enabled.contains(&"@nuah/db-memory".to_string()),
+        "nothing else changes"
+    );
+
+    // an instance that has accounts is not given another first administrator
+    let mut had = profile(false);
+    had.enabled.retain(|e| e != "@nuah/auth-password");
+    had.enabled.push("@nuah/auth-local".into());
+    let (q, who, adopts) =
+        switch_sign_in(&cat, &had, "@nuah/auth-password", &first("Eve")).unwrap();
+    assert!(!adopts && who.is_none());
+    assert_eq!(
+        q.settings["@nuah/auth-password"],
+        had.settings["@nuah/auth-password"]
+    );
+
+    // the answers must do, and only a way of signing in can be chosen
+    let e = switch_sign_in(&cat, &p, "@nuah/auth-password", &Answers::default()).unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("change.first_account"));
+    assert!(switch_sign_in(&cat, &p, "@nuah/db-memory", &first("Sam")).is_err());
+    assert!(switch_sign_in(&cat, &p, "@nuah/auth-local", &Answers::default()).is_ok());
 }
 
 /// A plugin with nothing but an id and the plugins it requires.
@@ -506,49 +651,63 @@ fn a_saved_profile_is_brought_up_to_what_the_product_needs_and_the_earlier_file_
 }
 
 #[test]
-fn setup_initialization_keeps_the_first_winner_and_rejects_stale_disablement() {
+fn two_setups_at_once_never_make_two_first_administrators() {
     let d = dir("initialization");
-    let file = d.join("profile.json");
-    let mut original = profile(true);
-    let plugin = "@nuah/auth-password";
-    original.settings.remove(plugin);
-    let store = ProfileStore::new("t", catalog(), original.clone(), file);
-    let mut first = original.clone();
-    let mut second = original;
-    nuah_shell::edit::put_first_account(&mut first, plugin, "first", "example first");
-    nuah_shell::edit::put_first_account(&mut second, plugin, "second", "example second");
-    std::thread::scope(|scope| {
-        let first = scope.spawn(|| {
-            store
-                .commit_initializing(first, vec![], Some(plugin))
-                .unwrap()
-        });
-        let second = scope.spawn(|| {
-            store
-                .commit_initializing(second, vec![], Some(plugin))
-                .unwrap()
-        });
-        let outcomes = [first.join().unwrap(), second.join().unwrap()];
-        assert_eq!(outcomes.iter().filter(|r| r.is_empty()).count(), 1);
-        assert!(outcomes
-            .iter()
-            .flatten()
-            .any(|p| p.code == "first_account_already_initialized"));
-    });
-    let (revision, _) = store
-        .disablement_previews(&["@nuah/console".into()])
+    let mut start = profile(true);
+    start.settings.remove("@nuah/auth-password");
+    let store = ProfileStore::new("t", catalog(), start.clone(), d.join("profile.json"));
+    let base = store.base().unwrap();
+    let try_with = |name: &str| {
+        let mut p = start.clone();
+        let who = fill(
+            &store.catalog.descriptors(),
+            &mut p,
+            &first(name),
+            &["admin"],
+            None,
+        )
         .unwrap();
-    let mut changed = store.stored().unwrap().unwrap();
-    changed.name = "updated profile".into();
-    assert!(store.commit(changed, vec![]).unwrap().is_empty());
-    assert!(store
-        .commit_disablement("@nuah/console", Some(&revision))
-        .is_err());
-    assert!(store
-        .stored()
-        .unwrap()
-        .unwrap()
-        .enabled
-        .contains(&"@nuah/console".to_string()));
+        store.change_now(&Change::Profile {
+            profile: Box::new(p),
+            base: Some(base.clone()),
+            first_account: who,
+        })
+    };
+    let out = std::thread::scope(|s| {
+        let (a, b) = (
+            s.spawn(|| try_with("first")),
+            s.spawn(|| try_with("second")),
+        );
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(out.iter().filter(|r| r.is_ok()).count(), 1, "{out:?}");
+    assert_eq!(
+        out.iter()
+            .find_map(|r| r.as_ref().err())
+            .unwrap()
+            .reason
+            .as_deref(),
+        Some("change.stale")
+    );
+    let p = store.stored().unwrap().unwrap();
+    assert_eq!(
+        p.settings["@nuah/auth-password"]["accounts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // reading it again does not help either: there is an administrator now
+    let e = store
+        .change_now(&Change::Profile {
+            profile: Box::new(p),
+            base: Some(store.base().unwrap()),
+            first_account: Some("@nuah/auth-password".into()),
+        })
+        .unwrap_err();
+    assert_eq!(
+        e.params["problems"][0]["code"],
+        "first_account_already_initialized"
+    );
     std::fs::remove_dir_all(d).unwrap();
 }

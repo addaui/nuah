@@ -54,6 +54,7 @@ fn the_starting_page_says_how_far_the_upgrade_is_and_frees_the_address_when_stop
         allow_hosts: vec![],
         faces_dir: faces,
         until_saved: true,
+        program: Default::default(),
     };
     let progress = Arc::new(Mutex::new(Some(UpgradeProgress {
         phase: "upgrading".into(),

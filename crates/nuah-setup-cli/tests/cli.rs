@@ -47,6 +47,7 @@ fn start(file: &std::path::Path) -> SetupContext {
         allow_hosts: vec![],
         faces_dir: "faces".into(),
         until_saved: true,
+        program: Default::default(),
     }
 }
 

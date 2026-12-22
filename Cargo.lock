@@ -1183,7 +1183,6 @@ dependencies = [
 name = "nuah-console"
 version = "0.23.0"
 dependencies = [
- "nuah-adapters",
  "nuah-kernel",
  "serde_json",
 ]
@@ -1251,8 +1250,10 @@ dependencies = [
  "nuah-console",
  "nuah-http",
  "nuah-kernel",
+ "serde",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
