@@ -402,6 +402,9 @@ pub struct OperationDecl {
     pub hooks: BTreeMap<Stage, HookAccess>,
     /// Reason codes this Operation may fail with (code -> English text), all under the plugin's namespaces.
     pub reasons: BTreeMap<String, String>,
+    /// The ids of the rules that judge the input its handler is given. The plugin binds what decides them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
     /// What it does to the world (ADR 0240). Absent means unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<crate::declaration::Effects>,

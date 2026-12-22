@@ -1176,6 +1176,7 @@ dependencies = [
  "nuah-adapters",
  "nuah-behaviours",
  "nuah-kernel",
+ "nuah-rules",
  "saphyr-parser",
  "serde",
  "serde_json",
@@ -1225,6 +1226,16 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+]
+
+[[package]]
+name = "nuah-rules"
+version = "0.23.0"
+dependencies = [
+ "nuah-kernel",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

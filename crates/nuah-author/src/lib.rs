@@ -24,10 +24,12 @@ pub struct Built {
     pub json: String,
     /// `behaviours.json`, for the handlers of the Behaviours the plugin chose; none when it chose none.
     pub behaviours: Option<String>,
+    /// `rules.json`, for what decides the rules the plugin wrote; none when it wrote none.
+    pub rules: Option<String>,
 }
 
 impl Built {
-    /// The Manifest without the operations a Behaviour answers: what the plugin still has to write handlers for.
+    /// The Manifest without the operations a Behaviour or a rule answers: what the plugin still has to write handlers for.
     pub fn to_write(&self) -> Manifest {
         let mut m = self.manifest.clone();
         let made: Option<nuah_behaviours::Made> = self
@@ -37,6 +39,15 @@ impl Built {
         for p in made.iter().flat_map(|b| &b.made) {
             if let Some(op) = p.path.strip_prefix("operations/") {
                 m.operations.remove(op);
+            }
+        }
+        let rules: Option<nuah_rules::Made> = self
+            .rules
+            .as_ref()
+            .and_then(|r| serde_json::from_str(r).ok());
+        for (op, d) in rules.iter().flat_map(|r| &r.operations) {
+            if d.check {
+                m.operations.remove(&format!("{op}.check"));
             }
         }
         m
@@ -55,6 +66,8 @@ pub fn build(dir: &Path) -> Result<Built, Vec<String>> {
     let at = |p: &str| read.at(p, "").trim_end_matches(": ").to_string();
     let made = behaviours::expand(&mut value, &at).map_err(placed)?;
     let behaviours = made.map(|m| serde_json::to_string_pretty(&m).unwrap_or_default() + "\n");
+    let rules = nuah_rules::write::expand(&mut value, &at).map_err(placed)?;
+    let rules = rules.map(|m| serde_json::to_string_pretty(&m).unwrap_or_default() + "\n");
     let json = serde_json::to_string_pretty(&value).unwrap_or_default() + "\n";
     let manifest = Manifest::parse(&json).map_err(|e| vec![read.at("", &e)])?;
     let wrong = nuah_kernel::review(&manifest);
@@ -63,6 +76,7 @@ pub fn build(dir: &Path) -> Result<Built, Vec<String>> {
             manifest,
             json,
             behaviours,
+            rules,
         })
     } else {
         Err(wrong.iter().map(|w| read.near(w)).collect())

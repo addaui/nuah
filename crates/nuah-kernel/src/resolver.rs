@@ -1066,6 +1066,9 @@ fn resolve_declarations(
             for r in d.reasons.keys() {
                 own("reason code", r, &mut ps);
             }
+            for r in &d.rules {
+                own("rule", r, &mut ps);
+            }
             let _ = op;
         }
         for l in &m.listeners {
@@ -1763,6 +1766,20 @@ fn prepare_bindings(
     for n in b.outbound.keys() {
         if !outbound(n) {
             extra(ps, "outbound operation", n);
+        }
+    }
+    for (n, d) in &m.operations {
+        if !d.rules.is_empty() && !b.rules.contains_key(n) {
+            ps.push(problem(
+                "rule_not_bound",
+                &[id],
+                format!("{id} states rules for {n} but binds nothing that decides them"),
+            ));
+        }
+    }
+    for n in b.rules.keys() {
+        if m.operations.get(n).is_none_or(|d| d.rules.is_empty()) {
+            extra(ps, "the rules of", n);
         }
     }
     for (stage, bindings) in [

@@ -1,0 +1,134 @@
+manifest: 2
+id: "@test/loans"
+version: 1.0.0
+name: Loans
+publisher: test
+description: Lends things
+namespaces: [loans]
+permissions:
+  loans.read: { default: [member], description: See what is lent }
+  loans.write: { default: [member], description: Lend and take back }
+settings_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    team_most: { type: integer, minimum: 1, maximum: 50, default: 10 }
+data:
+  schema:
+    version: 1
+    collections:
+      loans.items:
+        type: object
+        x-lifecycle: user_content
+        x-refs: complete
+        properties:
+          what: { type: string }
+          state: { type: string, enum: [out, back] }
+          pinned: { type: boolean }
+          note: { type: [string, "null"] }
+      loans.plans:
+        type: object
+        x-lifecycle: configuration
+        x-refs: complete
+        properties:
+          tier: { type: string }
+          as_of: { type: integer }
+          approved: { type: string }
+operations:
+  loans.lend:
+    kind: command
+    permission: loans.write
+    description: Lend something
+    effects: { changes: Take it back, recovery: irreversible }
+    input:
+      what: { is: text, max: 100 }
+      days: { is: int32, min: 1, max: 1000 }
+      price: decimal
+      note: { is: text, max: 100, nullable: true, optional: true }
+      confirm: { is: text, max: 64, optional: true }
+    output: { id: text, total: decimal, due: time }
+  loans.edit:
+    kind: command
+    permission: loans.write
+    description: Change something lent
+    effects: { changes: Change it back, recovery: irreversible }
+    input:
+      id: { is: text, max: 100 }
+      what: { is: text, max: 100, optional: true }
+      pinned: bool?
+      confirm: { is: text, max: 64, optional: true }
+    output: {}
+  loans.plan:
+    kind: query
+    permission: loans.read
+    description: What the caller may lend
+    input: {}
+    output: { tier: text, as_of: time, out: int32 }
+  loans.approved:
+    kind: query
+    permission: loans.read
+    description: Did somebody else agree to this
+    input: { request: { is: text, max: 64 } }
+    output: { yes: bool }
+rules:
+  source: "@nuah/rules"
+  version: 1
+  check: [loans.lend]
+  about:
+    loans.edit: { collection: loans.items, id: id, takes: [what, pinned] }
+  facts:
+    plan: { from: loans.plan, fresh: { at: as_of, seconds: 60 } }
+    agreed: { from: loans.approved, input: { request: $context.request } }
+  tables:
+    most:
+      in: { tier: text }
+      out: int32
+      cases:
+        - { when: { tier: free }, then: 1 }
+        - { when: { tier: team }, then: $settings.team_most }
+      else: 0
+    discount:
+      in: { days: { is: int32, min: 1, max: 1000 } }
+      out: decimal
+      cases:
+        - { when: { days: { lt: 7 } }, then: "1" }
+        - { when: { days: { gte: 7, lt: 30 } }, then: "0.9" }
+        - { when: { days: { gte: 30 } }, then: "0.75" }
+  values:
+    total:
+      on: [loans.lend]
+      type: decimal
+      is: { round: { mul: [$input.price, $input.days, { table: discount, in: { days: $input.days } }] }, digits: 2, mode: half_even }
+    due:
+      on: [loans.lend]
+      type: time
+      is: { after: $context.now, days: $input.days }
+  rules:
+    - id: loans.too_many
+      on: [loans.lend]
+      when: { facts.plan.out: { gte: { table: most, in: { tier: $facts.plan.tier } } } }
+      reject: Your plan holds no more loans
+    - id: loans.dear
+      on: [loans.lend]
+      when: { values.total: { gt: "100" } }
+      require: { name: confirm, ask: This costs more than 100. Go on?, proof: { input: confirm } }
+    - id: loans.very_dear
+      on: [loans.lend]
+      when: { values.total: { gt: "1000" } }
+      require: { name: second_person, ask: Somebody else has to agree, proof: { fact: agreed, field: yes } }
+    - id: loans.long
+      on: [loans.lend]
+      when: { input.days: { gt: 90 } }
+      warn: That is a long time
+    - id: loans.no_note
+      on: [loans.lend]
+      when: { not: { present: $input.note } }
+      recommend: Say what it is for
+    - id: loans.pinned
+      on: [loans.edit]
+      when: { all: [{ current.pinned: true }, { changed: what }] }
+      reject: Unpin it before you rename it
+    - id: loans.unpin
+      on: [loans.edit]
+      when: { current.pinned: true, proposed.pinned: false }
+      require: { name: unpin, ask: This was pinned for a reason. Unpin it?, proof: { input: confirm } }

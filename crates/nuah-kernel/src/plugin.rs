@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 pub type OpFn = Arc<dyn Fn(&mut Tx, Value) -> Result<Value> + Send + Sync>;
 pub type OutboundFn = Arc<dyn Fn(&mut Outbound, Value) -> Result<Value> + Send + Sync>;
+pub type RulesFn = Arc<dyn Fn(&mut Tx, &Value) -> Result<()> + Send + Sync>;
 pub type BeforeFn = Arc<dyn Fn(&mut Tx, &str, &mut Value) -> Result<()> + Send + Sync>;
 pub type Next<'a> = &'a mut dyn FnMut(&mut Tx, Value) -> Result<Value>;
 pub type AroundFn = Arc<
@@ -60,6 +61,7 @@ pub enum PortImpl {
 pub struct Bindings {
     pub(crate) ops: BTreeMap<String, OpFn>,
     pub(crate) outbound: BTreeMap<String, OutboundFn>,
+    pub(crate) rules: BTreeMap<String, RulesFn>,
     pub(crate) before: BTreeMap<String, BeforeFn>,
     pub(crate) around: BTreeMap<String, AroundFn>,
     pub(crate) after: BTreeMap<String, AfterFn>,
@@ -95,6 +97,14 @@ impl Bindings {
         F: Fn(&mut Outbound, Value) -> Result<Value> + Send + Sync + 'static,
     {
         self.outbound.insert(name.into(), Arc::new(f));
+    }
+    /// What decides the `rules` an Operation declares. It is asked just before the handler, about the input the handler gets, after every
+    /// Hook that may change it. It only reads. When it refuses, no Hook can make the work go on.
+    pub fn rules<F>(&mut self, op: &str, f: F)
+    where
+        F: Fn(&mut Tx, &Value) -> Result<()> + Send + Sync + 'static,
+    {
+        self.rules.insert(op.into(), Arc::new(f));
     }
     pub fn before<F>(&mut self, name: &str, f: F)
     where
@@ -948,6 +958,39 @@ impl<'a> Tx<'a> {
             data,
         });
         Ok(())
+    }
+
+    /// Do something that only reads, within a limit of its own: in here nothing can be written, sent or commanded. It sees what this
+    /// transaction has written so far.
+    pub fn reading<T>(
+        &mut self,
+        limit: crate::budget::Budget,
+        f: impl FnOnce(&mut Tx) -> Result<T>,
+    ) -> Result<T> {
+        let _own = crate::budget::open(limit);
+        crate::budget::check()?;
+        let mut tx = Tx {
+            inner: self.inner,
+            plugin: self.plugin.clone(),
+            who: self.who,
+            request: self.request,
+            h: Handle::R(match &self.h {
+                Handle::R(r) => *r,
+                Handle::W(w) => &**w,
+            }),
+            events: &mut *self.events,
+            docs: &mut *self.docs,
+            signals: vec![],
+            depth: self.depth,
+            secrets: Default::default(),
+            provide_data: self.provide_data.clone(),
+            system: self.system,
+        };
+        let out = f(&mut tx);
+        let seen = std::mem::take(&mut *tx.secrets.lock().unwrap());
+        self.secrets.lock().unwrap().extend(seen);
+        crate::budget::check()?;
+        out
     }
 
     /// Roll back failed nested work before giving its caller the error, including signals in memory.

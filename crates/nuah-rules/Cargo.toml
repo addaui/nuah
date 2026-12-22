@@ -1,0 +1,13 @@
+[package]
+name = "nuah-rules"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rules a plugin states instead of programming them: conditions, facts, decision tables and exact calculations, checked while writing and applied to what will really be done."
+
+[dependencies]
+nuah-kernel = { path = "../nuah-kernel" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"

@@ -706,6 +706,29 @@ impl Inner {
         Ok(())
     }
 
+    /// Ask the rules of an Operation about the input its handler will get. They only read.
+    fn judge(&self, tx: &mut Tx, op: &str, input: &Value) -> Result<()> {
+        let owner = &self.plan.ops[op];
+        let Some(rules) = self.plan.active[owner].bindings.rules.get(op) else {
+            return Ok(());
+        };
+        let saved = std::mem::replace(&mut tx.plugin, owner.clone());
+        let said = tx.reading(
+            crate::budget::Budget {
+                ms: None,
+                calls: None,
+            },
+            |tx| rules(tx, input),
+        );
+        tx.plugin = saved;
+        let stage = match said {
+            Ok(()) => "rules_passed",
+            Err(_) => "rules_refused",
+        };
+        self.execution_stage(tx, op, stage, owner);
+        said
+    }
+
     /// Validate the request and each effective input in the read transaction before Outbound work.
     pub(crate) fn prepare_outbound(
         &self,
@@ -717,6 +740,7 @@ impl Inner {
             .op_decl(op)
             .ok_or_else(|| Error::not_found(&format!("operation {op}")))?;
         self.run_before(tx, op, decl, &mut input, &mut EffectiveCall::default())?;
+        self.judge(tx, op, &input)?;
         Ok(input)
     }
 
@@ -873,6 +897,10 @@ impl OperationChain<'_> {
         evidence: &mut EffectiveCall,
     ) -> Result<Value> {
         let Some(((plugin, hook, access), rest)) = arounds.split_first() else {
+            if let Err(e) = self.inner.judge(tx, self.op, &input) {
+                evidence.refusal = Some(e.clone());
+                return Err(e);
+            }
             let saved = std::mem::replace(&mut tx.plugin, self.owner.into());
             self.inner
                 .execution_stage(tx, self.op, "handler_attempt", self.owner);

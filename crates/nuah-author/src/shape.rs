@@ -95,6 +95,7 @@ pub fn expand(mut v: Value) -> Result<Value, Wrong> {
     {
         t.places(c, &format!("/contracts/{i}"));
     }
+    t.rules(&mut v);
     if let Some(s) = v.as_object_mut().and_then(|o| o.remove("settings")) {
         if v.get("settings_schema").is_some() {
             t.say(
@@ -157,6 +158,42 @@ impl Types<'_> {
                 }
             }
         }
+    }
+
+    /// The types in `rules`: what a table takes and gives, what a calculation gives, what a fact answers.
+    fn rules(&mut self, v: &mut Value) {
+        let mut each =
+            |kind: &str, f: &mut dyn FnMut(&mut Self, &mut Map<String, Value>, String)| {
+                let all = v.pointer_mut(&format!("/rules/{kind}"));
+                for (name, d) in all.and_then(|x| x.as_object_mut()).into_iter().flatten() {
+                    if let Some(d) = d.as_object_mut() {
+                        f(self, d, format!("/rules/{kind}/{name}"));
+                    }
+                }
+            };
+        each("tables", &mut |t, d, at| {
+            for (k, s) in d
+                .get_mut("in")
+                .and_then(|i| i.as_object_mut())
+                .into_iter()
+                .flatten()
+            {
+                *s = t.one(s, &format!("{at}/in/{k}"));
+            }
+            if let Some(s) = d.get_mut("out") {
+                *s = t.one(s, &format!("{at}/out"));
+            }
+        });
+        each("values", &mut |t, d, at| {
+            if let Some(s) = d.get_mut("type") {
+                *s = t.one(s, &format!("{at}/type"));
+            }
+        });
+        each("facts", &mut |t, d, at| {
+            if let Some(s) = d.get_mut("gives") {
+                *s = t.shape(s, &format!("{at}/gives"));
+            }
+        });
     }
 
     /// A shape: a list of fields, the name of a type, or a long form.
