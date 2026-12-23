@@ -52,7 +52,7 @@ pub use crate::cleanup::{
 pub use crate::core::{Core, Services};
 pub use crate::db::*;
 pub use crate::declaration::{
-    review, version_range, Cancel, Effects, Recovery, Retry, MANIFEST_VERSION,
+    newer, review, version_range, Cancel, Effects, Recovery, Retry, MANIFEST_VERSION,
 };
 pub use crate::delegation::{Delegation, NewDelegation};
 pub use crate::error::{Category, Error, Result};

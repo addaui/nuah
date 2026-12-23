@@ -7,6 +7,9 @@ packages:
   faulty: packages/faulty
   tally: packages/tally
   rude: packages/rude
+  notebook: packages/notebook
+  cabinet: packages/cabinet
+  archive: packages/archive
 people:
   ada: [member]
   bob: [member]
@@ -34,6 +37,25 @@ compositions:
     grants: {"@proof/tally": [emit]}
   hostile:
     packages: [rude]
+  notebook:
+    packages: [notebook, shelf]
+    grants:
+      "@proof/shelf": [emit]
+      "@proof/notebook": [emit, "call:@proof/shelf:shelf.list"]
+  replaced:
+    packages: [greeter, cabinet]
+    grants: {"@proof/greeter": ["call:@proof/cabinet:cabinet.list"]}
+  replaced-grant-stays-behind:
+    packages: [greeter, cabinet]
+    grants: {"@proof/greeter": ["call:@proof/shelf:shelf.list"]}
+  replaced-too-new:
+    packages: [greeter, archive]
+    grants: {"@proof/greeter": ["call:@proof/archive:archive.list"]}
+  two-providers:
+    packages: [greeter, shelf, cabinet]
+    grants:
+      "@proof/shelf": [emit]
+      "@proof/greeter": ["call:@proof/shelf:shelf.list"]
 scenarios:
   - id: allowed
     rule: RUNTIME-01
@@ -213,3 +235,67 @@ scenarios:
       - {as: ada, call: shelf.try, expect: {output: {caught: shelf.asked_to_fail}}}
     forbidden:
       - {as: ada, call: shelf.list, expect: {output: {titles: []}}}
+
+  - id: stored-values
+    rule: RUNTIME-04
+    promise: What was stored comes back digit by digit, and left out, null, empty, zero and false stay different
+    in: notebook
+    steps:
+      - {as: ada, call: notebook.keep, input: {big: "18446744073709551615", small: "-9223372036854775808", price: "-12345678901234567890.123456789", count: -2147483648, on: false}, expect: {has: {}}, keep: {low: /id}}
+      - {as: ada, call: notebook.line, input: {id: {$kept: low}}, expect: {output: {big: "18446744073709551615", small: "-9223372036854775808", price: "-12345678901234567890.123456789", count: -2147483648, on: false}}}
+      - {as: ada, call: notebook.keep, input: {big: "9007199254740993", small: "9223372036854775807", price: "0.1", count: 2147483647, on: true, note: null}, expect: {has: {}}, keep: {high: /id}}
+      - {as: ada, call: notebook.line, input: {id: {$kept: high}}, expect: {output: {big: "9007199254740993", small: "9223372036854775807", price: "0.1", count: 2147483647, on: true, note: null}}}
+      - {as: ada, call: notebook.keep, input: {big: "0", small: "0", price: "0", count: 0, on: false, note: ""}, expect: {has: {}}, keep: {zero: /id}}
+      - {as: ada, call: notebook.line, input: {id: {$kept: zero}}, expect: {output: {big: "0", small: "0", price: "0", count: 0, on: false, note: ""}}}
+      - {as: ada, call: notebook.keep, input: {big: "0", small: "9223372036854775808", price: "0", count: 0, on: false}, expect: {refused: invalid}}
+    forbidden:
+      - {as: bob, call: notebook.line, input: {id: {$kept: low}}, expect: {refused: not_found}}
+      - {as: ada, call: notebook.count, expect: {output: {lines: 3, books: 0}}}
+
+  - id: stopped-while-writing
+    rule: RUNTIME-05
+    promise: A Command that is stopped after it wrote leaves nothing, is not remembered as done, and holds up nobody
+    in: notebook
+    steps:
+      - {as: ada, call: notebook.stuck, key: again, expect: {refused: internal}, at_most_ms: 5000}
+      - {as: ada, call: notebook.count, expect: {output: {lines: 0, books: 0}}}
+      - {as: ada, call: notebook.stuck, key: again, expect: {refused: internal}, at_most_ms: 5000}
+      - {as: ada, call: notebook.keep, input: {big: "1", small: "1", price: "1", count: 1, on: true}, expect: {has: {}}, at_most_ms: 5000}
+      - {as: ada, call: shelf.add, input: {title: Emma, pages: 400}, expect: {has: {title: Emma}}}
+      - {as: ada, call: notebook.count, expect: {output: {lines: 1, books: 1}}}
+
+  - id: import-is-private
+    rule: RUNTIME-03
+    promise: An import gives a plugin the members it asked for, and gives the world outside nothing
+    in: notebook
+    steps:
+      - {as: ada, call: notebook.reach, expect: {output: {member: internal, alias: "unsupported kernel.import_unavailable"}}}
+    forbidden:
+      - {as: ada, call: books.list, expect: {refused: not_found}}
+      - {as: ada, call: notebook.books, expect: {refused: not_found}}
+      - {as: ada, call: shelf.list, expect: {output: {titles: []}}}
+
+  - id: replaced
+    rule: RUNTIME-03
+    promise: Another plugin that keeps the contract takes the place of the first, and the caller is not changed for it
+    in: replaced
+    steps:
+      - {as: ada, call: greeter.hello, input: {name: Ada}, expect: {output: {text: "Hello, Ada! You keep 3 books.", who: ada}}}
+
+  - id: replaced-needs-its-own-grant
+    rule: BIND-01
+    promise: What was granted for the plugin that was replaced does not pass to the next one
+    in: replaced-grant-stays-behind
+    refused_start: {plugin: "@proof/greeter"}
+
+  - id: replaced-by-another-contract
+    rule: RUNTIME-03
+    promise: A provider of a contract the caller cannot use is refused before the start
+    in: replaced-too-new
+    refused_start: {code: import_missing, plugin: "@proof/greeter"}
+
+  - id: two-could-serve
+    rule: BIND-01
+    promise: Where two plugins could serve an import nobody is picked by chance
+    in: two-providers
+    refused_start: {code: import_choice, plugin: "@proof/greeter"}

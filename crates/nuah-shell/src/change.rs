@@ -213,12 +213,13 @@ impl ProfileStore {
                 let publisher = approved
                     .or_else(|| (!m.publisher.is_empty()).then(|| m.publisher.clone()))
                     .unwrap_or_else(|| m.scope().to_string());
+                let own = || Origin {
+                    publisher,
+                    source: format!("built into {}", self.product),
+                };
                 (
                     m.id.clone(),
-                    Origin {
-                        publisher,
-                        source: format!("built into {}", self.product),
-                    },
+                    self.packages.origin(&m.id).cloned().unwrap_or_else(own),
                 )
             })
             .collect();
@@ -481,9 +482,26 @@ impl ProfileStore {
             accepts = changed;
             self.installed(|i| i.lock(&candidate, Some(&now_is.lock)))
         } else {
-            problems.extend(changed);
-            self.relock(&candidate, Some(&now_is.lock))
+            // whoever changes the choices sees and accepts a package with other files in the same plan: it may need a right it did not
+            let (files, others): (Vec<_>, Vec<_>) = changed.into_iter().partition(|p| {
+                matches!(change, Change::Profile { .. })
+                    && p.details["installed"]["artifact"].is_string()
+            });
+            problems.extend(others);
+            let mut lock = self.relock(&candidate, Some(&now_is.lock));
+            let new = self.installed(|i| i.lock(&candidate, Some(&now_is.lock)));
+            for id in files.iter().flat_map(|p| &p.plugins) {
+                if let Some(l) = new.plugins.get(id) {
+                    lock.plugins.insert(id.clone(), l.clone());
+                }
+            }
+            accepts = files;
+            lock
         };
+        problems.extend(
+            self.packages
+                .problems_for(&candidate.enabled, &self.catalog),
+        );
         problems.extend(self.unapproved());
         // another version of the program may bring stored data up to date; what is planned to get out of trouble waits for no rehearsal
         let at_risk = impact.puts_data_at_risk() || matches!(change, Change::AcceptRelease);
@@ -852,9 +870,11 @@ impl ProfileStore {
         };
         let _lock = self.lock_profile().map_err(bad)?;
         let now_is = self.now(false, "file", &[]).map_err(bad)?;
-        let releases = now_is.profile.unwrap_or_default().changes.releases;
+        let profile = now_is.profile.unwrap_or_default();
+        let releases = profile.changes.releases;
         let (mut problems, notes) = self.installed(|i| i.check(&now_is.lock, releases));
         problems.extend(self.unapproved());
+        problems.extend(self.packages.problems_for(&profile.enabled, &self.catalog));
         if problems.is_empty() {
             Ok(notes)
         } else {

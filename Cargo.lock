@@ -1295,6 +1295,7 @@ version = "0.23.0"
 dependencies = [
  "clap",
  "nuah-adapters",
+ "nuah-author",
  "nuah-console",
  "nuah-http",
  "nuah-kernel",
@@ -1327,6 +1328,7 @@ dependencies = [
  "base64 0.22.1",
  "nuah-adapters",
  "nuah-kernel",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",

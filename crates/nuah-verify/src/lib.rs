@@ -7,8 +7,8 @@ pub mod run;
 pub mod suite;
 
 pub use host::{
-    made_up_auth, Call, Direct, Host, InProcess, Link, MadeUpPeople, NoStart, NodeHost, OverHttp,
-    Person, Refusal, Reply, Running, Setup, MADE_UP,
+    made_up_auth, Call, Database, Direct, Host, InProcess, Link, MadeUpPeople, NoStart, NodeHost,
+    OverHttp, Person, Refusal, Reply, Running, Setup, MADE_UP,
 };
 pub use run::{environment, run, About, Outcome, Report, Status};
 pub use suite::{Answer, Composition, Expect, Origin, Scenario, Step, Suite};

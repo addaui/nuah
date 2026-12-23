@@ -63,6 +63,8 @@
       "collections": {
         "shelf.books": {
           "type": "object",
+          "x-refs": "complete",
+          "x-lifecycle": "user_content",
           "per_subject": true,
           "required": [
             "title",

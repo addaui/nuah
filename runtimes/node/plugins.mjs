@@ -25,6 +25,7 @@ function odd(m) {
     for (const k of ["input", "output"]) { const w = o[k] && unknown(o[k]); if (w) out.push(`${n}: ${k}: ${w}`); }
   }
   for (const [n, s] of Object.entries(m.data?.schema?.collections ?? {})) { const w = unknown(s); if (w) out.push(`${n}: ${w}`); }
+  for (const [n, i] of Object.entries(m.imports ?? {})) out.push(...extra(i, ["contract", "version", "operations"]).map((k) => `import ${n}: ${k}`));
   for (const c of m.requires?.capabilities ?? []) if (c !== "emit") out.push(`capability ${c}`);
   return out;
 }

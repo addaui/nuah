@@ -3,7 +3,7 @@
 
 use crate::run::About;
 use crate::suite::Composition;
-use nuah_adapters::{AdapterMemory, PolicyRoles, StdClock, StdIds};
+use nuah_adapters::{AdapterMemory, AdapterPostgres, AdapterSqlite, PolicyRoles, StdClock, StdIds};
 use nuah_kernel::{
     guarantees, Auth, CallRequest, Catalog, Category, Core, DbRead, Distribution, Error, Identity,
     Manifest, Millis, Plugin, PortImpl, Problem, Profile, Services,
@@ -133,11 +133,59 @@ impl Auth for LetsIn {
     }
 }
 
-fn distribution(s: &Setup) -> Result<Distribution, NoStart> {
+/// Where a Core keeps its data while it is checked.
+#[derive(Debug, Clone, Default)]
+pub enum Database {
+    #[default]
+    Memory,
+    /// A SQLite file made for each composition and removed after it.
+    File,
+    /// A PostgreSQL server for tests, by its URL. Each composition has a schema of its own, which stays: drop the server afterwards.
+    Postgres(String),
+}
+impl Database {
+    /// The plugin, its settings, and what has to go when the composition ends.
+    fn open(&self) -> (Arc<dyn Plugin>, Value, Option<Gone>) {
+        let own = nuah_kernel::Ids::new_id(&nuah_adapters::RandomIds);
+        match self {
+            Database::Memory => (Arc::new(AdapterMemory), Value::Null, None),
+            Database::File => {
+                let dir = std::env::temp_dir().join(format!("nuah-verify-{own}"));
+                let _ = std::fs::create_dir_all(&dir);
+                let settings = json!({"path": dir.join("nuah.db")});
+                (Arc::new(AdapterSqlite), settings, Some(Gone(dir)))
+            }
+            Database::Postgres(url) => {
+                let schema: String = own.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                let settings =
+                    json!({"url": url, "schema": format!("nv_{}", schema.to_lowercase())});
+                (Arc::new(AdapterPostgres), settings, None)
+            }
+        }
+    }
+    fn gap(&self) -> Option<String> {
+        matches!(self, Database::Memory).then(|| {
+            "data was kept in memory, not in a database of the kind an instance has".into()
+        })
+    }
+}
+struct Gone(PathBuf);
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn distribution(s: &Setup, db: &Database) -> Result<(Distribution, Option<Gone>), NoStart> {
     s.no_outside()?;
     Boundary::check().map_err(NoStart::Unavailable)?;
+    let (keeps, how, gone) = db.open();
+    let mut settings = s.composition.settings.clone();
+    if !how.is_null() {
+        settings.insert(keeps.manifest().id, how);
+    }
     let mut plugins: Vec<Arc<dyn Plugin>> = vec![
-        Arc::new(AdapterMemory),
+        keeps,
         Arc::new(PolicyRoles),
         Arc::new(StdClock),
         Arc::new(StdIds),
@@ -159,24 +207,25 @@ fn distribution(s: &Setup) -> Result<Distribution, NoStart> {
         }
         plugins.push(Arc::new(Guest::open(dir, &have).map_err(bad)?));
     }
-    Ok(Distribution {
+    let d = Distribution {
         name: s.name.into(),
         profile: Profile {
             name: s.name.into(),
             enabled: plugins.iter().map(|p| p.manifest().id).collect(),
             grants: s.composition.grants.clone(),
-            settings: s.composition.settings.clone(),
+            settings,
             ..Default::default()
         },
         catalog: Catalog(plugins),
-    })
+    };
+    Ok((d, gone))
 }
-fn core_about(name: &str) -> About {
+fn core_about(name: &str, db: &Database) -> About {
     About {
         name: name.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         guarantees: guarantees::OFFERED.map(String::from).into(),
-        gaps: vec!["data was kept in memory, not in a database of the kind an instance has".into()],
+        gaps: db.gap().into_iter().collect(),
     }
 }
 
@@ -185,10 +234,11 @@ fn core_about(name: &str) -> About {
 pub struct InProcess;
 impl Host for InProcess {
     fn about(&self) -> About {
-        core_about("nuah core, called directly")
+        core_about("nuah core, called directly", &Database::Memory)
     }
     fn start(&self, s: &Setup) -> Result<Box<dyn Running>, NoStart> {
-        let core = Core::start(&distribution(s)?).map_err(NoStart::Refused)?;
+        let (d, _) = distribution(s, &Database::Memory)?;
+        let core = Core::start(&d).map_err(NoStart::Refused)?;
         let services = up(&core)?;
         Ok(Box::new(Direct(core, Some(services))))
     }
@@ -231,16 +281,22 @@ impl Drop for Direct {
 
 /// The Rust Core behind the Link over HTTP.
 #[derive(Default)]
-pub struct OverHttp;
+pub struct OverHttp(Database);
+impl OverHttp {
+    /// The same, with its data in this database.
+    pub fn on(db: Database) -> Self {
+        OverHttp(db)
+    }
+}
 impl Host for OverHttp {
     fn about(&self) -> About {
-        core_about("nuah core, over HTTP")
+        core_about("nuah core, over HTTP", &self.0)
     }
     fn start(&self, s: &Setup) -> Result<Box<dyn Running>, NoStart> {
         let unable = |e: std::io::Error| NoStart::Unavailable(format!("no port: {e}"));
         let free = std::net::TcpListener::bind("127.0.0.1:0").map_err(unable)?;
         let port = free.local_addr().map_err(unable)?.port();
-        let mut d = distribution(s)?;
+        let (mut d, gone) = distribution(s, &self.0)?;
         d.catalog.0.push(Arc::new(nuah_http::Http::new().on(free)));
         d.profile.enabled.push("@nuah/http".into());
         d.profile
@@ -255,12 +311,15 @@ impl Host for OverHttp {
         Ok(Box::new(Served {
             link: Link::new(port),
             _host: Direct(core, Some(services)),
+            _data: gone,
         }))
     }
 }
 struct Served {
     link: Link,
     _host: Direct,
+    // after the Core, which closes it
+    _data: Option<Gone>,
 }
 impl Running for Served {
     fn call(&self, c: &Call) -> Result<Result<Reply, Refusal>, String> {

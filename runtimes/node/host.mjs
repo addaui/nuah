@@ -106,7 +106,12 @@ class Host {
         call.events.push(given);
         return null;
       }
-      case "import": return this.nested(tx, o, call, p.bound[given.alias]?.[given.member], given.input);
+      case "import": {
+        const at = Object.hasOwn(p.bound, given.alias) ? p.bound[given.alias] : null;
+        if (!at) throw new Refusal("unsupported", "kernel.import_unavailable", `${p.id} has nothing connected as ${given.alias}`);
+        if (!Object.hasOwn(at, given.member)) throw internal(`${p.id} did not import ${given.member} from ${given.alias}`);
+        return this.nested(tx, o, call, at[given.member], given.input);
+      }
       case "call": return this.nested(tx, o, call, given.operation, given.input);
       case "settings": return p.settings;
       case "new_id": return randomUUID().replaceAll("-", "");

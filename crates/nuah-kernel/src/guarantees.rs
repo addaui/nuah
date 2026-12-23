@@ -14,7 +14,7 @@ pub const FACES: &str = "faces@1";
 pub const MANAGED_INSTALLATION: &str = "managed_installation@1";
 
 /// What this Core offers. Isolation is checked again for each plugin before it starts, because it depends on the computer. It installs
-/// nothing by itself, so it does not offer that.
+/// nothing by itself: the operator prepares packages with a command, and no plugin can ask for one. So it does not offer that.
 pub const OFFERED: [&str; 5] = [
     DURABLE_DELIVERY,
     FACES,
@@ -42,8 +42,8 @@ impl Manifest {
         needs(FACES, self.face.is_some() || !self.browser.is_empty());
         out
     }
-    /// Those of them this Core cannot give this plugin.
-    pub(crate) fn unsupported(&self) -> Vec<String> {
+    /// Those of them this Core cannot give this plugin. It is refused before anything of it runs.
+    pub fn unsupported(&self) -> Vec<String> {
         self.guarantees()
             .into_iter()
             .filter(|g| {

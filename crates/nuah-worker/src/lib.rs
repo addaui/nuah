@@ -23,6 +23,7 @@
 pub mod boundary;
 mod package;
 mod process;
+pub mod release;
 mod runtimes;
 mod serve;
 
@@ -119,7 +120,8 @@ impl Drop for Folder {
     }
 }
 
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Copy a folder of plain files; `to` must not be there yet.
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;

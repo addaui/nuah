@@ -1,0 +1,96 @@
+{
+  "manifest": 2,
+  "id": "@proof/archive",
+  "publisher": "proof",
+  "version": "1.0.0",
+  "name": "Archive",
+  "description": "Another plugin that keeps the contract of the books",
+  "runtime": "worker",
+  "namespaces": [
+    "archive"
+  ],
+  "contracts": [
+    {
+      "id": "@proof/books",
+      "version": "2.0.0",
+      "steward": "proof",
+      "operations": {
+        "list": {
+          "kind": "query",
+          "input": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "required": [
+              "books"
+            ],
+            "properties": {
+              "books": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "title"
+                  ],
+                  "properties": {
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ],
+  "implements": [
+    {
+      "contract": "@proof/books",
+      "version": "2.0.0",
+      "operations": {
+        "list": "archive.list"
+      }
+    }
+  ],
+  "operations": {
+    "archive.list": {
+      "kind": "query",
+      "description": "The books, told in another way",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "books"
+        ],
+        "properties": {
+          "books": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "title"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

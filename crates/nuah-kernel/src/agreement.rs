@@ -152,7 +152,7 @@ pub struct BoundImport {
 }
 
 /// Could `m` serve this import?
-pub(crate) fn fits(m: &Manifest, i: &Import) -> bool {
+pub fn fits(m: &Manifest, i: &Import) -> bool {
     offers(m, i).is_ok()
         && (i.contract.is_none() || !m.implements.is_empty())
         && i.plugin.as_ref().is_none_or(|p| *p == m.id)

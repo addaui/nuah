@@ -3,14 +3,16 @@
 //! 2 when it was asked the wrong way.
 
 use nuah_verify::authoring::{Attempt, Guidance, Task};
-use nuah_verify::{run, Host, InProcess, NodeHost, OverHttp, Suite};
+use nuah_verify::{run, Database, Host, InProcess, NodeHost, OverHttp, Suite};
 use serde_json::{json, Value};
 use std::path::Path;
 
-const USE: &str = "nuah-verify run <cases.verify.yaml> [core|http|node]
+const USE: &str = "nuah-verify run <cases.verify.yaml> [core|http|file|node]
 nuah-verify hand-out <task folder> <new folder> <full|starter|discovery> <starter package> [folder with documents]
 nuah-verify judge <task folder> <folder of the writer> [attempt.json]
-nuah-verify pilot <task folder>";
+nuah-verify pilot <task folder>
+nuah-verify key <new file>
+nuah-verify release <package> <key file> <registry folder>";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,12 +34,23 @@ fn go(args: &[&str]) -> Result<(Value, bool), String> {
         ["run", file, on @ ..] => {
             let host: &dyn Host = match on {
                 [] | ["core"] => &InProcess,
-                ["http"] => &OverHttp,
+                ["http"] => &OverHttp::default(),
+                ["file"] => &OverHttp::on(Database::File),
                 ["node"] => &NodeHost::default(),
                 _ => return Err(USE.into()),
             };
             let r = run(&Suite::read(Path::new(file))?, host);
             Ok((json!(r), r.passed()))
+        }
+        // for whoever publishes packages: a key of their own, and a signed release in a folder
+        ["key", file] => {
+            let public = nuah_worker::release::new_key_file(Path::new(file))?;
+            Ok((json!({"public_key": public}), true))
+        }
+        ["release", package, key, to] => {
+            let key = std::fs::read_to_string(key).map_err(|e| format!("{key}: {e}"))?;
+            let r = nuah_worker::release::publish(Path::new(package), &key, Path::new(to))?;
+            Ok((json!(r), true))
         }
         ["hand-out", task, to, how, starter, docs @ ..] if docs.len() < 2 => {
             let g: Guidance = serde_json::from_value(json!(how)).map_err(|_| USE.to_string())?;

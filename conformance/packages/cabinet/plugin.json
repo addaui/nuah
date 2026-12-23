@@ -1,0 +1,119 @@
+{
+  "manifest": 2,
+  "id": "@proof/cabinet",
+  "publisher": "proof",
+  "version": "1.0.0",
+  "name": "Cabinet",
+  "description": "Another plugin that keeps the contract of the books",
+  "runtime": "worker",
+  "namespaces": [
+    "cabinet"
+  ],
+  "contracts": [
+    {
+      "id": "@proof/books",
+      "version": "1.1.0",
+      "steward": "proof",
+      "operations": {
+        "list": {
+          "kind": "query",
+          "input": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "required": [
+              "titles"
+            ],
+            "properties": {
+              "titles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "newest": {
+          "kind": "query",
+          "input": {
+            "type": "object",
+            "additionalProperties": false
+          },
+          "output": {
+            "type": "object",
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "title": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ],
+  "implements": [
+    {
+      "contract": "@proof/books",
+      "version": "1.1.0",
+      "operations": {
+        "list": "cabinet.list",
+        "newest": "cabinet.newest"
+      }
+    }
+  ],
+  "operations": {
+    "cabinet.list": {
+      "kind": "query",
+      "description": "list of the books here",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "titles"
+        ],
+        "properties": {
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "cabinet.newest": {
+      "kind": "query",
+      "description": "newest of the books here",
+      "signed_in": true,
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

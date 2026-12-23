@@ -28,6 +28,9 @@ pub struct LockedPlugin {
     pub source: String,
     /// The digest of its whole Manifest.
     pub declaration: String,
+    /// The digest of its files, for a plugin that is files and not part of the program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
     /// The Contracts it keeps, with their versions.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contracts: BTreeMap<String, String>,
@@ -125,6 +128,7 @@ impl Installed<'_> {
             publisher: origin.publisher,
             source: origin.source,
             declaration: digest(m),
+            artifact: m.artifact.clone(),
             contracts: m
                 .implements
                 .iter()
@@ -215,7 +219,12 @@ impl Installed<'_> {
             }
             let accepted = match releases {
                 Releases::Any => true,
-                Releases::Newer => newer(&was.version, &now.version),
+                // a package did not come with the program the operator installed: somebody looks at each one
+                Releases::Newer => {
+                    now.artifact.is_none()
+                        && was.artifact.is_none()
+                        && newer(&was.version, &now.version)
+                }
                 Releases::Reviewed => false,
             };
             if accepted {

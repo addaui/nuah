@@ -286,6 +286,14 @@ pub fn review(m: &Manifest) -> Vec<String> {
     out
 }
 
+/// Which of two versions comes first when the newest does.
+pub fn newer(a: &str, b: &str) -> std::cmp::Ordering {
+    match (semver::Version::parse(a), semver::Version::parse(b)) {
+        (Ok(a), Ok(b)) => b.cmp(&a),
+        (a, b) => b.is_ok().cmp(&a.is_ok()),
+    }
+}
+
 /// Does a version lie in this range? For tools that read Manifests.
 pub fn version_range(range: &str) -> Result<impl Fn(&str) -> bool, String> {
     let r = semver::VersionReq::parse(range)

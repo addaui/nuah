@@ -8,6 +8,7 @@ description = "The program that runs a product built on Nuah: reads a Profile, s
 
 [dependencies]
 clap = { version = "4.6.7", features = ["derive", "env"] }
+nuah-author = { path = "../nuah-author" }
 nuah-kernel = { path = "../nuah-kernel" }
 nuah-adapters = { path = "../nuah-adapters" }
 nuah-verify = { path = "../nuah-verify" }
@@ -25,6 +26,11 @@ nuah-personal = { path = "../nuah-personal" }
 # runs itself as a small product, to test the program as an operator meets it
 [[test]]
 name = "program"
+harness = false
+
+# runs itself as a product that takes plugins from a registry
+[[test]]
+name = "packages"
 harness = false
 
 # runs itself inside the boundary

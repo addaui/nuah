@@ -1,0 +1,294 @@
+{
+  "manifest": 2,
+  "id": "@proof/notebook",
+  "publisher": "proof",
+  "version": "1.0.0",
+  "name": "Notebook",
+  "description": "Everything one plugin can use at once: its own data, an import, permissions, Commands, Events and refusals",
+  "runtime": "worker",
+  "namespaces": [
+    "notebook"
+  ],
+  "imports": {
+    "books": {
+      "contract": "@proof/books",
+      "version": "^1",
+      "operations": [
+        "list"
+      ]
+    }
+  },
+  "requires": {
+    "ports": [
+      "db"
+    ],
+    "capabilities": [
+      "emit"
+    ]
+  },
+  "data": {
+    "schema": {
+      "version": 1,
+      "collections": {
+        "notebook.lines": {
+          "type": "object",
+          "x-refs": "complete",
+          "x-lifecycle": "user_content",
+          "per_subject": true,
+          "required": [
+            "big",
+            "small",
+            "price",
+            "count",
+            "on"
+          ],
+          "properties": {
+            "big": {
+              "type": "string",
+              "format": "uint64"
+            },
+            "small": {
+              "type": "string",
+              "format": "int64"
+            },
+            "price": {
+              "type": "string",
+              "format": "decimal"
+            },
+            "count": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "on": {
+              "type": "boolean"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "permissions": {
+    "notebook.use": {
+      "description": "Keep lines",
+      "default": [
+        "member"
+      ]
+    }
+  },
+  "events": {
+    "notebook.kept": {
+      "description": "A line was kept",
+      "data": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "operations": {
+    "notebook.keep": {
+      "kind": "command",
+      "description": "Keep exact values",
+      "permission": "notebook.use",
+      "input": {
+        "type": "object",
+        "required": [
+          "big",
+          "small",
+          "price",
+          "count",
+          "on"
+        ],
+        "properties": {
+          "big": {
+            "type": "string",
+            "format": "uint64"
+          },
+          "small": {
+            "type": "string",
+            "format": "int64"
+          },
+          "price": {
+            "type": "string",
+            "format": "decimal"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "effects": {
+        "changes": "Adds one line",
+        "recovery": "irreversible"
+      }
+    },
+    "notebook.line": {
+      "kind": "query",
+      "description": "The values as they were kept",
+      "permission": "notebook.use",
+      "input": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "big",
+          "small",
+          "price",
+          "count",
+          "on"
+        ],
+        "properties": {
+          "big": {
+            "type": "string",
+            "format": "uint64"
+          },
+          "small": {
+            "type": "string",
+            "format": "int64"
+          },
+          "price": {
+            "type": "string",
+            "format": "decimal"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "notebook.count": {
+      "kind": "query",
+      "description": "How many lines there are, and how many books",
+      "permission": "notebook.use",
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "lines",
+          "books"
+        ],
+        "properties": {
+          "lines": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "books": {
+            "type": "integer",
+            "format": "uint32"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "notebook.stuck": {
+      "kind": "command",
+      "description": "Keeps a line and never ends",
+      "permission": "notebook.use",
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "limits": {
+        "ms": 700
+      },
+      "effects": {
+        "changes": "Nothing: it is stopped",
+        "recovery": "irreversible"
+      }
+    },
+    "notebook.reach": {
+      "kind": "command",
+      "description": "Tries a member of the import it did not ask for, and an import it does not have",
+      "permission": "notebook.use",
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "required": [
+          "member",
+          "alias"
+        ],
+        "properties": {
+          "member": {
+            "type": "string"
+          },
+          "alias": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "effects": {
+        "changes": "Nothing: it is refused",
+        "recovery": "irreversible"
+      }
+    }
+  }
+}

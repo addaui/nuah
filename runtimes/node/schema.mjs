@@ -23,6 +23,9 @@ const WORDS = {
   minimum: Number.isFinite, maximum: Number.isFinite, description: () => true, title: () => true,
   properties: (v) => Object.values(v).every((s) => !unknown(s)), items: (v) => !unknown(v),
   additionalProperties: (v) => typeof v === "boolean" || !unknown(v), per_subject: (v) => typeof v === "boolean",
+  // no reference is declared (`x-ref` is not known here), so there is none to keep; and nothing here is ever deleted without a plugin asking
+  "x-refs": (v) => v === "complete",
+  "x-lifecycle": (v) => ["user_content", "shared", "configuration", "preferences", "operational", "credentials", "audit"].includes(v),
 };
 
 /** The first word of `schema` this Host cannot keep, or nothing. */

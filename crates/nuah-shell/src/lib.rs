@@ -24,6 +24,7 @@ pub mod edit;
 pub mod findings;
 pub mod impact;
 pub mod ledger;
+pub mod packages;
 pub mod restore;
 pub mod settings;
 pub mod setup;
@@ -136,6 +137,7 @@ impl SetupContext {
             self.identity_file.clone(),
         )
         .with_program(self.program.clone())
+        .with_packages()
     }
 }
 
@@ -334,7 +336,7 @@ pub fn run(product: impl Product) -> ! {
                 log_level,
                 faces,
             };
-            let store = std::sync::Arc::new(store_for(&product, &path));
+            let mut store = std::sync::Arc::new(store_for(&product, &path));
             if accept_release {
                 store
                     .change_now(&change::Change::AcceptRelease)
@@ -346,7 +348,7 @@ pub fn run(product: impl Product) -> ! {
                     for p in &problems {
                         eprintln!("{}: {}", p.code, p.message);
                     }
-                    die(&format!("this program is not the one that was reviewed for this instance; nothing was started. Look at the difference with `{0} plan --accept-release`, then run `{0} apply --accept-release --yes`", product.name()))
+                    die(&format!("this program, or a package it was given, is not what was reviewed for this instance; nothing was started. Look at the difference with `{0} plan --accept-release`, then run `{0} apply --accept-release --yes`", product.name()))
                 });
                 notes.extend(bring_up_to_date(&product, &path));
                 // the address the Core will answer on, for the pages shown before it does
@@ -533,6 +535,8 @@ pub fn run(product: impl Product) -> ! {
                 if !again {
                     break;
                 }
+                // packages may have been prepared and approved meanwhile
+                store = std::sync::Arc::new(store_for(&product, &path).after(&store));
             }
         }
         Cmd::ResetPassword {
@@ -549,6 +553,13 @@ pub fn run(product: impl Product) -> ! {
                 .read_to_string(&mut pw)
                 .expect("read stdin");
             let pw = pw.trim_end_matches(['\r', '\n']);
+            // what was not reviewed does not run for this either
+            if let Err(problems) = store_for(&product, &path).check_release() {
+                for p in &problems {
+                    eprintln!("{}: {}", p.code, p.message);
+                }
+                die("this program, or a package it was given, is not what was reviewed for this instance; nothing was started");
+            }
             bring_up_to_date(&product, &path);
             let core = start_core(&product, &path, &ServeFlags::default(), None, None)
                 .unwrap_or_else(|problems| {
@@ -692,6 +703,7 @@ fn store_for(product: &impl Product, path: &std::path::Path) -> edit::ProfileSto
         path.to_path_buf(),
     )
     .with_program(program_of(product))
+    .with_packages()
 }
 
 /// What the running program is: what the product says, and the digest of the program file.
@@ -778,11 +790,16 @@ fn start_core(
     watch: Option<nuah_kernel::upgrade::OnUpgrade>,
 ) -> Result<(Core, Option<String>), Vec<nuah_kernel::Problem>> {
     let mut profile = read_profile(path);
+    // the packages are those that were checked against the lock, whatever was prepared since
+    let packages = match store {
+        Some(s) => s.packages.clone(),
+        None => packages::Packages::read(path, &product.catalog()),
+    };
     // The lock is checked against the file as it was saved, before this run's command-line changes.
     let changed = profile.contract.clone().filter(|c| {
         *c != Core::contract_for(&Distribution {
             name: product.name().to_string(),
-            catalog: product.catalog(),
+            catalog: packages.with(product.catalog()),
             profile: profile.clone(),
         })
     });
@@ -816,7 +833,7 @@ fn start_core(
     settings::with_settings(
         Distribution {
             name: product.name().to_string(),
-            catalog: product.catalog(),
+            catalog: packages.with(product.catalog()),
             profile,
         },
         |d| Core::start_watched(d, watch),

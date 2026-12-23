@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The same cases on every Host: the Rust Core called directly, the same Core behind HTTP, and the Host written in JavaScript.
 
-use nuah_verify::{run, Host, InProcess, NodeHost, OverHttp, Report, Status, Suite};
+use nuah_verify::{run, Database, Host, InProcess, NodeHost, OverHttp, Report, Status, Suite};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -38,8 +38,29 @@ fn the_core_called_directly() {
     let r = report(&InProcess::default());
     all(&r, &[]);
     assert!(r.passed());
-    assert_eq!(r.artifacts.len(), 5);
+    assert_eq!(r.artifacts.len(), 8);
     assert!(r.artifacts.values().all(|a| a.starts_with("sha256:")));
+}
+
+/// The same with the data in a file, as an instance has it.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "plugins are isolated on Linux only"
+)]
+fn the_core_over_http_on_a_database_file() {
+    let r = report(&OverHttp::on(Database::File));
+    all(&r, &[]);
+    assert!(!r.gaps.iter().any(|g| g.contains("memory")), "{:?}", r.gaps);
+}
+
+/// Run with `NUAH_TEST_PG_URL=postgres://… cargo test -- --include-ignored`.
+#[test]
+#[ignore = "needs a PostgreSQL server for tests"]
+fn the_core_over_http_on_postgresql() {
+    let url = std::env::var("NUAH_TEST_PG_URL").expect("set NUAH_TEST_PG_URL");
+    let r = report(&OverHttp::on(Database::Postgres(url)));
+    all(&r, &[]);
 }
 
 #[test]
@@ -86,4 +107,30 @@ fn a_host_that_withholds_transactions_refuses_the_plugin_that_needs_them() {
         "{}",
         of("allowed").detail
     );
+}
+
+/// What a Host does not act on it says, and never leaves out.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "plugins are isolated on Linux only"
+)]
+fn a_host_refuses_an_import_it_would_only_half_understand() {
+    let d = std::env::temp_dir().join(format!("nuah-half-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packages/greeter");
+    nuah_worker::copy(&from, &d.join("greeter")).unwrap();
+    let file = d.join("greeter/plugin.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut m: serde_json::Value = serde_json::from_str(&text).unwrap();
+    m["imports"]["books"]["optional"] = serde_json::json!(true);
+    std::fs::write(&file, m.to_string()).unwrap();
+    let cases = "verify: 1\nname: half\npackages: {greeter: greeter}\npeople: {ada: [member]}\ncompositions: {alone: {packages: [greeter]}}\nscenarios:\n  - {id: half, rule: RUNTIME-01, promise: It says what it does not know, in: alone, refused_start: {code: unsupported_declaration, plugin: \"@proof/greeter\"}}\n";
+    let r = run(
+        &Suite::parse("half", cases, &d).unwrap(),
+        &NodeHost::default(),
+    );
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(r.passed(), "{:?}", r.results);
 }

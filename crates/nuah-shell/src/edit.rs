@@ -23,6 +23,8 @@ pub struct ProfileStore {
     pub(crate) notice: std::sync::Mutex<Option<String>>,
     pub(crate) ledger: crate::ledger::Ledger,
     pub(crate) program: crate::change::Program,
+    /// The packages prepared for this instance; their plugins are in `catalog` too.
+    pub packages: crate::packages::Packages,
     /// The Core that runs now and its generation, to say what is seen rather than what was chosen.
     pub(crate) observed: std::sync::Mutex<Option<(u64, nuah_kernel::Core)>>,
     /// Who can reach the instance when the Profile does not say ([ADR 0087]): what the address it listens on suggests.
@@ -39,6 +41,7 @@ impl ProfileStore {
             starting_point,
             ledger: crate::ledger::Ledger::beside(&path),
             program: Default::default(),
+            packages: Default::default(),
             observed: std::sync::Mutex::new(None),
             path,
             saved: Arc::new(tokio::sync::Notify::new()),
@@ -51,6 +54,21 @@ impl ProfileStore {
     /// What the program says about itself and who publishes its plugins, for the lock.
     pub fn with_program(mut self, program: crate::change::Program) -> Self {
         self.program = program;
+        self
+    }
+
+    /// Add the packages that were prepared for this instance to what can be chosen.
+    pub fn with_packages(mut self) -> Self {
+        self.packages = crate::packages::Packages::read(&self.path, &self.catalog);
+        self.catalog = self.packages.with(std::mem::take(&mut self.catalog));
+        self
+    }
+
+    /// The store of the next start, in the same process as `last`.
+    pub(crate) fn after(self, last: &ProfileStore) -> Self {
+        self.set_default_reach(last.default_reach());
+        let notice = last.notice.lock().unwrap_or_else(|e| e.into_inner()).take();
+        *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = notice;
         self
     }
 

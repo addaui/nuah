@@ -8,6 +8,7 @@
 //!   apply    <plan>, or the same as plan; `--yes` approves it on the spot
 //!   recover  [--to <n>] --yes
 //!   backup <file>, rehearse <file>, restore <file> --yes [--incomplete]
+//!   packages, prepare [--update]
 //!   status, history [--from <n> --to <n>]
 //!
 //! Exit codes: 0 done, 1 failed, 2 wrong use, 3 a person has to approve it first, 4 out of date, 5 the choices have problems.
@@ -110,6 +111,19 @@ pub enum Admin {
         #[command(flatten)]
         at: At,
     },
+    /// What the registries in `product.yaml` offer, read from declarations alone. Copies nothing and runs nothing.
+    Packages {
+        #[command(flatten)]
+        at: At,
+    },
+    /// Copy the packages `product.yaml` wants here, exactly as they were signed. It switches nothing on.
+    Prepare {
+        /// Take the newest that fits, also where another one was prepared before.
+        #[arg(long)]
+        update: bool,
+        #[command(flatten)]
+        at: At,
+    },
     /// Write everything in the database to a new file. It holds what people wrote: keep it private.
     Backup {
         to: PathBuf,
@@ -162,6 +176,8 @@ impl Admin {
             | Admin::Backup { at, .. }
             | Admin::Rehearse { at, .. }
             | Admin::Restore { at, .. }
+            | Admin::Packages { at }
+            | Admin::Prepare { at, .. }
             | Admin::Status { at }
             | Admin::History { at, .. } => at,
         }
@@ -262,6 +278,8 @@ pub fn run(store: &ProfileStore, cmd: Admin) -> (Value, i32) {
                     yes,
                 )
             }),
+        Admin::Packages { .. } => store.find_packages().map(|v| (v, 0)),
+        Admin::Prepare { update, .. } => store.prepare_packages(update).map(|v| (v, 0)),
         Admin::Backup { to, .. } => store.back_up(&to).map(|v| (v, 0)),
         Admin::Rehearse { from, .. } => store.rehearse_restore(&from).map(|v| {
             let code = if v["passed"] == true { 0 } else { FAILED };
@@ -285,7 +303,7 @@ pub fn run(store: &ProfileStore, cmd: Admin) -> (Value, i32) {
         let code = match (e.reason.as_deref(), e.category) {
             (Some("change.needs_approval" | "change.same_person"), _) => NEEDS_APPROVAL,
             (Some("change.stale"), _) => OUT_OF_DATE,
-            (Some("change.problems" | "restore.incomplete"), _) => PROBLEMS,
+            (Some("change.problems" | "restore.incomplete" | "packages.refused"), _) => PROBLEMS,
             (_, Category::Invalid) => WRONG_USE,
             _ => FAILED,
         };
