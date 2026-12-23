@@ -495,68 +495,59 @@ fn the_file_log_appends_json_lines_and_rotates() {
 }
 
 #[test]
-fn a_secret_can_be_a_reference_to_the_environment_or_a_file() {
+fn the_kernel_refuses_a_reference_nobody_followed_and_never_follows_it_itself() {
     let dir = std::env::temp_dir().join(format!("nuah-ref-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("secret");
     std::fs::write(&f, "from-a-file\n").unwrap();
-    assert_eq!(
-        setup::resolve_refs(
-            &json!({"a": {"$file": f.display().to_string()}, "b": [{"$env": "PATH"}]})
-        )
-        .unwrap()["a"],
-        "from-a-file"
-    );
-    assert!(setup::resolve_refs(&json!({"$env": "NUAH_SURELY_NOT_SET_9f3"})).is_err());
     assert!(
         setup::is_ref(&json!({"$env": "X"}))
             && !setup::is_ref(&json!({"$env": "X", "other": 1}))
             && !setup::is_ref(&json!({"$secret": true}))
     );
-    // the Resolver reports an unresolved reference as a Problem and goes on
     let clock = FixedClock::at(1);
     let seen = Arc::new(Mutex::new(vec![]));
     let mut cat = catalog(&clock, &seen);
     cat.0.push(Arc::new(LogFile));
-    let mut p = profile(&[
-        "@nuah/db-memory",
-        "@nuah/auth-local",
-        "@nuah/policy-roles",
-        "@nuah/clock-fixed",
-        "@nuah/ids-sequential",
-        "@test/notes",
-        "@test/tell",
-        "@test/tell-a",
-        "@nuah/log-file",
-    ]);
-    p.settings.insert(
-        "@nuah/log-file".into(),
-        json!({"path": {"$env": "NUAH_SURELY_NOT_SET_9f3"}}),
-    );
-    let problems = Core::check(&Distribution {
-        name: "t".into(),
-        catalog: cat.clone(),
-        profile: p.clone(),
-    });
-    assert!(
-        problems
-            .iter()
-            .any(|x| x.code == "bad_secret_ref" && x.plugins == ["@nuah/log-file"]),
-        "{problems:#?}"
-    );
-    p.settings.insert(
-        "@nuah/log-file".into(),
-        json!({"path": {"$file": f.display().to_string()}}),
-    );
-    assert!(
+    let check = |settings: Value, on: bool| {
+        let mut p = profile(&[
+            "@nuah/db-memory",
+            "@nuah/auth-local",
+            "@nuah/policy-roles",
+            "@nuah/clock-fixed",
+            "@nuah/ids-sequential",
+            "@test/notes",
+            "@test/tell",
+            "@test/tell-a",
+            "@nuah/log-file",
+        ]);
+        p.settings.insert("@nuah/log-file".into(), settings);
+        if !on {
+            p.enabled.retain(|id| id != "@nuah/log-file");
+        }
         Core::check(&Distribution {
             name: "t".into(),
-            catalog: cat,
-            profile: p
+            catalog: cat.clone(),
+            profile: p,
         })
-        .is_empty(),
-        "a reference passes the settings schema once resolved"
-    );
+    };
+    let refused = |p: &[Problem]| {
+        p.iter()
+            .any(|x| x.code == "bad_secret_ref" && x.plugins == ["@nuah/log-file"])
+    };
+    // both could be read: the Host did not, so the kernel does not start on it
+    for r in [
+        json!({"$file": f.display().to_string()}),
+        json!({"$env": "PATH"}),
+    ] {
+        let problems = check(json!({"path": r}), true);
+        assert!(refused(&problems), "{problems:#?}");
+        assert!(
+            check(json!({"path": r}), false).is_empty(),
+            "nobody uses the settings of a plugin that is off"
+        );
+    }
+    assert!(check(json!({"path": "app.log"}), true).is_empty());
     // a reference stays visible in the wizard; only real secrets are hidden
     assert_eq!(
         setup::redact(&json!({"$env": "X"}), &json!({"x-secret": true})),

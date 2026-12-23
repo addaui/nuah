@@ -259,144 +259,6 @@ fn dependency_problem(
     p
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct DisabledDependant {
-    pub plugin: String,
-    pub causes: Vec<DependencyCause>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct LostContribution {
-    pub plugin: String,
-    pub point: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DisablementImpact {
-    pub base_contract: String,
-    pub candidate_contract: String,
-    pub requested: String,
-    pub dependants: Vec<DisabledDependant>,
-    pub lost_contributions: Vec<LostContribution>,
-    pub existing: Vec<DependencyCause>,
-    pub introduced: Vec<DependencyCause>,
-    pub resolved: Vec<DependencyCause>,
-    pub blockers: Vec<Problem>,
-    /// The Operations that would stop, because a mandatory protection loses its guard.
-    pub suspended: Vec<crate::protection::Suspended>,
-}
-
-fn causes(problems: &[Problem]) -> BTreeSet<DependencyCause> {
-    problems
-        .iter()
-        .filter_map(|p| serde_json::from_value(p.details["dependency"].clone()).ok())
-        .collect()
-}
-
-/// Preview disablement to a fixed point using only declared relationships.
-/// Retains settings, grants, pins and all stored data. Explicit incompatible pins remain blockers.
-pub fn disablement_impact(
-    catalog: &DescriptorCatalog,
-    base: &Profile,
-    plugin: &str,
-) -> (Profile, DisablementImpact) {
-    let before = resolve_inert(catalog, base);
-    let original = causes(&before.problems);
-    let mut candidate = base.clone();
-    let mut disabled = BTreeSet::from([plugin.to_string()]);
-    let mut dependants = BTreeMap::<String, BTreeSet<DependencyCause>>::new();
-    let mut introduced = BTreeSet::new();
-    let after = loop {
-        candidate.enabled.retain(|id| !disabled.contains(id));
-        let resolution = resolve_inert(catalog, &candidate);
-        let current = causes(&resolution.problems);
-        let changes: Vec<_> = current.difference(&original).cloned().collect();
-        if changes.is_empty() {
-            break resolution;
-        }
-        for cause in changes {
-            disabled.insert(cause.consumer.clone());
-            dependants
-                .entry(cause.consumer.clone())
-                .or_default()
-                .insert(cause.clone());
-            introduced.insert(cause);
-        }
-    };
-    // Restore parallel explanatory legs that appeared in different fixed-point rounds.
-    for (consumer, paths) in &mut dependants {
-        if let Some(manifest) = catalog.manifests.iter().find(|m| &m.id == consumer) {
-            for target in manifest
-                .requires
-                .plugins
-                .iter()
-                .filter(|id| disabled.contains(*id) && base.enabled.contains(*id))
-            {
-                let cause = DependencyCause {
-                    consumer: consumer.clone(),
-                    kind: DependencyKind::DirectPlugin,
-                    requirement: target.clone(),
-                };
-                introduced.insert(cause.clone());
-                paths.insert(cause);
-            }
-        }
-    }
-    let active_points = |profile: &Profile| {
-        catalog
-            .manifests
-            .iter()
-            .filter(|m| profile.enabled.contains(&m.id))
-            .flat_map(|m| m.defines.extension_points.keys())
-            .cloned()
-            .collect::<BTreeSet<_>>()
-    };
-    let base_points = active_points(base);
-    let candidate_points = active_points(&candidate);
-    let mut lost_contributions = vec![];
-    for manifest in catalog
-        .manifests
-        .iter()
-        .filter(|m| base.enabled.contains(&m.id))
-    {
-        for entry in manifest
-            .provides
-            .iter()
-            .filter(|p| base_points.contains(&p.extension_point))
-        {
-            if disabled.contains(&manifest.id) || !candidate_points.contains(&entry.extension_point)
-            {
-                lost_contributions.push(LostContribution {
-                    plugin: manifest.id.clone(),
-                    point: entry.extension_point.clone(),
-                });
-            }
-        }
-    }
-    lost_contributions.sort_by(|a, b| (&a.plugin, &a.point).cmp(&(&b.plugin, &b.point)));
-    lost_contributions.dedup_by(|a, b| a.plugin == b.plugin && a.point == b.point);
-    let remaining = causes(&after.problems);
-    let impact = DisablementImpact {
-        base_contract: before.contract,
-        candidate_contract: after.contract,
-        requested: plugin.into(),
-        dependants: dependants
-            .into_iter()
-            .map(|(plugin, paths)| DisabledDependant {
-                plugin,
-                causes: paths.into_iter().collect(),
-            })
-            .collect(),
-        lost_contributions,
-        existing: original.intersection(&remaining).cloned().collect(),
-        introduced: introduced.into_iter().collect(),
-        resolved: original.difference(&remaining).cloned().collect(),
-        blockers: after.problems,
-        suspended: after.suspended,
-    };
-    (candidate, impact)
-}
-
 #[derive(Debug, Clone)]
 pub struct HookEntry {
     pub stage: Stage,
@@ -725,7 +587,7 @@ pub fn resolve_inert(catalog: &DescriptorCatalog, profile: &Profile) -> Resoluti
     let (problems, plan, enabled) = resolve_declarations(&catalog.manifests, profile, true);
     let mut deferred = Vec::new();
     for (id, manifest) in &enabled {
-        if profile.settings.get(id).is_some_and(contains_reference) {
+        if profile.settings.get(id).is_some_and(crate::setup::has_ref) {
             deferred.push(DeferredCheck {
                 plugin: id.clone(),
                 check: "settings_references",
@@ -775,27 +637,26 @@ pub(crate) fn plan_inert(
     (plan, enabled)
 }
 
-fn contains_reference(value: &Value) -> bool {
-    crate::setup::is_ref(value)
-        || match value {
-            Value::Array(values) => values.iter().any(contains_reference),
-            Value::Object(values) => values.values().any(contains_reference),
-            _ => false,
-        }
-}
-
-/// Discover trusted native declarations, resolve supplied references and check real bindings.
+/// Discover trusted native declarations and check real bindings. The Host has followed the settings' references before.
 pub fn resolve(dist: &Distribution) -> (Vec<Problem>, Plan) {
     let catalog = dist.catalog.descriptors();
-    let mut preparation_problems = vec![];
-    let mut selected = dist.profile.clone();
-    selected
+    let mut profile = dist.profile.clone();
+    profile
         .settings
-        .retain(|id, _| selected.enabled.contains(id));
-    let profile = crate::setup::resolve_profile_refs(&selected, &mut preparation_problems);
+        .retain(|id, _| profile.enabled.contains(id));
     let (mut problems, mut plan, enabled) =
         resolve_declarations(&catalog.manifests, &profile, false);
-    problems.append(&mut preparation_problems);
+    for (id, _) in profile
+        .settings
+        .iter()
+        .filter(|(_, v)| crate::setup::has_ref(v))
+    {
+        problems.push(problem(
+            "bad_secret_ref",
+            &[id],
+            format!("settings of {id}: a reference in them was not followed"),
+        ));
+    }
     let executable: BTreeMap<_, _> = catalog
         .manifests
         .iter()
@@ -2152,54 +2013,5 @@ mod resolution_tests {
             .deferred
             .iter()
             .any(|check| check.check == "handler_bindings"));
-    }
-
-    #[test]
-    fn disablement_retains_diamond_causes_and_reports_optional_losses() {
-        let catalog = DescriptorCatalog {
-            source: DeclarationSource::Descriptor,
-            manifests: vec![
-                manifest(
-                    json!({"id":"@test/base","version":"1","namespaces":["base"],
-                "defines":{"extension_points":{"base.sample":{"version":"1.0.0","policy":"many","input":{}}}}}),
-                ),
-                manifest(
-                    json!({"id":"@test/left","version":"1","requires":{"plugins":["@test/base"]}}),
-                ),
-                manifest(
-                    json!({"id":"@test/right","version":"1","requires":{"plugins":["@test/base"]}}),
-                ),
-                manifest(
-                    json!({"id":"@test/top","version":"1","requires":{"plugins":["@test/left","@test/right"]}}),
-                ),
-                manifest(
-                    json!({"id":"@test/add","version":"1","provides":[{"extension_point":"base.sample","optional":true}]}),
-                ),
-                manifest(
-                    json!({"id":"@test/broken","version":"1","requires":{"plugins":["@test/absent"]}}),
-                ),
-            ],
-        };
-        let profile = Profile {
-            enabled: catalog.manifests.iter().map(|m| m.id.clone()).collect(),
-            ..Default::default()
-        };
-        let (candidate, impact) = disablement_impact(&catalog, &profile, "@test/base");
-        assert_eq!(candidate.enabled, ["@test/add", "@test/broken"]);
-        assert_eq!(
-            impact
-                .dependants
-                .iter()
-                .map(|d| d.plugin.as_str())
-                .collect::<Vec<_>>(),
-            ["@test/left", "@test/right", "@test/top"]
-        );
-        assert_eq!(impact.dependants[2].causes.len(), 2);
-        assert_eq!(impact.existing[0].requirement, "@test/absent");
-        assert_eq!(impact.lost_contributions[0].plugin, "@test/add");
-        assert!(impact
-            .blockers
-            .iter()
-            .any(|p| p.code == "missing_dependency"));
     }
 }

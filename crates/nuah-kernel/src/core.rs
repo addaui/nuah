@@ -151,8 +151,8 @@ impl Core {
     ) -> std::result::Result<Core, Vec<Problem>> {
         Core::start_with(dist, None, Some(stand_ins))
     }
-    /// Whether the secrets people stored open with the key this instance has.
-    pub fn stored_secrets(&self) -> Result<crate::rehearsal::Finding> {
+    /// How many secrets people stored, and how many do not open with the key this instance has. Their values go nowhere.
+    pub fn stored_secrets(&self) -> Result<crate::rehearsal::StoredSecrets> {
         crate::rehearsal::secrets(&self.inner)
     }
 

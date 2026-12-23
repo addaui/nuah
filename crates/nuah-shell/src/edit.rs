@@ -148,7 +148,7 @@ pub fn write_profile(path: &Path, p: &Profile) -> std::io::Result<()> {
 ///
 /// [ADR 0091]: https://docs.addaui.com/nuah/adr/0091-plugins-declare-one-schema-nuah-upgrades-their-data-from-it-and-refuses-changes-that-would-lose-data/
 pub fn without(catalog: &Catalog, p: &Profile, plugin: &str) -> (Profile, Vec<String>) {
-    let (candidate, impact) = nuah_kernel::disablement_impact(&catalog.descriptors(), p, plugin);
+    let (candidate, impact) = crate::impact::disablement_impact(&catalog.descriptors(), p, plugin);
     (
         candidate,
         impact

@@ -7,7 +7,7 @@ mod library;
 use common::*;
 use library::*;
 use nuah_adapters::*;
-use nuah_kernel::rehearsal::{inspect, Finding, Proof};
+use nuah_kernel::rehearsal::{inspect, Stored};
 use nuah_kernel::*;
 use serde_json::json;
 use std::io::BufReader;
@@ -45,11 +45,6 @@ fn restored(text: &str) -> Arc<dyn Db> {
     let db = fresh();
     import(&*db, &mut BufReader::new(text.as_bytes())).unwrap();
     db
-}
-fn of<'a>(f: &'a [Finding], what: &str) -> &'a Finding {
-    f.iter()
-        .find(|x| x.of == what)
-        .unwrap_or_else(|| panic!("nothing about {what}: {f:?}"))
 }
 /// The same backup without the lines `drop` picks, written as a whole file again.
 fn without(db: &Arc<dyn Db>, drop: impl Fn(&Doc) -> bool) -> Arc<dyn Db> {
@@ -113,25 +108,27 @@ fn what_an_earlier_version_wrote_can_still_be_brought_in_but_proves_nothing() {
 #[test]
 fn a_good_backup_fits_together_after_it_was_read_back() {
     let f = inspect(&*restored(&backup(&filled()))).unwrap();
-    for what in ["ownership", "documents", "references"] {
-        assert_eq!(of(&f, what).is, Proof::Proved, "{f:?}");
-    }
+    assert!(f.documents >= 3, "{f:?}");
+    assert_eq!(
+        f,
+        Stored {
+            documents: f.documents,
+            ..Default::default()
+        },
+        "nothing is wrong and nothing is unknown"
+    );
 }
 
 #[test]
 fn a_backup_without_the_pictures_is_found_out() {
     let less = without(&filled(), |d| d.collection == "image.items");
     let f = inspect(&*less).unwrap();
-    let r = of(&f, "references");
-    assert!(
-        r.is == Proof::Failed && r.why.contains("image.items"),
-        "{r:?}"
-    );
+    assert_eq!(f.missing.get("image.items"), Some(&1), "{f:?}");
     let f = inspect(&*without(&filled(), |d| d.collection == "page.items")).unwrap();
     assert_eq!(
-        of(&f, "references").is,
-        Proof::Failed,
-        "the page that held the picture is gone"
+        f.lost_sources.get("page.items"),
+        Some(&1),
+        "the page that held the picture is gone: {f:?}"
     );
 }
 
@@ -151,16 +148,14 @@ fn documents_that_do_not_fit_their_schema_or_have_no_owner_are_found_out() {
     })
     .unwrap();
     let f = inspect(&*db).unwrap();
-    assert!(
-        of(&f, "documents").is == Proof::Failed
-            && of(&f, "documents").why.contains("journal.entries")
-    );
+    assert_eq!(f.misfit.get("journal.entries"), Some(&1), "{f:?}");
+    assert_eq!(f.first_misfit.unwrap().0, "journal.entries");
     db.write(&mut |w| {
         w.put("stray.items", "s", "@test/stray", json!({}), Expect::Any, 1)
             .map(|_| ())
     })
     .unwrap();
-    assert_eq!(of(&inspect(&*db).unwrap(), "ownership").is, Proof::Failed);
+    assert_eq!(inspect(&*db).unwrap().stray.get("stray.items"), Some(&1));
 }
 
 #[test]
@@ -179,11 +174,7 @@ fn what_nobody_stated_is_not_called_proved() {
     )
     .unwrap();
     let f = inspect(&*db).unwrap();
-    assert!(
-        of(&f, "references").is == Proof::NotTested
-            && of(&f, "references").why.contains("journal.entries"),
-        "{f:?}"
-    );
+    assert!(f.unstated.contains("journal.entries"), "{f:?}");
 }
 
 #[test]

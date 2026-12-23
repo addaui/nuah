@@ -21,8 +21,11 @@
 pub mod admin;
 pub mod change;
 pub mod edit;
+pub mod findings;
+pub mod impact;
 pub mod ledger;
 pub mod restore;
+pub mod settings;
 pub mod setup;
 pub mod simulate;
 
@@ -703,7 +706,10 @@ fn program_of(product: &impl Product) -> change::Program {
             version: said("version"),
             commit: said("commit"),
             digest: DIGEST
-                .get_or_init(|| nuah_kernel::lock::digest_file(&std::env::current_exe().ok()?).ok())
+                .get_or_init(|| {
+                    let mut file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+                    nuah_kernel::lock::digest_read(&mut file).ok()
+                })
                 .clone(),
         },
     }
@@ -807,13 +813,13 @@ fn start_core(
         s.set_default_reach(from_address);
     }
     profile.reach = profile.reach.or(from_address);
-    Core::start_watched(
-        &Distribution {
+    settings::with_settings(
+        Distribution {
             name: product.name().to_string(),
             catalog: product.catalog(),
             profile,
         },
-        watch,
+        |d| Core::start_watched(d, watch),
     )
     .map(|c| {
         c.set_about(product.about());

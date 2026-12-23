@@ -23,7 +23,8 @@ pub fn profile_from_json(v: &Value) -> Result<Profile, String> {
 }
 
 /// A setting that points at its value instead of holding it: `{"$env": "NAME"}` or `{"$file": "/path"}`.
-/// Works with container secrets, and a Profile with references can be shared or kept in a repository.
+/// Works with container secrets, and a Profile with references can be shared or kept in a repository. The Host follows it; the kernel
+/// only knows one when it sees it, and does not start on one that was not followed.
 pub fn is_ref(v: &Value) -> bool {
     match v.as_object() {
         Some(o) if o.len() == 1 => o
@@ -32,53 +33,6 @@ pub fn is_ref(v: &Value) -> bool {
             .is_some_and(|x| x.is_string()),
         _ => false,
     }
-}
-
-/// Replace every reference in `v` by the text it points at.
-pub fn resolve_refs(v: &Value) -> Result<Value, String> {
-    if is_ref(v) {
-        let o = v.as_object().unwrap();
-        if let Some(name) = o.get("$env").and_then(|x| x.as_str()) {
-            return std::env::var(name)
-                .map(Value::String)
-                .map_err(|_| format!("the environment variable {name} is not set"));
-        }
-        let path = o.get("$file").and_then(|x| x.as_str()).unwrap_or_default();
-        return std::fs::read_to_string(path)
-            .map(|s| Value::String(s.trim_end_matches(['\r', '\n']).to_string()))
-            .map_err(|e| format!("cannot read {path}: {e}"));
-    }
-    match v {
-        Value::Object(o) => o
-            .iter()
-            .map(|(k, x)| resolve_refs(x).map(|x| (k.clone(), x)))
-            .collect::<Result<Map<_, _>, _>>()
-            .map(Value::Object),
-        Value::Array(a) => a
-            .iter()
-            .map(resolve_refs)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Array),
-        x => Ok(x.clone()),
-    }
-}
-
-/// The Profile with every setting's references resolved. A reference that cannot be resolved is a Problem
-/// and the setting is left as it was, so the Resolver goes on and reports everything else too.
-pub fn resolve_profile_refs(p: &Profile, problems: &mut Vec<crate::resolver::Problem>) -> Profile {
-    let mut out = p.clone();
-    for (id, v) in out.settings.iter_mut() {
-        match resolve_refs(v) {
-            Ok(r) => *v = r,
-            Err(m) => problems.push(crate::resolver::Problem {
-                code: "bad_secret_ref".into(),
-                plugins: vec![id.clone()],
-                message: format!("settings of {id}: {m}"),
-                details: Default::default(),
-            }),
-        }
-    }
-    out
 }
 
 /// Where a setting lives and how a change takes effect (ADR 0033): `x-tier` is `bootstrap` (needed before the
@@ -110,6 +64,15 @@ pub fn settings_annotation_problems(schema: &Value) -> Vec<String> {
 /// A secret setting is marked `"x-secret": true` in the plugin's `settings_schema`.
 fn is_secret(schema: &Value) -> bool {
     schema.get("x-secret") == Some(&Value::Bool(true))
+}
+
+pub(crate) fn has_ref(v: &Value) -> bool {
+    is_ref(v)
+        || match v {
+            Value::Array(a) => a.iter().any(has_ref),
+            Value::Object(o) => o.values().any(has_ref),
+            _ => false,
+        }
 }
 
 pub(crate) fn marker() -> Value {

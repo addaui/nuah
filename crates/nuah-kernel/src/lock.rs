@@ -85,16 +85,11 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
-/// The digest of a file, read piece by piece.
-pub fn digest_file(path: &std::path::Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let (mut f, mut h, mut buf) = (
-        std::fs::File::open(path)?,
-        Sha256::new(),
-        vec![0u8; 1 << 16],
-    );
+/// The digest of what a reader gives, piece by piece.
+pub fn digest_read(from: &mut dyn std::io::Read) -> std::io::Result<String> {
+    let (mut h, mut buf) = (Sha256::new(), vec![0u8; 1 << 16]);
     loop {
-        match f.read(&mut buf)? {
+        match from.read(&mut buf)? {
             0 => return Ok(format!("sha256:{:x}", h.finalize())),
             n => h.update(&buf[..n]),
         }

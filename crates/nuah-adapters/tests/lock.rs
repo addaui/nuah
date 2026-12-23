@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The lock and the comparison of two Profiles, from declarations alone (PLAN-01, PLAN-03, PLAN-04).
+//! The lock, from declarations alone (PLAN-01).
 
 use nuah_kernel::*;
 use serde_json::{json, Value};
@@ -145,73 +145,5 @@ fn a_program_with_another_digest_is_refused_unless_it_is_newer_or_the_same_commi
     assert_eq!(
         check(program(Some("1.1.0"), Some("def"), "2"), Releases::Reviewed),
         ["program_changed"]
-    );
-}
-
-#[test]
-fn a_comparison_separates_old_and_new_problems_and_never_shows_a_secret() {
-    let c = catalog(json!({}));
-    let mut base = profile();
-    base.enabled.push("@t/gone".into());
-    let mut next = base.clone();
-    next.enabled = vec!["@t/mail".into(), "@t/gone".into()];
-    next.settings
-        .insert("@t/mail".into(), json!({"key": "other", "from": "b"}));
-    next.grants.insert("@t/mail".into(), vec!["clock".into()]);
-    let i = compare_profiles(&c, &base, &next);
-    assert_eq!(
-        (i.switched_on.clone(), i.switched_off.clone()),
-        (vec!["@t/mail".to_string()], vec!["@t/notes".to_string()])
-    );
-    assert!(
-        i.existing
-            .iter()
-            .any(|p| p.plugins.contains(&"@t/gone".to_string())),
-        "{i:?}"
-    );
-    assert!(
-        i.introduced
-            .iter()
-            .any(|p| p.plugins.contains(&"@t/mail".to_string())),
-        "{i:?}"
-    );
-    assert!(!i
-        .introduced
-        .iter()
-        .any(|p| p.plugins.contains(&"@t/gone".to_string())));
-    let text = serde_json::to_string(&i).unwrap();
-    assert!(
-        !text.contains("s3cret") && !text.contains("other"),
-        "{text}"
-    );
-    assert!(
-        i.differences.iter().any(|d| d.key == "key" && d.secret)
-            && i.differences
-                .iter()
-                .any(|d| d.key == "from" && !d.secret && d.after == "b")
-    );
-    assert!(i.widens_authority());
-    // and the way back resolves them
-    assert_eq!(compare_profiles(&c, &next, &base).resolved, i.introduced);
-}
-
-#[test]
-fn going_back_keeps_todays_authority() {
-    let mut then = profile();
-    then.grants
-        .insert("@t/notes".into(), vec!["clock".into(), "ids".into()]);
-    then.accepted_risks = vec!["@t/notes".into()];
-    let mut now = profile();
-    now.grants.insert("@t/notes".into(), vec!["clock".into()]);
-    now.changes.recovery_attempts = 0;
-    let (p, held) = go_back(&then, &now, false);
-    assert_eq!(p.grants["@t/notes"], ["clock"]);
-    assert!(p.accepted_risks.is_empty() && p.changes.recovery_attempts == 0);
-    assert_eq!(held.len(), 3, "{held:?}");
-    let (p, _) = go_back(&then, &now, true);
-    assert_eq!(
-        p.grants["@t/notes"],
-        ["clock", "ids"],
-        "asked for, so a person sees it in the plan"
     );
 }

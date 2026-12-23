@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a database that was read back from a backup shows (doctrine ADMIN-04; ADR 0361, 0363). Each thing is said apart: that the program
-//! starts on it proves nothing about what people had in it, and what could not be checked is never called good.
+//! What is stored, as the database itself says it (doctrine ADMIN-04; ADR 0361, 0363): facts and counts. What they prove about a backup
+//! is said by the Host.
 
 use crate::cleanup::meta_with;
 use crate::core::Inner;
@@ -8,45 +8,34 @@ use crate::db::*;
 use crate::error::Result;
 use crate::references::{coverage, Coverage, EDGES};
 use crate::upgrade::{is_per_subject, strict, SchemaFile};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Proof {
-    Proved,
-    Failed,
-    NotTested,
+/// What was found by reading everything. The counts are by collection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stored {
+    pub documents: u64,
+    /// Documents whose collection is not recorded as their plugin's.
+    pub stray: BTreeMap<String, u64>,
+    /// Documents that do not fit the schema they were stored under, and the first of them: its collection, and why.
+    pub misfit: BTreeMap<String, u64>,
+    pub first_misfit: Option<(String, String)>,
+    /// Plugins whose data was being brought up to date.
+    pub half_done: BTreeSet<String>,
+    /// Collections with documents and no stored schema.
+    pub unread: BTreeSet<String>,
+    /// Documents that others need and that are not there.
+    pub missing: BTreeMap<String, u64>,
+    /// Documents that pointed at others and are not there.
+    pub lost_sources: BTreeMap<String, u64>,
+    /// Collections of which nobody stated that every reference is declared.
+    pub unstated: BTreeSet<String>,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Finding {
-    /// `ownership`, `documents` or `references` here; the Host adds `file`, `secrets` and `start`.
-    pub of: String,
-    pub is: Proof,
-    pub why: String,
-}
-impl Finding {
-    pub fn new(of: &str, is: Proof, why: impl Into<String>) -> Self {
-        Finding {
-            of: of.into(),
-            is,
-            why: why.into(),
-        }
-    }
-}
-
-/// `3 in a.b, 1 in c.d`.
-fn told(counts: &BTreeMap<String, u64>) -> String {
-    counts
-        .iter()
-        .map(|(c, n)| format!("{n} in {c}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-fn listed(names: &BTreeSet<String>) -> String {
-    names.iter().cloned().collect::<Vec<_>>().join(", ")
+/// The secrets people stored: how many, and how many of them do not open with the key this instance has now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredSecrets {
+    pub all: u64,
+    pub shut: u64,
 }
 
 const DATASET: &str = "dataset";
@@ -84,8 +73,8 @@ pub(crate) fn name_dataset(db: &dyn Db, new: &str, now: i64) -> Result<String> {
 }
 
 /// Look through everything stored. Reads only, and only what the database itself says: no plugin is asked.
-pub fn inspect(db: &dyn Db) -> Result<Vec<Finding>> {
-    let mut out = vec![];
+pub fn inspect(db: &dyn Db) -> Result<Stored> {
+    let mut out = Stored::default();
     db.read(&mut |r| {
         out = look(r)?;
         Ok(())
@@ -93,7 +82,7 @@ pub fn inspect(db: &dyn Db) -> Result<Vec<Finding>> {
     Ok(out)
 }
 
-fn look(r: &dyn DbRead) -> Result<Vec<Finding>> {
+fn look(r: &dyn DbRead) -> Result<Stored> {
     let owners: BTreeMap<String, String> = meta_with(r, "collection:")?
         .into_iter()
         .filter_map(|(c, b)| Some((c, b["owner"].as_str()?.to_string())))
@@ -106,14 +95,13 @@ fn look(r: &dyn DbRead) -> Result<Vec<Finding>> {
             }
         }
     }
-    let half_done: BTreeSet<String> = meta_with(r, "upgrade:")?
-        .into_iter()
-        .map(|(p, _)| p)
-        .collect();
-
-    let (mut stray, mut misfit, mut total) = (BTreeMap::new(), BTreeMap::new(), 0u64);
-    let (mut unread, mut why) = (BTreeSet::new(), String::new());
-    let (mut absent, mut lost_sources) = (BTreeMap::new(), BTreeMap::new());
+    let mut out = Stored {
+        half_done: meta_with(r, "upgrade:")?
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect(),
+        ..Default::default()
+    };
     let there = |key: &str| -> Result<bool> {
         let (c, id) = key.split_once('/').unwrap_or((key, ""));
         Ok(r.get(c, id)?.is_some_and(|d| !d.deleted))
@@ -131,20 +119,20 @@ fn look(r: &dyn DbRead) -> Result<Vec<Finding>> {
                     d.body["to"].as_str().unwrap_or(""),
                 );
                 if !there(from)? {
-                    *lost_sources.entry(place(from)).or_insert(0) += 1;
+                    *out.lost_sources.entry(place(from)).or_insert(0) += 1;
                 } else if d.body["as"] == "retains" && !there(to)? {
-                    *absent.entry(place(to)).or_insert(0) += 1;
+                    *out.missing.entry(place(to)).or_insert(0) += 1;
                 }
             }
             if d.collection.starts_with('_') {
                 continue;
             }
-            total += 1;
+            out.documents += 1;
             if owners.get(&d.collection) != Some(&d.owner) {
-                *stray.entry(d.collection.clone()).or_insert(0) += 1;
+                *out.stray.entry(d.collection.clone()).or_insert(0) += 1;
             }
             let Some((schema, per_subject)) = schemas.get(&d.collection) else {
-                unread.insert(d.collection.clone());
+                out.unread.insert(d.collection.clone());
                 continue;
             };
             let mut body = d.body.clone();
@@ -154,95 +142,23 @@ fn look(r: &dyn DbRead) -> Result<Vec<Finding>> {
                 }
             }
             if let Err(e) = crate::schema::validate(schema, &body) {
-                if why.is_empty() {
-                    why = format!(" (first: {}: {})", d.collection, e.message);
-                }
-                *misfit.entry(d.collection.clone()).or_insert(0) += 1;
+                out.first_misfit
+                    .get_or_insert_with(|| (d.collection.clone(), e.message));
+                *out.misfit.entry(d.collection.clone()).or_insert(0) += 1;
             }
         }
     }
 
-    let ownership = match stray.is_empty() {
-        true => Finding::new(
-            "ownership",
-            Proof::Proved,
-            "Every document belongs to the plugin that keeps its collection.",
-        ),
-        false => Finding::new(
-            "ownership",
-            Proof::Failed,
-            format!(
-                "Documents whose collection is not recorded as their plugin's: {}.",
-                told(&stray)
-            ),
-        ),
-    };
-    let documents = if !misfit.is_empty() {
-        Finding::new(
-            "documents",
-            Proof::Failed,
-            format!(
-                "Documents that do not fit the schema they were stored under: {}{why}.",
-                told(&misfit)
-            ),
-        )
-    } else if !half_done.is_empty() {
-        Finding::new(
-            "documents",
-            Proof::NotTested,
-            format!(
-                "The backup was taken in the middle of bringing the data of {} up to date.",
-                listed(&half_done)
-            ),
-        )
-    } else if !unread.is_empty() {
-        Finding::new(
-            "documents",
-            Proof::NotTested,
-            format!("No schema is stored for {}.", listed(&unread)),
-        )
-    } else {
-        Finding::new(
-            "documents",
-            Proof::Proved,
-            format!("All {total} documents fit the schema they were stored under."),
-        )
-    };
-    let mut unstated = BTreeSet::new();
     for c in owners.keys() {
         if coverage(r, c)? != Coverage::Complete {
-            unstated.insert(c.clone());
+            out.unstated.insert(c.clone());
         }
     }
-    let references = if !absent.is_empty() || !lost_sources.is_empty() {
-        let mut parts = vec![];
-        if !absent.is_empty() {
-            parts.push(format!(
-                "Documents that others need are missing: {}.",
-                told(&absent)
-            ));
-        }
-        if !lost_sources.is_empty() {
-            parts.push(format!(
-                "Documents that pointed at others are missing: {}.",
-                told(&lost_sources)
-            ));
-        }
-        Finding::new("references", Proof::Failed, parts.join(" "))
-    } else if !unstated.is_empty() {
-        Finding::new("references", Proof::NotTested, format!("Nothing recorded is missing, but it was never stated that all references are declared for {}.", listed(&unstated)))
-    } else {
-        Finding::new(
-            "references",
-            Proof::Proved,
-            "Everything a document needs is there.",
-        )
-    };
-    Ok(vec![ownership, documents, references])
+    Ok(out)
 }
 
 /// Can the secrets that people stored be opened with the key this instance has now? Their values go nowhere.
-pub(crate) fn secrets(inner: &Inner) -> Result<Finding> {
+pub(crate) fn secrets(inner: &Inner) -> Result<StoredSecrets> {
     let mut sealed: Vec<(String, String)> = vec![];
     inner.db.read(&mut |r| {
         sealed.clear();
@@ -268,9 +184,8 @@ pub(crate) fn secrets(inner: &Inner) -> Result<Finding> {
         .iter()
         .filter(|(id, s)| inner.vault.open(id, s).is_err())
         .count();
-    Ok(match (sealed.len(), shut) {
-        (0, _) => Finding::new("secrets", Proof::Proved, "Nobody has stored a secret."),
-        (n, 0) => Finding::new("secrets", Proof::Proved, format!("All {n} stored secrets open with the key this instance has now. The key is not in the backup: keep it too.")),
-        (n, s) => Finding::new("secrets", Proof::Failed, format!("{s} of {n} stored secrets do not open with the key this instance has now. People would have to give them again.")),
+    Ok(StoredSecrets {
+        all: sealed.len() as u64,
+        shut: shut as u64,
     })
 }

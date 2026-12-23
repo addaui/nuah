@@ -5,14 +5,14 @@
 //! an agent all come through here, so they get the same plan and the same refusals.
 
 use crate::edit::{profile_text, write_profile, ProfileStore};
+use crate::impact::{compare_profiles, disablement_impact, go_back};
 use crate::ledger::{now, write_private, Actor, Approved, Generation, LastGood, Revision};
 use crate::setup;
 use nuah_kernel::lock::digest;
 use nuah_kernel::setup::{catalog_info, profile_from_json, restore_profile};
 use nuah_kernel::{
-    compare_profiles, disablement_impact, go_back, resolve_inert, Approval, Category, ChangePolicy,
-    Core, Error, Identity, Installed, Lock, LockedProgram, Origin, Problem, Profile, Result,
-    ShellServices, Whose,
+    resolve_inert, Approval, Category, ChangePolicy, Core, Error, Identity, Installed, Lock,
+    LockedProgram, Origin, Problem, Profile, Result, ShellServices, Whose,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -710,7 +710,10 @@ impl ProfileStore {
             .map(|(_, c)| c.clone());
         let may = match running {
             Some(core) => core.may_still(whose, permission),
-            None => Core::may_still_in(&self.dist(before.clone()), whose, permission),
+            None => {
+                let (dist, _) = crate::settings::read(self.dist(before.clone()));
+                Core::may_still_in(&dist, whose, permission)
+            }
         };
         let why = match may {
             Ok(true) => return Ok(()),

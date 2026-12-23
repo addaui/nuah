@@ -189,18 +189,3 @@ fn a_start_that_fails_records_no_protection() {
     assert_eq!(d.start(&[G], bad).err().unwrap()[0].code, "bad_protection");
     assert!(!blocked(&d.start(&[], json!({})).unwrap(), "bank.pay"));
 }
-#[test]
-fn the_operator_is_told_before_switching_a_guard_off() {
-    let d = Data::new("told");
-    let dist = d.dist(&[G], payments(1));
-    let (_, impact) = disablement_impact(&dist.catalog.descriptors(), &dist.profile, G);
-    let stopped: Vec<_> = impact
-        .suspended
-        .iter()
-        .map(|s| (s.protection.as_str(), s.operation.as_str()))
-        .collect();
-    assert_eq!(
-        stopped,
-        [("payments", "bank.pay"), ("payments", "bank.wire")]
-    );
-}

@@ -6,10 +6,12 @@
 //! data at risk needs it for persistent storage. A restore goes into an empty database only.
 
 use crate::edit::ProfileStore;
+use crate::findings::{of_secrets, of_stored, Finding, Proof};
 use crate::ledger::now;
+use crate::settings::{read, with_settings};
 use nuah_adapters::transfer::{export_backup, import_verified, Backup};
 use nuah_adapters::{verify, SqliteDb};
-use nuah_kernel::rehearsal::{dataset, inspect, Finding, Proof};
+use nuah_kernel::rehearsal::{dataset, inspect};
 use nuah_kernel::{Category, Core, Db, Distribution, Error, Problem, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -185,7 +187,7 @@ impl ProfileStore {
     pub fn back_up(&self, to: &Path) -> Result<Value> {
         let _lock = self.lock_profile().map_err(Error::internal)?;
         let profile = self.base().map_err(Error::internal)?;
-        let db = Core::database(&self.chosen()?).map_err(first)?;
+        let db = with_settings(self.chosen()?, Core::database).map_err(first)?;
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
@@ -242,10 +244,10 @@ impl ProfileStore {
             Proof::Proved,
             "The file is whole and unchanged.",
         )];
-        results.extend(inspect(&*copy)?);
-        match Core::rehearse(&self.chosen()?, copy) {
+        results.extend(of_stored(&inspect(&*copy)?));
+        match with_settings(self.chosen()?, |d| Core::rehearse(d, copy)) {
             Ok(core) => {
-                let secrets = core.stored_secrets()?;
+                let secrets = of_secrets(core.stored_secrets()?);
                 if secrets.is == Proof::Proved && core.has_stored_secrets()? {
                     key = core.sealed_mark()?;
                 }
@@ -326,7 +328,7 @@ impl ProfileStore {
             said["how"] = json!("stop the instance, look at this, then run it again with --yes");
             return Ok(said);
         }
-        let db = Core::database(&self.chosen()?).map_err(first)?;
+        let db = with_settings(self.chosen()?, Core::database).map_err(first)?;
         // a database may write a number in another way than the one the backup came from; the values are the same
         said["identical"] = json!(import_verified(&*db, &mut open(from)?, &backup)?.identical);
         said["restored"] = json!(backup);
@@ -378,7 +380,7 @@ impl ProfileStore {
         if seen(&ground.place).ok() != Some(ground.seen) {
             return Some(Lacking::NotAvailable);
         }
-        let opens = |mark: &String| self.chosen().is_ok_and(|d| Core::opens(&d, mark));
+        let opens = |mark: &String| self.chosen().is_ok_and(|d| Core::opens(&read(d).0, mark));
         (!ground.key.as_ref().is_none_or(opens)).then_some(Lacking::KeyNotAvailable)
     }
 }

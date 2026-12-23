@@ -32,7 +32,7 @@ pub fn report_state(store: &ProfileStore, refused: &Problem) -> Result<Value, St
     let profile = store.stored()?.ok_or("no saved Profile")?;
     let catalog = store.catalog.descriptors();
     for plugin in &refused.plugins {
-        let (_, impact) = nuah_kernel::disablement_impact(&catalog, &profile, plugin);
+        let (_, impact) = nuah_shell::impact::disablement_impact(&catalog, &profile, plugin);
         let also = impact
             .dependants
             .iter()
@@ -96,7 +96,7 @@ fn start_without_reviewed(
     if base_revision.is_some_and(|b| store.base().as_deref() != Ok(b)) {
         return Err("The configuration changed. Load this page again.".into());
     }
-    let (_, impact) = nuah_kernel::disablement_impact(
+    let (_, impact) = nuah_shell::impact::disablement_impact(
         &store.catalog.descriptors(),
         &store.stored()?.ok_or("no saved Profile")?,
         plugin,

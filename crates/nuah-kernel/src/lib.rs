@@ -44,10 +44,7 @@ pub use crate::agreement::{
     Maturity, Provider,
 };
 pub use crate::budget::{Budget, OperationLimits, WorkLimits};
-pub use crate::change::{
-    compare_profiles, go_back, Approval, ChangeImpact, ChangePolicy, Difference, GrantChange,
-    Recoverable, RecoveryNote,
-};
+pub use crate::change::{Approval, ChangePolicy};
 pub use crate::cleanup::{
     Blocker, Candidate, Cleanup, Dataset, Done, Removal, Scope, Storage, Waste, CLEANUP_MOST,
     CLEANUP_VALID,
