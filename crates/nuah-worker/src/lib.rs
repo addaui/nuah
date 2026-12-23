@@ -217,7 +217,8 @@ impl Inner {
         limits.memory_mb = w
             .memory_mb
             .unwrap_or(limits.memory_mb)
-            .clamp(16, limits.memory_mb);
+            .clamp(16, limits.memory_mb)
+            + rt.reserves_mb;
         Ok((
             folder,
             Room {

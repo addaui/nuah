@@ -15,6 +15,9 @@ pub struct Runtime {
     pub command: Vec<String>,
     pub shows: Vec<(PathBuf, String)>,
     pub env: Vec<(String, String)>,
+    /// Memory the language sets aside at its start and does not use, in megabytes. It comes on top of a guest's limit, which would
+    /// otherwise be spent before the guest does anything.
+    pub reserves_mb: u64,
     /// The text of the Host's part and where the guest finds it.
     pub host_part: Option<(&'static str, &'static str)>,
 }
@@ -64,7 +67,7 @@ fn asked(program: &str, args: &[&str]) -> Option<Vec<String>> {
 fn node() -> Option<Runtime> {
     let said = asked(
         "node",
-        &["-p", "process.execPath + '\\n' + process.versions.node"],
+        &["-p", "process.execPath + '\\n' + process.versions.node + '\\n' + (/VmData:\\s+(\\d+)/.exec(process.platform === 'linux' ? fs.readFileSync('/proc/self/status', 'utf8') : '') ?? [0, 0])[1]"],
     )?;
     let program = Path::new(said.first()?).canonicalize().ok()?;
     let mut version = said
@@ -74,6 +77,8 @@ fn node() -> Option<Runtime> {
     if (version.next()?, version.next()?) < (22, 15) {
         return None;
     }
+    // newer versions set 512 MB aside for compiled code
+    let set_aside = said.get(2)?.parse::<u64>().unwrap_or(0) >> 10;
     let mut shows = libraries(&program);
     shows.push((program, "/runtime/node".into()));
     Some(Runtime {
@@ -86,6 +91,7 @@ fn node() -> Option<Runtime> {
         .into(),
         shows,
         env: vec![],
+        reserves_mb: if set_aside >= 512 { 512 } else { 0 },
         host_part: Some((GUEST_JS, "/runtime/guest.mjs")),
     })
 }
@@ -116,6 +122,7 @@ fn python() -> Option<Runtime> {
             .into(),
         shows,
         env: vec![("PYTHONHOME".into(), prefix)],
+        reserves_mb: 0,
         host_part: Some((GUEST_PY, "/runtime/guest.py")),
     })
 }
