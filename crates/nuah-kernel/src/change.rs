@@ -395,7 +395,7 @@ pub fn compare_profiles(
         RecoveryNote { of: "schema", is: Recoverable::NotAffected, why: "No plugin that keeps data is switched on.".into() }
     } else {
         unknowns.push(format!("Whether data left by an earlier version of {} can be brought up to date is only known when it starts; if not, nothing is changed and the start is refused.", new_data.join(", ")));
-        RecoveryNote { of: "schema", is: Recoverable::Conditional, why: format!("{} may bring stored data up to date at the start. A copy of the database is saved first; an older version cannot read the newer data.", new_data.join(", ")) }
+        RecoveryNote { of: "schema", is: Recoverable::Conditional, why: format!("{} may bring stored data up to date at the start. An older version cannot read the newer data. A copy of the database is saved first only where its plugin has a backup folder; make a backup before.", new_data.join(", ")) }
     });
     let left = names(&switched_off, &keeps);
     recovery.push(if moved {

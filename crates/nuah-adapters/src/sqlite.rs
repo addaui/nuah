@@ -7,7 +7,9 @@
 
 use nuah_kernel::*;
 use parking_lot::{Condvar, Mutex};
-use rusqlite::{params, params_from_iter, types::Value as Sql, Connection, OptionalExtension};
+use rusqlite::{
+    params, params_from_iter, types::Value as Sql, Connection, ErrorCode, OptionalExtension,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,6 +29,44 @@ pub struct SqliteDb {
     /// The file, unless it is in memory; and what keeps other programs away once an instance runs on it.
     path: Option<std::path::PathBuf>,
     claimed: Mutex<Option<Arc<std::fs::File>>>,
+    /// Another program had the file open when this one opened it.
+    shared: bool,
+    _open: Option<OpenHere>,
+}
+
+/// The database files this program has open. SQLite cannot tell its own connections from those of another program.
+static OPEN_HERE: Mutex<BTreeMap<std::path::PathBuf, usize>> = Mutex::new(BTreeMap::new());
+struct OpenHere(std::path::PathBuf);
+impl Drop for OpenHere {
+    fn drop(&mut self) {
+        let mut open = OPEN_HERE.lock();
+        if let Some(n) = open.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Whether another program has this file open. The lock file of `claim` says so for every version that takes it; versions from before it
+/// are only seen by the lock SQLite itself keeps while a database is open.
+fn open_elsewhere(path: &std::path::Path) -> (bool, Option<OpenHere>) {
+    let Ok(name) = std::fs::canonicalize(path) else {
+        return (false, None);
+    };
+    let mut open = OPEN_HERE.lock();
+    let ours = open.entry(name.clone()).or_default();
+    *ours += 1;
+    let alone = || -> rusqlite::Result<()> {
+        let c = Connection::open(path)?;
+        c.busy_timeout(std::time::Duration::ZERO)?;
+        c.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        c.execute_batch("BEGIN EXCLUSIVE; ROLLBACK")
+    };
+    let taken = *ours == 1
+        && matches!(alone(), Err(e) if matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)));
+    (taken, Some(OpenHere(name)))
 }
 
 /// Lock `<database>.lock` for this program; everything in this program that uses the database shares it. The database file itself is left
@@ -120,6 +160,10 @@ impl SqliteDb {
 
     /// `readers`: reader connections for a file database (0 or `:memory:` means one shared connection).
     pub fn open_with(path: &str, readers: usize) -> Result<Self> {
+        let (shared, open) = match path {
+            ":memory:" => (false, None),
+            _ => open_elsewhere(std::path::Path::new(path)),
+        };
         let conn = if path == ":memory:" {
             Connection::open_in_memory()
         } else {
@@ -205,6 +249,8 @@ impl SqliteDb {
             backup_dir: None,
             path: (path != ":memory:").then(|| path.into()),
             claimed: Mutex::new(None),
+            shared,
+            _open: open,
             searches: Mutex::new(Arc::new(searches)),
         })
     }
@@ -726,7 +772,13 @@ impl Db for SqliteDb {
             .with(feature::TEXT_SEARCH, Support::Native)
             .fact("storage_version", LAYOUT)
     }
+    fn copies_before_migration(&self) -> bool {
+        self.backup_dir.is_some()
+    }
     fn before_migration(&self, what: &str) -> Result<()> {
+        if self.shared {
+            return Err(Error::internal(format!("another program has this database open, perhaps an older version that still runs. Stop it, then start again; nothing was upgraded ({what})")));
+        }
         let Some(dir) = &self.backup_dir else {
             return Ok(());
         };

@@ -242,6 +242,9 @@ impl Db for Counting {
     fn ensure_index(&self, spec: &IndexSpec) -> Result<()> {
         self.0.ensure_index(spec)
     }
+    fn copies_before_migration(&self) -> bool {
+        true
+    }
     fn before_migration(&self, _what: &str) -> Result<()> {
         self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
@@ -357,6 +360,151 @@ fn sqlite_writes_a_copy_before_migrating_when_asked() {
     })
     .unwrap();
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// Whoever reads "a copy is saved" relies on it: an older version cannot read the upgraded data.
+#[test]
+fn a_copy_is_announced_only_when_one_is_written() {
+    let phases = |backups: bool| -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("nuah-said-{}-{backups}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let seen: std::sync::Mutex<Vec<String>> = Default::default();
+        for version in [1, 2] {
+            let clock = FixedClock::at(1_000_000);
+            let mut cat = catalog(&clock, &Default::default());
+            cat.0.push(Arc::new(Feat(legacy(
+                json!({"collections": ["feat.docs"], "version": version}),
+            ))));
+            cat.0.push(Arc::new(AdapterSqlite));
+            let mut p = profile(&[
+                "@nuah/db-sqlite",
+                "@nuah/auth-local",
+                "@nuah/policy-roles",
+                "@nuah/clock-fixed",
+                "@nuah/ids-sequential",
+                "@test/feat",
+            ]);
+            p.grants.clear();
+            let mut settings = json!({"path": dir.join("live.db").to_str().unwrap()});
+            if backups {
+                settings["backup_dir"] = json!(dir.join("backups").to_str().unwrap());
+            }
+            p.settings.insert("@nuah/db-sqlite".into(), settings);
+            Core::start_watched(
+                &Distribution {
+                    name: "t".into(),
+                    catalog: cat,
+                    profile: p,
+                },
+                Some(&|p: &nuah_kernel::upgrade::UpgradeProgress| {
+                    seen.lock().unwrap().push(p.phase.clone())
+                }),
+            )
+            .unwrap();
+        }
+        assert_eq!(dir.join("backups").exists(), backups);
+        std::fs::remove_dir_all(dir).ok();
+        let mut seen = seen.into_inner().unwrap();
+        seen.retain(|phase| phase != "checking");
+        seen
+    };
+    assert_eq!(phases(true), ["copying"]);
+    assert_eq!(phases(false), ["uncopied"]);
+}
+
+/// The other program of the next test: it has the database open and takes no part in the lock file, like a version from before there was one.
+#[test]
+#[ignore = "started by another test"]
+fn holds_a_database_open() {
+    let path = std::env::var("NUAH_TEST_HOLD").unwrap();
+    let db = SqliteDb::open(&path).unwrap();
+    db.read(&mut |r| r.get("_meta", "x").map(|_| ())).unwrap();
+    std::fs::write(format!("{path}.held"), "").unwrap();
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
+#[test]
+fn data_is_not_upgraded_while_another_program_has_the_database_open() {
+    let dir = std::env::temp_dir().join(format!("nuah-two-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("live.db");
+    let boot = |version: u32| {
+        let clock = FixedClock::at(1_000_000);
+        let mut cat = catalog(&clock, &Default::default());
+        cat.0.push(Arc::new(Feat(legacy(
+            json!({"collections": ["feat.docs"], "version": version}),
+        ))));
+        cat.0.push(Arc::new(AdapterSqlite));
+        let mut p = profile(&[
+            "@nuah/db-sqlite",
+            "@nuah/auth-local",
+            "@nuah/policy-roles",
+            "@nuah/clock-fixed",
+            "@nuah/ids-sequential",
+            "@test/feat",
+        ]);
+        p.grants.clear();
+        p.settings.insert(
+            "@nuah/db-sqlite".into(),
+            json!({"path": path.to_str().unwrap()}),
+        );
+        Core::start(&Distribution {
+            name: "t".into(),
+            catalog: cat,
+            profile: p,
+        })
+        .map(|_| ())
+        .map_err(|p| p[0].message.clone())
+    };
+    boot(1).unwrap();
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "holds_a_database_open", "--ignored"])
+        .env("NUAH_TEST_HOLD", &path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let held = dir.join("live.db.held");
+    for _ in 0..500 {
+        if held.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(held.exists(), "the other program has it open");
+    let refused = boot(2);
+    let as_it_was = boot(1);
+    drop(other.stdin.take());
+    other.wait().unwrap();
+    let why = refused.expect_err("the other program would go on writing in the old form");
+    assert!(
+        why.contains("another program has this database open"),
+        "{why}"
+    );
+    assert_eq!(as_it_was, Ok(()), "nothing was upgraded");
+    assert_eq!(boot(2), Ok(()), "once it is stopped");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A copy of half-upgraded data is no way back, and a server that starts again and again would fill its disk with them.
+#[test]
+fn one_upgrade_saves_one_copy_however_often_it_is_interrupted() {
+    let rig = Rig::new();
+    seed(&rig.boot(v1(), None).unwrap(), 2501);
+    let copies = || rig.backups.load(AtomicOrdering::SeqCst);
+    for later in [1, 1, 3, 1] {
+        let batch = rig.batches.load(AtomicOrdering::SeqCst) + later;
+        rig.failed.store(0, AtomicOrdering::SeqCst);
+        assert!(rig.boot(v2(json!([2])), Some(batch)).is_err());
+        assert_eq!(copies(), 1);
+    }
+    rig.boot(v2(json!([2])), None).unwrap();
+    assert_eq!(copies(), 1);
+    rig.boot(v2(json!([2])), None).unwrap();
+    let mut v3 = v2(json!([3]));
+    v3["version"] = json!(3);
+    rig.boot(v3, None).unwrap();
+    assert_eq!(copies(), 2, "the next upgrade has a copy of its own");
 }
 
 /// Two plugins; the second needs a feature the Adapter lacks. Nothing of the first may be migrated or claimed.

@@ -431,6 +431,11 @@ pub trait Db: Send + Sync {
     fn before_migration(&self, _what: &str) -> Result<()> {
         Ok(())
     }
+    /// Whether `before_migration` really saves a copy, as it is set up now. People are told so before the upgrade: an older version
+    /// cannot read upgraded data, so without a copy there is no way back.
+    fn copies_before_migration(&self) -> bool {
+        false
+    }
     /// Drop the indexes of `collection` that are not in `keep` (an upgrade renamed or removed what they were on, or the
     /// schema no longer asks for them). Indexes are a speed hint, except unique ones, so an Adapter that keeps none may
     /// leave this as it is.

@@ -360,6 +360,10 @@ pub fn run(product: impl Product) -> ! {
                     std::cell::Cell::new(None::<std::time::Instant>),
                 );
                 let watch = |p: &nuah_kernel::upgrade::UpgradeProgress| {
+                    if p.phase == "uncopied" {
+                        eprintln!("no copy of the database is saved before upgrading: an older version cannot read it afterwards (a database plugin with a backup folder in its settings saves one)");
+                        return;
+                    }
                     *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
                     if !shown.replace(true) {
                         if let Some(b) = &bootstrap {

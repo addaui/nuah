@@ -998,6 +998,9 @@ impl Core {
     }
 }
 
+/// In `_meta` while an upgrade runs whose copy was saved.
+const COPIED: &str = "upgrade_copy";
+
 /// The work an upgrade of one plugin's data has to do.
 struct Upgrade {
     to: u32,
@@ -1351,11 +1354,21 @@ impl Inner {
                     .with_params(json!({"upgrade": refused, "plugins": versions})),
             );
         }
-        // before any change to data that already exists, let the Adapter take a copy
-        if !upgrading.is_empty() {
+        // Before any change to data that already exists, let the Adapter take a copy. Once for an upgrade, however often it is interrupted: a
+        // copy of half-upgraded data is no way back.
+        let mut copied = false;
+        self.db.read(&mut |r| {
+            copied = r.get("_meta", COPIED)?.is_some_and(|d| !d.deleted);
+            Ok(())
+        })?;
+        if !upgrading.is_empty() && !copied {
             if let Some(f) = watch {
                 f(&crate::upgrade::UpgradeProgress {
-                    phase: "copying".into(),
+                    phase: match self.db.copies_before_migration() {
+                        true => "copying",
+                        false => "uncopied",
+                    }
+                    .into(),
                     plugin: String::new(),
                     collection: String::new(),
                     done: 0,
@@ -1365,6 +1378,21 @@ impl Inner {
                 });
             }
             self.db.before_migration(&upgrading.join(", "))?;
+            if self.db.copies_before_migration() {
+                copied = true;
+                self.db.write(&mut |w| {
+                    let what = json!({"before": upgrading});
+                    w.put(
+                        "_meta",
+                        COPIED,
+                        "kernel",
+                        what,
+                        Expect::Any,
+                        self.clock.now(),
+                    )
+                    .map(|_| ())
+                })?;
+            }
         }
         for (id, a) in &self.plan.active {
             // ownership is claimed once, in the database
@@ -1481,6 +1509,12 @@ impl Inner {
                     Ok(())
                 })?;
             }
+        }
+        if copied {
+            self.db.write(&mut |w| {
+                w.delete("_meta", COPIED, Expect::Any, self.clock.now())
+                    .map(|_| ())
+            })?;
         }
         Ok(())
     }

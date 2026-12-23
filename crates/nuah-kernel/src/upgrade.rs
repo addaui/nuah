@@ -764,7 +764,7 @@ fn filled(schema: &Value, default: &Value) -> Value {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct UpgradeProgress {
     /// `checking` (every stored Document tried against the new schema before anything is written), `copying` (the
-    /// Adapter's copy of the database before the first change), or `upgrading`.
+    /// Adapter's copy of the database before the first change; `uncopied` where it saves none), or `upgrading`.
     pub phase: String,
     /// The plugin and Collection (empty while `copying`).
     pub plugin: String,
