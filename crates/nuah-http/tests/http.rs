@@ -16,6 +16,7 @@ impl Plugin for Echo {
             "events":{"echo.noted":{}}, "permissions":{"echo.keep":{"default":["admin"]}},
             "operations":{"echo.say":{"kind":"query","input":{"type":"object","properties":{"text":{"type":"string"}}}},
                 "echo.kept":{"kind":"query","permission":"echo.keep"},
+                "echo.wait":{"kind":"outbound"},
                 "echo.note":{"kind":"command","input":{"type":"object"}},
                 "echo.wave":{"kind":"command","input":{"type":"object"}}}})).unwrap()
     }
@@ -25,6 +26,13 @@ impl Plugin for Echo {
             Ok(json!({"text": i["text"], "who": tx.who().subject}))
         });
         b.op("echo.kept", |_, _| Ok(json!({})));
+        b.outbound("echo.wait", |_, _| {
+            WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            while HOLD.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(json!({}))
+        });
         b.op("echo.note", |tx, _| {
             let me = tx.who().subject.clone();
             tx.emit("echo.noted", Audience::subject(&me), json!({}))?;
@@ -36,6 +44,65 @@ impl Plugin for Echo {
             Ok(json!({}))
         });
     }
+}
+
+/// While this is set `echo.wait` does not answer.
+static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Above what the operator allows at once a call is turned away at the door, before anything of it was done: it does not join a line
+/// without an end. What tells whether the server lives still answers.
+#[test]
+fn a_call_too_many_is_turned_away_and_the_next_one_is_not() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let port = free_port();
+    let (_core, services) =
+        start_with_http(json!({"listen": format!("127.0.0.1:{port}"), "calls_at_once": 2}));
+    let base = format!("http://127.0.0.1:{port}");
+    HOLD.store(true, SeqCst);
+    std::thread::scope(|s| {
+        let held: Vec<_> = (0..2)
+            .map(|_| s.spawn(|| post(&base, "echo.wait", json!({}), None, None).0))
+            .collect();
+        let end = std::time::Instant::now() + Duration::from_secs(4);
+        while WAITING.load(SeqCst) < 2 && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let r = agent()
+            .post(&format!("{base}/link/call/echo.say"))
+            .header("content-type", "application/json")
+            .header("x-nuah-face", "test")
+            .send("{}")
+            .unwrap();
+        let after = r
+            .headers()
+            .get("retry-after")
+            .map(|v| v.to_str().unwrap().to_string());
+        let status = r.status().as_u16();
+        let body: Value = r.into_body().read_json().unwrap();
+        let alive = (
+            get_text(&format!("{base}/healthz")).0,
+            get_text(&format!("{base}/readyz")).0,
+        );
+        HOLD.store(false, SeqCst);
+        assert_eq!(
+            (status, &body["error"]["reason"], after.as_deref()),
+            (503, &json!("link.busy"), Some("1")),
+            "{body}"
+        );
+        assert_eq!(alive, (200, 200));
+        assert_eq!(
+            held.into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>(),
+            [200, 200]
+        );
+    });
+    assert_eq!(
+        post(&base, "echo.say", json!({"text": "hi"}), None, None).0,
+        200
+    );
+    services.stop();
 }
 
 /// Sockets that are open and wait for the server that will use them.
@@ -357,6 +424,7 @@ fn start_with_http(http: Value) -> (Core, Services) {
         "@nuah/policy-roles",
         "@nuah/clock-system",
         "@nuah/ids-random",
+        "@test/echo",
         "@nuah/http",
     ]
     .iter()
@@ -364,12 +432,14 @@ fn start_with_http(http: Value) -> (Core, Services) {
     .collect();
     p.settings.insert("@nuah/http".into(), http);
     p.grants.insert("@nuah/http".into(), vec!["serve".into()]);
+    p.grants.insert("@test/echo".into(), vec!["emit".into()]);
     let list: Vec<std::sync::Arc<dyn Plugin>> = vec![
         std::sync::Arc::new(AdapterMemory),
         std::sync::Arc::new(AuthLocal),
         std::sync::Arc::new(PolicyRoles),
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
+        std::sync::Arc::new(Echo),
         std::sync::Arc::new(serving(port)),
     ];
     let core = Core::start(&Distribution {

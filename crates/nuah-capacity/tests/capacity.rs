@@ -3,7 +3,7 @@
 
 use nuah_capacity::judge::{climb, judge, percentile, Goals, Stretch};
 use nuah_capacity::load::{open, Caller};
-use nuah_capacity::{parts, whole};
+use nuah_capacity::{parts, sustained, whole};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -160,4 +160,63 @@ fn the_product_is_loaded_killed_and_started_again() {
             .is_empty(),
         "{v:#}"
     );
+}
+
+#[test]
+fn a_slow_drift_is_told_from_a_single_bad_moment() {
+    let flat = [5.0, 5.2, 5.1, 40.0, 5.0, 5.1, 5.2, 5.0, 5.1];
+    assert!(
+        (sustained::drift(&flat) - 1.0).abs() < 0.1,
+        "{}",
+        sustained::drift(&flat)
+    );
+    let grows = [5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0];
+    assert_eq!(sustained::drift(&grows), 2.0);
+    assert_eq!(sustained::drift(&[]), 1.0);
+}
+
+/// Hours in small: steady work, a flood of more callers than there are places, a kill in the middle of writing, and again.
+#[test]
+fn it_goes_on_for_a_while_is_flooded_and_killed_and_loses_nothing() {
+    let d = dir("sustained");
+    let plan = sustained::Plan {
+        goals: Goals {
+            p99_ms: 2000.0,
+            errors: 0.0,
+            answered: 0.5,
+        },
+        per_second: 40.0,
+        steady: Duration::from_millis(500),
+        flood: Duration::from_millis(500),
+        callers: 24,
+        calls_at_once: 4,
+        lives: 2,
+        rounds: 2,
+        connections: 8,
+    };
+    let v = sustained::run(env!("CARGO_BIN_EXE_nuah-capacity").into(), &d.0, &plan).unwrap();
+    let s = &v["short"];
+    assert_eq!(
+        (
+            v["rounds"].as_array().unwrap().len(),
+            v["lives"].as_array().unwrap().len()
+        ),
+        (4, 2),
+        "{v:#}"
+    );
+    assert_eq!(
+        (&s["lost"], &s["failed"], &s["steady_missed"]),
+        (&0.into(), &0.into(), &0.into()),
+        "{v:#}"
+    );
+    assert!(
+        s["turned_away"].as_u64().unwrap() > 0 && s["answered_in_floods"].as_u64().unwrap() > 0,
+        "{s:#}"
+    );
+    assert!(
+        s["longest_until_well_ms"].as_f64().is_some()
+            && s["longest_start_after_a_kill_ms"].as_f64().unwrap() > 0.0,
+        "{s:#}"
+    );
+    assert_eq!(s["alive_while_flooded"], true, "{s:#}");
 }

@@ -68,6 +68,7 @@ pub fn distribution(
     db: Option<&Path>,
     token: &str,
     on: Option<std::net::TcpListener>,
+    calls_at_once: usize,
 ) -> Distribution {
     let mut list: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(PolicyRoles),
@@ -90,7 +91,10 @@ pub fn distribution(
     }
     if let Some(l) = on {
         list.push(Arc::new(nuah_http::Http::new().on(l)));
-        set("@nuah/http", json!({"listen": "127.0.0.1:0"}));
+        set(
+            "@nuah/http",
+            json!({"listen": "127.0.0.1:0", "calls_at_once": calls_at_once}),
+        );
         p.grants.insert("@nuah/http".into(), vec!["serve".into()]);
     }
     p.grants
@@ -104,6 +108,8 @@ pub fn distribution(
     }
 }
 
+/// What the web server allows when nothing is said.
+pub const CALLS_AT_ONCE: usize = 256;
 /// How many of ten calls read; the others write.
 pub const READS_OF_TEN: usize = 8;
 pub const TEXT: usize = 200;

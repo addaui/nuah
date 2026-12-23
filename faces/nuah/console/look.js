@@ -25,7 +25,7 @@ async function into(place, work) {
   if (inside) { place.tabIndex = -1; place.focus({ preventScroll: true }); }
 }
 function trouble(e, again) {
-  const text = e instanceof TypeError ? t("The instance cannot be reached.") : e.category === "denied" || e.category === "unauthenticated" ? t("You may not see this. {0}", say(e)) : e.reason === "inspect.stale" ? t("The instance was started again since. Read it from the beginning.") : say(e);
+  const text = e instanceof TypeError ? t("The instance cannot be reached.") : e.reason !== "link.busy" && (e.category === "denied" || e.category === "unauthenticated") ? t("You may not see this. {0}", say(e)) : e.reason === "inspect.stale" ? t("The instance was started again since. Read it from the beginning.") : say(e);
   return h("div", { class: "banner bad", role: "alert" }, h("span", { dir: "auto" }, text), " ", h("button", { onclick: again }, t("Try again")));
 }
 

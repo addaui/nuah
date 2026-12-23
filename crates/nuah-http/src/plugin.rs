@@ -50,7 +50,7 @@ impl Service for Running {
 impl Plugin for Http {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({
-            "id": "@nuah/http", "version": "0.3.0", "name": "HTTP projection",
+            "id": "@nuah/http", "version": "0.4.0", "name": "HTTP projection",
             "description": "Serves the Link (Operations, describe, Pulse) over HTTP and server-sent events, and static Faces",
             "namespaces": ["http"],
             "requires": {"capabilities": ["serve"]},
@@ -63,6 +63,7 @@ impl Plugin for Http {
                 "faces": {"type": "object", "additionalProperties": {"type": "string"}, "x-tier": "operator", "x-apply": "service"},
                 "face_paths": {"type": "object", "additionalProperties": {"type": "string"}, "title": "Paths a Face answers", "description": "A path and the Face that opens at it, for example {\"/share\": \"web-react\"}: the path and everything under it return that Face's page.", "x-tier": "operator", "x-apply": "service"},
                 "worker_threads": {"type": "integer", "minimum": 0, "maximum": 1024, "title": "Worker threads", "description": "0 uses every core.", "x-tier": "operator", "x-apply": "service"},
+                "calls_at_once": {"type": "integer", "minimum": 1, "maximum": 4096, "title": "Calls at once", "description": "How many calls are worked on or wait inside at the same time. One more is turned away at once with 503 and Retry-After, before anything of it was done. Default: 256.", "x-tier": "operator", "x-apply": "service"},
                 "sign_in_failures_per_name": {"type": "integer", "minimum": 1, "x-tier": "operator", "x-apply": "service"},
                 "sign_in_failures_overall": {"type": "integer", "minimum": 1, "x-tier": "operator", "x-apply": "service"},
                 "throttle_window_secs": {"type": "integer", "minimum": 1, "x-tier": "operator", "x-apply": "service"},
@@ -86,6 +87,8 @@ impl Plugin for Http {
             .spawn(move || {
                 let mut b = tokio::runtime::Builder::new_multi_thread();
                 b.enable_all().thread_name("nuah-http-worker");
+                // room beside the calls, so whether the server lives can be asked while every place is taken
+                b.max_blocking_threads(cfg.calls_at_once + 256);
                 if cfg.worker_threads > 0 {
                     b.worker_threads(cfg.worker_threads);
                 }

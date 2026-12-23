@@ -52,7 +52,7 @@ fn must(up: &dyn Running, ann: &Person, op: &str, input: &Value) -> Result<Value
 pub fn mechanisms(each: Duration) -> Result<Value, String> {
     let token = token();
     let ann = &people(&token)["ann"];
-    let d = distribution(None, &token, None);
+    let d = distribution(None, &token, None, CALLS_AT_ONCE);
     let up = Direct(started(&d)?, None);
     let manifest = serde_json::to_string(&Notes.manifest()).map_err(|e| e.to_string())?;
     let shape = Notes.manifest().operations["notes.write"].input.clone();
@@ -94,6 +94,7 @@ pub fn operations(dir: &Path, each: Duration) -> Result<Value, String> {
         Some(&dir.join("operations.db")),
         &token,
         None,
+        CALLS_AT_ONCE,
     ))?;
     let start_ms = at.elapsed().as_secs_f64() * 1000.0;
     let up = Direct(core, None);

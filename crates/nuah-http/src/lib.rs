@@ -69,6 +69,8 @@ pub struct Config {
     pub pulse_streams_per_person: usize,
     /// Open Pulse streams the whole server serves; past it a new stream is refused with 429.
     pub pulse_streams_total: usize,
+    /// Calls that are worked on or wait inside at the same time; one more is refused with 503 instead of joining a line without an end.
+    pub calls_at_once: usize,
     /// Where to listen (`host:port`); port 0 picks a free one.
     pub listen: String,
     /// Tokio worker threads; 0 means one per core.
@@ -124,6 +126,7 @@ impl Config {
         );
         c.pulse_streams_per_person = n("pulse_streams_per_person", c.pulse_streams_per_person);
         c.pulse_streams_total = n("pulse_streams_total", c.pulse_streams_total);
+        c.calls_at_once = n("calls_at_once", c.calls_at_once).max(1);
         c.worker_threads = n("worker_threads", 0);
         Ok(c)
     }
@@ -150,6 +153,7 @@ impl Default for Config {
             throttle_window: Duration::from_secs(300),
             pulse_streams_per_person: 8,
             pulse_streams_total: 1000,
+            calls_at_once: 256,
             listen: "127.0.0.1:3000".into(),
             worker_threads: 0,
         }
@@ -162,6 +166,8 @@ struct App {
     cfg: Arc<Config>,
     throttle: Arc<Mutex<Throttle>>,
     streams: Arc<Mutex<Streams>>,
+    /// The places for calls inside.
+    room: Arc<tokio::sync::Semaphore>,
     shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -634,11 +640,28 @@ async fn call(
         key: header_str(&headers, "idempotency-key"),
         contract: header_str(&headers, "x-nuah-contract"),
     };
+    // The place is held by the work, not by the one who waits for it: a caller who goes away leaves work behind that still runs.
+    let Ok(place) = app.room.clone().try_acquire_owned() else {
+        let mut r = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            // with a reason, so a caller can tell this from a permission it does not have
+            Json(json!({"ok": false, "error": {"category": "denied", "reason": "link.busy", "key": "link.busy",
+                "message": "The server is working on as many calls as it allows. Nothing of this one was done. Try again shortly."}})),
+        )
+            .into_response();
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(1u32));
+        return Ok(r);
+    };
     let core = app.core.clone();
     // The caller's own id for the action (ADR 0130): taken when it is short and plain, returned on the response.
     let correlation = header_str(&headers, "x-request-id").filter(|v| valid_correlation(v));
     let corr = correlation.clone();
-    let result = blocking(move || core.call_with(req, corr.as_deref())).await?;
+    let result = blocking(move || {
+        let _place = place;
+        core.call_with(req, corr.as_deref())
+    })
+    .await?;
     if let Some(name) = &attempt {
         let mut t = app.throttle.lock().unwrap_or_else(|e| e.into_inner());
         match &result {
@@ -1051,6 +1074,7 @@ pub fn router_with(
     extra: &[RouteFn],
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Router {
+    let room = Arc::new(tokio::sync::Semaphore::new(cfg.calls_at_once));
     // A plugin that publishes a Face is hosted from `<faces_dir>/<scope>/<name>` unless the Profile gave it a directory.
     for (name, plugin) in core.faces() {
         let prefix = format!("/faces/{name}");
@@ -1084,6 +1108,7 @@ pub fn router_with(
             cfg: cfg.clone(),
             throttle: Default::default(),
             streams: Default::default(),
+            room,
             shutdown,
         });
     for f in extra {

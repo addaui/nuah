@@ -42,16 +42,17 @@ impl Default for Plan {
 pub const SERVE: &str = "serve-for-load";
 /// Serve until the input closes.
 pub fn serve(args: &[String]) -> Result<(), String> {
-    let [db] = args else {
-        return Err("a database".into());
+    let [db, most] = args else {
+        return Err("a database, and how many calls at once".into());
     };
+    let most = most.parse().map_err(|_| "how many calls at once")?;
     let mut token = String::new();
     std::io::stdin()
         .read_line(&mut token)
         .map_err(|e| e.to_string())?;
     let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = l.local_addr().map_err(|e| e.to_string())?.port();
-    let d = distribution(Some(Path::new(db)), token.trim(), Some(l));
+    let d = distribution(Some(Path::new(db)), token.trim(), Some(l), most);
     let core = Core::start(&d).map_err(|p| {
         p.iter()
             .map(|p| p.message.as_str())
@@ -65,10 +66,10 @@ pub fn serve(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-struct Server {
-    child: Child,
-    port: u16,
-    ready_ms: f64,
+pub(crate) struct Server {
+    pub(crate) child: Child,
+    pub(crate) port: u16,
+    pub(crate) ready_ms: f64,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -78,11 +79,17 @@ impl Drop for Server {
 }
 impl Server {
     /// `Err` holds what it said when it did not start.
-    fn start(program: &Path, db: &Path, token: &str) -> Result<Server, String> {
+    pub(crate) fn start(
+        program: &Path,
+        db: &Path,
+        token: &str,
+        most: usize,
+    ) -> Result<Server, String> {
         let at = Instant::now();
         let mut child = Command::new(program)
             .arg(SERVE)
             .arg(db)
+            .arg(most.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -122,7 +129,12 @@ impl Server {
         s.ready_ms = at.elapsed().as_secs_f64() * 1000.0;
         Ok(s)
     }
-    fn callers<'a>(&self, n: usize, ann: &'a Person, ids: &'a [String]) -> Vec<Caller<'a>> {
+    pub(crate) fn callers<'a>(
+        &self,
+        n: usize,
+        ann: &'a Person,
+        ids: &'a [String],
+    ) -> Vec<Caller<'a>> {
         (0..n)
             .map(|_| -> Caller<'a> {
                 let link = Link::new(self.port);
@@ -134,14 +146,18 @@ impl Server {
             .collect()
     }
 }
-fn ask(link: &Link, ann: &Person, op: &str, input: &Value) -> Result<Value, String> {
+pub(crate) fn ask(link: &Link, ann: &Person, op: &str, input: &Value) -> Result<Value, String> {
     link.call(&call(ann, op, input))?
         .map(|r| r.output)
         .map_err(|e| e.message)
 }
 
 /// What the generator reaches against a program that answers at once and does nothing.
-fn generator_most(connections: usize, ann: &Person, length: Duration) -> Result<f64, String> {
+pub(crate) fn generator_most(
+    connections: usize,
+    ann: &Person,
+    length: Duration,
+) -> Result<f64, String> {
     let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = l.local_addr().map_err(|e| e.to_string())?.port();
     std::thread::spawn(move || {
@@ -198,7 +214,7 @@ fn nothing(s: TcpStream) -> Option<()> {
 pub fn product(program: PathBuf, dir: &Path, plan: &Plan) -> Result<Value, String> {
     let (db, token) = (dir.join("product.db"), token());
     let ann = &people(&token)["ann"];
-    let mut server = Server::start(&program, &db, &token)?;
+    let mut server = Server::start(&program, &db, &token, CALLS_AT_ONCE)?;
     let first_ms = server.ready_ms;
     let link = Link::new(server.port);
     let text = "x".repeat(TEXT);
@@ -213,7 +229,7 @@ pub fn product(program: PathBuf, dir: &Path, plan: &Plan) -> Result<Value, Strin
         );
     }
     // two programs on one database would each think it is theirs
-    let second = match Server::start(&program, &db, &token) {
+    let second = match Server::start(&program, &db, &token, CALLS_AT_ONCE) {
         Ok(_) => return Err("a second program started on the same database".into()),
         Err(why) => why,
     };
@@ -271,7 +287,7 @@ pub fn product(program: PathBuf, dir: &Path, plan: &Plan) -> Result<Value, Strin
         std::thread::sleep(plan.step / 3);
         let _ = server.child.kill();
         let _ = server.child.wait();
-        Server::start(&program, &db, &token)
+        Server::start(&program, &db, &token, CALLS_AT_ONCE)
     })?;
     let (there, answered) = (n(&Link::new(restarted.port))?, answered.into_inner());
     server = restarted;
