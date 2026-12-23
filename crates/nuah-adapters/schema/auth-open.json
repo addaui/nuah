@@ -1,11 +1,16 @@
 {
-  "version": 1,
+  "version": 2,
   "collections": {
     "auth.admin_sessions": {
       "type": "object",
-      "required": ["expires_at"],
+      "x-refs": "complete",
+      "required": [
+        "expires_at"
+      ],
       "properties": {
-        "expires_at": {"type": "integer"}
+        "expires_at": {
+          "type": "integer"
+        }
       }
     }
   }

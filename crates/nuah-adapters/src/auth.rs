@@ -100,7 +100,7 @@ pub struct AuthOpen;
 impl Plugin for AuthOpen {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({
-            "id": "@nuah/auth-open", "version": "0.1.0", "name": "No sign-in, settings password",
+            "id": "@nuah/auth-open", "version": "0.2.0", "name": "No sign-in, settings password",
             "description": "The app has no sign-in: whoever reaches the Core is the Owner. The console has one: the instance's admin password gives a short Admin session. Whoever can reach this instance can use the Owner's data: keep it on a network you trust.",
             "fills": "auth", "safe_reach": "this-computer", "namespaces": ["auth"],
             "requires": {"ports": ["db", "clock", "ids"]},
