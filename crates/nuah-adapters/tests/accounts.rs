@@ -525,3 +525,131 @@ fn no_account_holds_a_plugins_own_role() {
         Some("auth.reserved_role")
     );
 }
+
+/// The plugin as it was before its links were declared: the same work, version 2 of its data.
+struct Earlier;
+impl Plugin for Earlier {
+    fn manifest(&self) -> Manifest {
+        let mut v = serde_json::to_value(AuthPassword.manifest()).unwrap();
+        v["data"] = json!({"schema": serde_json::from_str::<Value>(VERSION_2).unwrap()});
+        serde_json::from_value(v).unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        AuthPassword.bind(b)
+    }
+    fn fill(&self, s: &Value) -> Result<Option<PortImpl>> {
+        AuthPassword.fill(s)
+    }
+    fn init_data(&self, tx: &mut Tx) -> Result<()> {
+        AuthPassword.init_data(tx)
+    }
+}
+const VERSION_2: &str = r#"{"version": 2, "collections": {"auth.sessions": {"type": "object", "required": ["expires_at", "subject"], "properties": {"expires_at": {"type": "integer"}, "subject": {"type": "string"}}}, "auth.accounts": {"type": "object", "required": ["username", "display", "password_hash", "roles", "disabled", "created_at"], "properties": {"username": {"type": "string", "minLength": 1}, "display": {"type": "string"}, "password_hash": {"type": "string"}, "roles": {"type": "array", "items": {"type": "string"}}, "disabled": {"type": "boolean", "index": true}, "created_at": {"type": "integer"}}}, "auth.names": {"type": "object", "required": ["subject"], "properties": {"subject": {"type": "string"}}}, "auth.api_keys": {"type": "object", "required": ["id", "subject", "name", "created_at"], "properties": {"id": {"type": "string", "index": true}, "subject": {"type": "string", "index": true}, "name": {"type": "string"}, "created_at": {"type": "integer"}, "limits": {"type": "object"}, "expires_at": {"type": "integer"}}}}}"#;
+
+fn kept(db: &std::path::Path, auth: Arc<dyn Plugin>) -> Core {
+    let list: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(AdapterSqlite),
+        auth,
+        Arc::new(PolicyRoles),
+        Arc::new(StdClock),
+        Arc::new(StdIds),
+        Arc::new(look::Look),
+    ];
+    let mut p = Profile {
+        name: "t".into(),
+        enabled: list.iter().map(|p| p.manifest().id).collect(),
+        ..Default::default()
+    };
+    p.settings
+        .insert("@nuah/db-sqlite".into(), json!({"path": db}));
+    p.settings.insert("@nuah/auth-password".into(), json!({"accounts": [{"username": "root", "password_hash": AuthPassword::hash_password("first-password"), "roles": ["admin"]}]}));
+    p.grants.insert("@t/look".into(), vec!["storage".into()]);
+    Core::start(&Distribution {
+        name: "t".into(),
+        catalog: Catalog(list),
+        profile: p,
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"))
+}
+/// Tells what is stored, as the Console's storage page does.
+mod look {
+    use super::*;
+    pub struct Look;
+    impl Plugin for Look {
+        fn manifest(&self) -> Manifest {
+            serde_json::from_value(json!({"id": "@t/look", "version": "1.0.0", "namespaces": ["look"], "requires": {"capabilities": ["storage"]},
+                "operations": {"look.sets": {"kind": "query", "public": true}}})).unwrap()
+        }
+        fn bind(&self, b: &mut Bindings) {
+            b.op("look.sets", |tx, _| {
+                Ok(json!({"sets": tx.storage()?.datasets()?}))
+            });
+        }
+    }
+}
+fn coverage(c: &Core) -> Vec<(String, String)> {
+    let v = c
+        .call_as(&anon(), "look.sets", json!({}), None)
+        .unwrap()
+        .output;
+    v["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["collection"].as_str().unwrap().starts_with("auth."))
+        .map(|s| {
+            (
+                s["collection"].as_str().unwrap().into(),
+                s["coverage"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+/// Whoever is signed in stays so, keys go on working, and from then on a backup can show that nothing is missing from it.
+#[test]
+fn accounts_from_before_the_links_were_declared_are_brought_up_to_date() {
+    let d = std::env::temp_dir().join(format!("nuah-accounts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let db = d.join("a.db");
+    let c = kept(&db, Arc::new(Earlier));
+    let s = sign_in(&c, "root", "first-password").unwrap();
+    let token = s["token"].as_str().unwrap().to_string();
+    let key = as_who(&c, &s["who"], "auth.keys.create", json!({"name": "robot"})).unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    as_who(
+        &c,
+        &s["who"],
+        "auth.account.create",
+        json!({"username": "bob", "password": "another-password", "roles": ["member"]}),
+    )
+    .unwrap();
+    assert!(
+        coverage(&c).iter().all(|(_, is)| is == "not_stated"),
+        "{:?}",
+        coverage(&c)
+    );
+    drop(c);
+
+    for _ in 0..2 {
+        let c = kept(&db, Arc::new(AuthPassword));
+        let all = coverage(&c);
+        assert!(
+            all.len() == 4 && all.iter().all(|(_, is)| is == "complete"),
+            "{all:?}"
+        );
+        for credential in [&token, &key] {
+            let who = with_credential(&c, credential, "auth.who", json!({})).unwrap();
+            assert_eq!(who["subject"], s["who"]["subject"]);
+        }
+        let list = as_who(&c, &s["who"], "auth.account.list", json!({})).unwrap();
+        assert_eq!(list["accounts"].as_array().unwrap().len(), 2, "{list}");
+        // and new ones are made as before, each pointing at its account
+        sign_in(&c, "bob", "another-password").unwrap();
+        as_who(&c, &s["who"], "auth.keys.create", json!({"name": "second"})).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

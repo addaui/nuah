@@ -411,9 +411,10 @@ fn create_account(
         _ => tx.new_id(),
     };
     let now = tx.now();
+    // the account first: its name points at it
+    tx.put(ACCOUNTS, &subject, json!({"username": username.trim(), "display": display, "password_hash": password_hash, "roles": roles, "disabled": false, "created_at": now}), Expect::Absent)?;
     tx.put(NAMES, &key, json!({"subject": subject}), Expect::Absent)
         .map_err(|_| taken())?;
-    tx.put(ACCOUNTS, &subject, json!({"username": username.trim(), "display": display, "password_hash": password_hash, "roles": roles, "disabled": false, "created_at": now}), Expect::Absent)?;
     Ok(subject)
 }
 
@@ -461,7 +462,7 @@ impl Plugin for AuthPassword {
         let username_in = json!({"type":"string","minLength":1,"maxLength":200,"description":"2 to 32 letters, numbers, dots, dashes or underscores"});
         let pw_in = json!({"type":"string","minLength":8,"maxLength":1000});
         serde_json::from_value(json!({
-            "id": "@nuah/auth-password", "version": "0.3.0", "name": "Password sign-in",
+            "id": "@nuah/auth-password", "version": "0.4.0", "name": "Password sign-in",
             "description": "Accounts with passwords, kept in the database; sign-in gives an expiring session",
             "fills": "auth", "namespaces": ["auth"],
             "requires": {"ports": ["db", "clock", "ids"]},

@@ -19,7 +19,7 @@ impl nuah_shell::Product for Small {
     fn catalog(&self) -> Catalog {
         Catalog(vec![
             Arc::new(AdapterSqlite),
-            Arc::new(AuthLocal),
+            Arc::new(AuthPassword),
             Arc::new(PolicyRoles),
             Arc::new(StdClock),
             Arc::new(StdIds),
@@ -42,12 +42,18 @@ impl Drop for Running {
         let _ = self.0.wait();
     }
 }
+/// Who is signed in, once somebody is.
+static TOKEN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 fn post(port: u16, op: &str, body: &Value) -> (u16, Value) {
     use std::io::{Read, Write};
     let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let b = body.to_string();
-    write!(c, "POST /link/call/{op} HTTP/1.1\r\nHost: localhost\r\nX-Nuah-Face: test\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{b}", b.len()).unwrap();
+    let who = match TOKEN.lock().unwrap().as_str() {
+        "" => String::new(),
+        t => format!("Authorization: Bearer {t}\r\n"),
+    };
+    write!(c, "POST /link/call/{op} HTTP/1.1\r\nHost: localhost\r\n{who}X-Nuah-Face: test\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{b}", b.len()).unwrap();
     let mut t = String::new();
     c.read_to_string(&mut t).unwrap();
     let status = t[9..12].parse().unwrap();
@@ -121,7 +127,7 @@ fn main() {
     wants(&public, "^1", "proof");
     let mut p = json!({"name": "small", "plugins": {
         "@nuah/db-sqlite": {"enabled": true, "settings": {"path": home.join("a.db")}, "grants": []},
-        "@nuah/auth-local": {}, "@nuah/console": {"grants": ["shell"]},
+        "@nuah/auth-password": {"settings": {"accounts": [{"username": "root", "password_hash": AuthPassword::hash_password("first-password"), "roles": ["admin"]}]}}, "@nuah/console": {"grants": ["shell"]},
         "@nuah/policy-roles": {}, "@nuah/clock-system": {}, "@nuah/ids-random": {},
         "@nuah/http": {"settings": {"listen": format!("127.0.0.1:{port}")}, "grants": ["serve"]}}});
     let file = home.join("nuah.json");
@@ -256,13 +262,21 @@ fn main() {
 
     let use_it = |books: usize| {
         let add = |pages: i32| post(port, "shelf.add", &json!({"title": "Emma", "pages": pages}));
-        assert_eq!(add(400).0, 200);
+        let first = add(400);
+        assert_eq!(first.0, 200, "{}", first.1);
         assert_eq!(add(0).0, 400, "the values of its declaration hold");
         let (_, v) = post(port, "greeter.hello", &json!({"name": "Ada"}));
         let said = format!("Hello, Ada! You keep {books} books.");
         assert_eq!(v["output"]["text"], said, "{v}");
     };
     let r = serve();
+    let (code, v) = post(
+        port,
+        "auth.sign_in",
+        &json!({"username": "root", "password": "first-password"}),
+    );
+    assert_eq!(code, 200, "{v}");
+    *TOKEN.lock().unwrap() = v["output"]["token"].as_str().unwrap().into();
     use_it(1);
     drop(r);
 
