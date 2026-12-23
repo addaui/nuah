@@ -113,7 +113,8 @@ fn every_part_is_measured_apart() {
     let d = dir("parts");
     let k = parts::mechanisms(Duration::from_millis(5)).unwrap();
     assert_eq!(k.as_object().unwrap().len(), 10, "{k:#}");
-    let o = parts::operations(&d.0, Duration::from_millis(30)).unwrap();
+    // longer than a disk on a shared computer may pause, or there is nothing to count
+    let o = parts::operations(&d.0, Duration::from_millis(600)).unwrap();
     for what in ["read", "write", "mixed"] {
         for (_, r) in o[what].as_object().unwrap() {
             assert!(
@@ -192,7 +193,8 @@ fn it_goes_on_for_a_while_is_flooded_and_killed_and_loses_nothing() {
         calls_at_once: 4,
         lives: 2,
         rounds: 2,
-        connections: 8,
+        // no more than the places there are: after a pause of the computer the steady work would be turned away, which is right but no failure
+        connections: 4,
     };
     let v = sustained::run(env!("CARGO_BIN_EXE_nuah-capacity").into(), &d.0, &plan).unwrap();
     let s = &v["short"];
