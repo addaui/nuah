@@ -13,17 +13,6 @@ fn at(rel: &str) -> PathBuf {
 fn task(name: &str) -> Task {
     Task::read(&at("authoring").join(name)).unwrap()
 }
-/// Elsewhere plugins cannot be isolated, so nothing can be judged. Where they must be, `NUAH_REQUIRE_ISOLATION` makes that a failure.
-fn unable() -> bool {
-    match nuah_worker::Boundary::check() {
-        Ok(_) => false,
-        Err(e) if std::env::var("NUAH_REQUIRE_ISOLATION").is_ok() => panic!("{e}"),
-        Err(e) => {
-            eprintln!("NOT TRIED: {e}");
-            true
-        }
-    }
-}
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -60,10 +49,11 @@ const AT_100: &str =
 const LEAK: &str = "{as: ann, call: discount.note, input: {text: a}, expect: {has: {}}}, {as: bob, call: discount.notes, expect: {output: {texts: []}}}";
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "plugins are isolated on Linux only"
+)]
 fn the_judge_accepts_what_is_right_and_refuses_what_is_wrong() {
-    if unable() {
-        return;
-    }
     for t in ["discount", "lower-threshold"] {
         let p = task(t).pilot(&InProcess).unwrap();
         assert!(p.len() >= 4 && p.values().all(|ok| *ok), "{t}: {p:?}");
@@ -71,10 +61,11 @@ fn the_judge_accepts_what_is_right_and_refuses_what_is_wrong() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "plugins are isolated on Linux only"
+)]
 fn a_writers_cases_are_worth_what_they_find() {
-    if unable() {
-        return;
-    }
     let t = task("discount");
     let worth = |name: &str, steps: &[&str]| {
         t.judge(
@@ -149,10 +140,11 @@ fn what_is_held_out_stays_with_the_judge() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "plugins are isolated on Linux only"
+)]
 fn a_writer_cannot_change_the_judge() {
-    if unable() {
-        return;
-    }
     let t = task("discount");
     let w = work("tamper", "over-hundred", None);
     // a wrong plugin with its own easier cases, under the names the judge uses
@@ -187,10 +179,11 @@ fn a_writer_cannot_change_the_judge() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "plugins are isolated on Linux only"
+)]
 fn attempts_are_summed_up_within_their_budget() {
-    if unable() {
-        return;
-    }
     let t = task("discount");
     let tried = |name: &str, solution: &str, number: u32, minutes: f64| -> Evaluation {
         let a = Attempt {

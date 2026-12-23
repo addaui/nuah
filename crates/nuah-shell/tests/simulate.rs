@@ -152,7 +152,7 @@ fn main() {
         nuah_shell::run(Small);
     }
     if let Err(e) = nuah_worker::Boundary::check() {
-        assert!(std::env::var("NUAH_REQUIRE_ISOLATION").is_err(), "{e}");
+        assert!(!cfg!(target_os = "linux"), "{e}");
         println!("NOT TRIED: {e}\n\ntest result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out");
         return;
     }

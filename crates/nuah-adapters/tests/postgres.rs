@@ -1,80 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The Postgres Adapter against a real server. Set `NUAH_TEST_PG_URL` (for example
-//! `postgres://postgres:secret@127.0.0.1:55432/postgres`); without it these tests say so and pass.
+//! The Postgres Adapter against a real server (see `common/pg.rs`).
+#[path = "common/pg.rs"]
+mod pg;
 use nuah_adapters::*;
 use nuah_kernel::*;
+use pg::Schema;
 use serde_json::json;
-use std::sync::atomic::{AtomicU32, Ordering};
-
-static N: AtomicU32 = AtomicU32::new(0);
-
-fn url() -> Option<String> {
-    match std::env::var("NUAH_TEST_PG_URL") {
-        Ok(u) => Some(u),
-        Err(_) => {
-            eprintln!("NUAH_TEST_PG_URL is not set: skipping the Postgres tests");
-            None
-        }
-    }
-}
-
-/// A schema of its own for one test, dropped at the end.
-struct Schema(String, String);
-impl Schema {
-    fn new(url: &str) -> Schema {
-        Schema(
-            format!(
-                "nt_{}_{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::SeqCst)
-            ),
-            url.to_string(),
-        )
-    }
-    fn open(&self, readers: usize) -> Result<PgDb> {
-        PgDb::open(&self.1, Some(&self.0), readers)
-    }
-}
-impl Drop for Schema {
-    fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(&self.1, postgres::NoTls) {
-            let _ = c.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.0));
-        }
-    }
-}
+use std::sync::atomic::Ordering;
 
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn postgres_conforms() {
-    let Some(u) = url() else { return };
-    let s = Schema::new(&u);
+    let s = Schema::new();
     conformance::run(&s.open(4).unwrap());
 }
 
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn postgres_conforms_with_reads_on_the_writer_connection() {
-    let Some(u) = url() else { return };
-    let s = Schema::new(&u);
+    let s = Schema::new();
     conformance::run(&s.open(0).unwrap());
 }
 
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn postgres_gives_the_answers_the_port_defines() {
-    let Some(u) = url() else { return };
     for seed in 1..=4u64 {
-        let s = Schema::new(&u);
+        let s = Schema::new();
         conformance::differential(&MemoryDb::new(), &s.open(2).unwrap(), seed);
     }
 }
 
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn a_second_process_on_the_same_database_is_refused_and_the_lock_goes_with_the_first() {
-    let Some(u) = url() else { return };
-    let s = Schema::new(&u);
+    let s = Schema::new();
     let first = s.open(1).unwrap();
     let e = s.open(1).err().expect("must refuse");
     assert!(e.message.contains("another Nuah process"), "{}", e.message);
     // a different schema is a different database as far as Nuah is concerned
-    let other = Schema::new(&u);
+    let other = Schema::new();
     drop(other.open(1).unwrap());
     drop(first);
     s.open(1)
@@ -82,9 +47,9 @@ fn a_second_process_on_the_same_database_is_refused_and_the_lock_goes_with_the_f
 }
 
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn data_survives_a_restart_and_goes_round_to_other_adapters() {
-    let Some(u) = url() else { return };
-    let s = Schema::new(&u);
+    let s = Schema::new();
     let a = MemoryDb::new();
     a.write(&mut |w| {
         for i in 0..700 {
@@ -122,17 +87,9 @@ fn data_survives_a_restart_and_goes_round_to_other_adapters() {
         import(&pg, &mut std::io::BufReader::new(&buf[..])).unwrap();
     }
     let pg = s.open(2).unwrap();
-    let (mut back, mut again) = (vec![], vec![]);
-    export(&pg, &mut back).unwrap();
-    export(&a, &mut again).unwrap();
-    // jsonb keeps the same values, though not the key order inside text; compare as parsed lines
-    let parse = |b: &[u8]| {
-        String::from_utf8_lossy(b)
-            .lines()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(parse(&back), parse(&again));
+    // the same moment, so that the two differ only in what they hold
+    use transfer::measure;
+    assert_eq!(measure(&pg, 1).unwrap(), measure(&a, 1).unwrap());
     pg.write(&mut |w| {
         w.append_change(ChangeRecord {
             seq: 0,
@@ -152,11 +109,11 @@ fn data_survives_a_restart_and_goes_round_to_other_adapters() {
 }
 
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn a_database_from_a_newer_layout_is_refused() {
-    let Some(u) = url() else { return };
-    let s = Schema::new(&u);
+    let s = Schema::new();
     drop(s.open(1).unwrap());
-    let mut c = postgres::Client::connect(&u, postgres::NoTls).unwrap();
+    let mut c = postgres::Client::connect(&pg::url(), postgres::NoTls).unwrap();
     c.batch_execute(&format!(
         "UPDATE {}.nuah_state SET value=99 WHERE key='layout'",
         s.0
@@ -171,9 +128,9 @@ fn a_database_from_a_newer_layout_is_refused() {
 }
 
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn unique_indexes_survive_a_restart_and_keep_refusing_without_poisoning_the_transaction() {
-    let Some(u) = url() else { return };
-    let s = Schema::new(&u);
+    let s = Schema::new();
     {
         let pg = s.open(1).unwrap();
         pg.ensure_index(&IndexSpec::on("u", "email").unique())
@@ -194,9 +151,9 @@ fn unique_indexes_survive_a_restart_and_keep_refusing_without_poisoning_the_tran
 }
 
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn text_jsonb_cannot_hold_is_refused_without_poisoning_the_transaction() {
-    let Some(u) = url() else { return };
-    let s = Schema::new(&u);
+    let s = Schema::new();
     let pg = s.open(1).unwrap();
     pg.write(&mut |w| {
         let e = w
@@ -212,17 +169,17 @@ fn text_jsonb_cannot_hold_is_refused_without_poisoning_the_transaction() {
 /// Another process's schema being dropped while this one tidies its indexes must not fail the tidy-up: only this
 /// schema's indexes are looked at.
 #[test]
+#[ignore = "needs a PostgreSQL server"]
 fn retain_indexes_is_not_disturbed_by_other_schemas_being_dropped() {
-    let Some(u) = url() else { return };
-    let mine = Schema::new(&u);
+    let mine = Schema::new();
     let db = mine.open(0).unwrap();
     db.ensure_index(&IndexSpec::on("rx", "a").unique()).unwrap();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let churn = {
-        let (u, stop) = (u.clone(), stop.clone());
+        let stop = stop.clone();
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
-                let other = Schema::new(&u);
+                let other = Schema::new();
                 let o = other.open(0).unwrap();
                 for f in ["a", "b", "c", "d"] {
                     o.ensure_index(&IndexSpec::on("rx", f).unique()).unwrap();

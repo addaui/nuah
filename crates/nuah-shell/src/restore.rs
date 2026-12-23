@@ -9,7 +9,7 @@ use crate::edit::ProfileStore;
 use crate::ledger::now;
 use nuah_adapters::transfer::{export_backup, import_verified, Backup};
 use nuah_adapters::{verify, SqliteDb};
-use nuah_kernel::rehearsal::{inspect, Finding, Proof};
+use nuah_kernel::rehearsal::{dataset, inspect, Finding, Proof};
 use nuah_kernel::{Category, Core, Db, Distribution, Error, Problem, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -40,6 +40,83 @@ pub struct Rehearsal {
     pub outcome: String,
     /// Every required check has affirmative evidence.
     pub passed: bool,
+}
+
+/// Where a backup came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    pub sha256: String,
+    pub profile: String,
+    /// The name of the database it was taken from.
+    pub dataset: Option<String>,
+}
+
+/// What has to be there still for a rehearsal to count: the file it read, and the key it opened secrets with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ground {
+    pub sha256: String,
+    pub place: PathBuf,
+    /// Size and time of change. The content is read again by a restore, not every time somebody looks.
+    pub seen: (u64, u128),
+    pub key: Option<String>,
+}
+fn seen(place: &Path) -> std::io::Result<(u64, u128)> {
+    let m = std::fs::metadata(place)?;
+    let changed = m
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    Ok((m.len(), changed))
+}
+
+/// Why the last rehearsal proves nothing for a change made now. What was never shown is told apart from what was shown to fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lacking {
+    NotTried,
+    Incomplete,
+    Failed,
+    AnotherConfiguration,
+    AnotherProgram,
+    AnotherBackup,
+    AnotherDatabase,
+    TooOld,
+    NotAvailable,
+    KeyNotAvailable,
+}
+impl Lacking {
+    pub fn why(self) -> &'static str {
+        match self {
+            Lacking::NotTried => "No backup was tried out yet.",
+            Lacking::Incomplete => "Not everything could be checked when the backup was tried out.",
+            Lacking::Failed => "The backup that was tried out did not pass.",
+            Lacking::AnotherConfiguration => {
+                "The configuration changed since the backup was tried out."
+            }
+            Lacking::AnotherProgram => {
+                "The backup was tried out with another version of the program."
+            }
+            Lacking::AnotherBackup => {
+                "The backup that was tried out is not the last one made here."
+            }
+            Lacking::AnotherDatabase => {
+                "The backup was taken from another database than the one this instance runs on."
+            }
+            Lacking::TooOld => "The backup is too old.",
+            Lacking::NotAvailable => {
+                "The backup that was tried out is no longer where it was, or was changed."
+            }
+            Lacking::KeyNotAvailable => {
+                "The key that opened the stored secrets is no longer there."
+            }
+        }
+    }
+}
+
+/// A rehearsal as anybody who may look sees it.
+pub(crate) fn shown(r: &Rehearsal, lacking: Option<Lacking>) -> Value {
+    json!({"at": r.at, "taken_at": r.backup.taken_at, "up_to": r.backup.up_to, "outcome": r.outcome, "passed": r.passed, "results": r.results,
+        "still_holds": lacking.is_none(), "lacking": lacking, "why": lacking.map(Lacking::why), "not_in_backup": NOT_IN_BACKUP})
 }
 
 fn outcome(results: &[Finding]) -> &'static str {
@@ -132,7 +209,11 @@ impl ProfileStore {
                 ));
             }
             self.ledger
-                .record_backup(&verified.sha256, &profile)
+                .record_backup(&Source {
+                    sha256: verified.sha256.clone(),
+                    profile: profile.clone(),
+                    dataset: dataset(&*db)?,
+                })
                 .map_err(Error::internal)?;
             Ok(verified)
         })();
@@ -149,7 +230,8 @@ impl ProfileStore {
     }
 
     /// Read a file into a copy and look at it, without the instance's database being opened.
-    fn try_out(&self, from: &Path) -> Result<(Backup, Vec<Finding>)> {
+    fn try_out(&self, from: &Path) -> Result<(Backup, Vec<Finding>, Option<String>)> {
+        let mut key = None;
         let backup = verify(&mut open(from)?)?;
         let place = Copy(self.ledger.place_for_a_copy().map_err(Error::internal)?);
         let path = place.0.join("copy.db");
@@ -163,7 +245,11 @@ impl ProfileStore {
         results.extend(inspect(&*copy)?);
         match Core::rehearse(&self.chosen()?, copy) {
             Ok(core) => {
-                results.push(core.stored_secrets()?);
+                let secrets = core.stored_secrets()?;
+                if secrets.is == Proof::Proved && core.has_stored_secrets()? {
+                    key = core.sealed_mark()?;
+                }
+                results.push(secrets);
                 results.push(Finding::new("start", Proof::Proved, "This program starts on it, with the configuration as it is now. No service was started and nothing outside was called."));
             }
             Err(problems) => {
@@ -180,13 +266,24 @@ impl ProfileStore {
                 results.push(Finding::new("start", is, first(problems).message));
             }
         }
-        Ok((backup, results))
+        Ok((backup, results, key))
     }
 
     /// Try a backup out and remember what came of it.
     pub fn rehearse_restore(&self, from: &Path) -> Result<Value> {
         let _lock = self.lock_profile().map_err(Error::internal)?;
-        let (backup, results) = self.try_out(from)?;
+        // looked at first, so that a file changed while it is read does not count
+        let place = from
+            .canonicalize()
+            .map_err(|e| file_error("read", from, e))?;
+        let was = seen(&place).map_err(|e| file_error("read", from, e))?;
+        let (backup, results, key) = self.try_out(from)?;
+        let ground = Ground {
+            sha256: backup.sha256.clone(),
+            place,
+            seen: was,
+            key,
+        };
         let status = outcome(&results);
         let r = Rehearsal {
             at: now(),
@@ -197,6 +294,7 @@ impl ProfileStore {
             passed: status == "verified",
             results,
         };
+        self.ledger.keep_ground(&ground).map_err(Error::internal)?;
         self.ledger.keep_rehearsal(&r).map_err(Error::internal)?;
         let mut v = json!(r);
         v["format"] = json!(1);
@@ -208,7 +306,7 @@ impl ProfileStore {
     /// something in it is missing or does not fit, never when the file itself is damaged.
     pub fn restore_from(&self, from: &Path, yes: bool, incomplete: bool) -> Result<Value> {
         let _lock = self.lock_profile().map_err(Error::internal)?;
-        let (backup, results) = self.try_out(from)?;
+        let (backup, results, _) = self.try_out(from)?;
         let failed: Vec<&str> = results
             .iter()
             .filter(|f| f.is != Proof::Proved)
@@ -229,39 +327,59 @@ impl ProfileStore {
             return Ok(said);
         }
         let db = Core::database(&self.chosen()?).map_err(first)?;
-        import_verified(&*db, &mut open(from)?, &backup)?;
-        said["identical"] = json!(true);
+        // a database may write a number in another way than the one the backup came from; the values are the same
+        said["identical"] = json!(import_verified(&*db, &mut open(from)?, &backup)?.identical);
         said["restored"] = json!(backup);
         Ok(said)
     }
 
-    /// The last rehearsal, and whether it still says something: it passed, with this program, using the most recent local backup, itself no older than `within` days.
-    pub(crate) fn rehearsal(&self, within: Option<u32>) -> (Option<Rehearsal>, bool) {
+    /// The last rehearsal, and why it proves nothing for a change made now, if so. It has to have passed, with this program and
+    /// configuration, on the last backup made here, itself no older than `within` days, and what it read has to be there still.
+    pub(crate) fn rehearsal(&self, within: Option<u32>) -> (Option<Rehearsal>, Option<Lacking>) {
         let r = self.ledger.rehearsal().ok().flatten();
-        let good = r.as_ref().is_some_and(|r| {
-            r.passed
-                && r.outcome == "verified"
-                && outcome(&r.results) == "verified"
-                && !r.profile.is_empty()
-                && self
-                    .ledger
-                    .digest_of(
-                        &std::fs::read_to_string(&self.path).unwrap_or_default(),
-                        false,
-                    )
-                    .ok()
-                    .as_ref()
-                    == Some(&r.profile)
-                && self
-                    .ledger
-                    .backup_source()
-                    .ok()
-                    .flatten()
-                    .is_some_and(|(sha, profile)| sha == r.backup.sha256 && profile == r.profile)
-                && r.program == self.program_now()
-                && fresh(r.backup.taken_at, r.at, now(), within)
-        });
-        (r, good)
+        let lacking = match &r {
+            None => Some(Lacking::NotTried),
+            Some(r) => self.lacking(r, within),
+        };
+        (r, lacking)
+    }
+    fn lacking(&self, r: &Rehearsal, within: Option<u32>) -> Option<Lacking> {
+        match outcome(&r.results) {
+            "failed" => return Some(Lacking::Failed),
+            "verified" if r.passed && r.outcome == "verified" => {}
+            _ => return Some(Lacking::Incomplete),
+        }
+        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        if r.profile.is_empty()
+            || self.ledger.digest_of(&text, false).ok().as_ref() != Some(&r.profile)
+        {
+            return Some(Lacking::AnotherConfiguration);
+        }
+        if r.program != self.program_now() {
+            return Some(Lacking::AnotherProgram);
+        }
+        let source = match self.ledger.backup_source() {
+            Ok(Some(s)) if s.sha256 == r.backup.sha256 && s.profile == r.profile => s,
+            _ => return Some(Lacking::AnotherBackup),
+        };
+        match self.ledger.dataset() {
+            // an instance that never ran under this program has not said which database it runs on
+            Ok(None) => {}
+            Ok(running) if running == source.dataset => {}
+            _ => return Some(Lacking::AnotherDatabase),
+        }
+        if !fresh(r.backup.taken_at, r.at, now(), within) {
+            return Some(Lacking::TooOld);
+        }
+        let ground = match self.ledger.ground() {
+            Ok(Some(g)) if g.sha256 == r.backup.sha256 => g,
+            _ => return Some(Lacking::NotAvailable),
+        };
+        if seen(&ground.place).ok() != Some(ground.seen) {
+            return Some(Lacking::NotAvailable);
+        }
+        let opens = |mark: &String| self.chosen().is_ok_and(|d| Core::opens(&d, mark));
+        (!ground.key.as_ref().is_none_or(opens)).then_some(Lacking::KeyNotAvailable)
     }
 }
 

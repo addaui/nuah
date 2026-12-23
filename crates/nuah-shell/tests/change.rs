@@ -773,3 +773,85 @@ fn returning_to_the_same_profile_does_not_revive_an_approval() {
     }
     assert_eq!(reason(s.apply_plan(id(&old), &who)), "change.stale");
 }
+
+/// Change the kept plan by hand, as time would.
+fn kept(s: &ProfileStore, plan: &Value, f: impl FnOnce(&mut Value)) {
+    let mut p = s.path.clone().into_os_string();
+    p.push(".history");
+    let file = files(&PathBuf::from(p))
+        .into_iter()
+        .map(|f| f.0)
+        .find(|p| p.to_string_lossy().contains(id(plan)))
+        .unwrap();
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    f(&mut v);
+    std::fs::write(&file, v.to_string()).unwrap();
+}
+
+#[test]
+fn an_approval_and_a_plan_run_out_and_a_clock_set_back_does_not_renew_them() {
+    let d = dir("late");
+    let s = store(&d, V1);
+    let who = person("ana");
+    let plan = s.propose(&size(&s, 2), &who).unwrap();
+    const MIN: i64 = 60_000;
+    for shift in [-16 * MIN, 5 * MIN] {
+        s.approve_plan(id(&plan), &who).unwrap();
+        kept(&s, &plan, |p| {
+            p["approved"]["at"] = json!(p["approved"]["at"].as_i64().unwrap() + shift)
+        });
+        assert_eq!(
+            reason(s.apply_plan(id(&plan), &who)),
+            "change.needs_approval"
+        );
+    }
+    s.approve_plan(id(&plan), &who).unwrap();
+    kept(&s, &plan, |p| {
+        p["at"] = json!(p["at"].as_i64().unwrap() - 25 * 60 * MIN)
+    });
+    assert_eq!(reason(s.apply_plan(id(&plan), &who)), "change.unknown_plan");
+    assert_eq!(size_now(&s), 1);
+}
+
+#[test]
+fn a_file_edited_by_hand_or_a_start_makes_an_approval_worthless() {
+    let d = dir("edited");
+    let s = store(&d, V1);
+    let who = person("ana");
+    let plan = s.propose(&size(&s, 2), &who).unwrap();
+    s.approve_plan(id(&plan), &who).unwrap();
+    let mut p = s.stored().unwrap().unwrap();
+    p.settings.get_mut("@t/notes").unwrap()["size"] = json!(9);
+    write_profile(&s.path, &p).unwrap();
+    assert_eq!(reason(s.apply_plan(id(&plan), &who)), "change.stale");
+    assert_eq!(size_now(&s), 9);
+    let plan = s.propose(&size(&s, 2), &who).unwrap();
+    s.approve_plan(id(&plan), &who).unwrap();
+    start(&s);
+    assert_eq!(reason(s.apply_plan(id(&plan), &who)), "change.stale");
+}
+
+#[test]
+fn many_approvals_and_applies_at_once_make_one_change() {
+    let d = dir("many");
+    let s = store(&d, V1);
+    let plan = s.propose(&size(&s, 2), &person("ana")).unwrap();
+    let rival = s.propose(&size(&s, 3), &person("ana")).unwrap();
+    let applied: usize = std::thread::scope(|t| {
+        let tries: Vec<_> = (0..8)
+            .map(|n| {
+                let (s, plan) = (&s, if n % 2 == 0 { &plan } else { &rival });
+                t.spawn(move || {
+                    let who = person(&format!("p{n}"));
+                    let _ = s.approve_plan(id(plan), &who);
+                    s.apply_plan(id(plan), &who).is_ok()
+                })
+            })
+            .collect();
+        tries.into_iter().map(|t| t.join().unwrap() as usize).sum()
+    });
+    assert_eq!(applied, 1);
+    let h = s.history_now(&json!({})).unwrap();
+    let n = h["revisions"].as_array().unwrap().iter();
+    assert_eq!(n.filter(|r| r["source"] == "plan").count(), 1, "{h}");
+}

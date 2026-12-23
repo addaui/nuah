@@ -62,6 +62,13 @@ impl Identity {
     }
 }
 
+/// Whose rights are asked about: somebody who is not here, by the account they have now, or the one who is calling.
+#[derive(Debug, Clone, Copy)]
+pub enum Whose<'a> {
+    Subject(&'a str),
+    Caller(&'a Identity),
+}
+
 /// How the Role of a plugin calling as itself starts (`plugin:<id>`, see `Outbound::call_as_self`). Reserved: no account holds one.
 pub const PLUGIN_ROLE: &str = "plugin:";
 

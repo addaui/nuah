@@ -12,7 +12,7 @@ use nuah_kernel::setup::{catalog_info, profile_from_json, restore_profile};
 use nuah_kernel::{
     compare_profiles, disablement_impact, go_back, resolve_inert, Approval, Category, ChangePolicy,
     Core, Error, Identity, Installed, Lock, LockedProgram, Origin, Problem, Profile, Result,
-    ShellServices,
+    ShellServices, Whose,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -488,13 +488,14 @@ impl ProfileStore {
         // another version of the program may bring stored data up to date; what is planned to get out of trouble waits for no rehearsal
         let at_risk = impact.puts_data_at_risk() || matches!(change, Change::AcceptRelease);
         let window = self.backup_window(&before);
-        let (rehearsal, proved) = self.rehearsal(window);
-        if let (Some(days), true, false, None) = (window, at_risk, proved, recovered_from) {
+        let (rehearsal, lacking) = self.rehearsal(window);
+        if let (Some(days), true, Some(lacking), None) = (window, at_risk, lacking, recovered_from)
+        {
             problems.push(Problem {
                 code: "restore_not_proved".into(),
                 plugins: vec![],
-                message: format!("This change puts stored data at risk. Use `backup` and `rehearse` on this instance with its current profile and program. The latest backup must pass every check. Maximum backup age in days: {days}."),
-                details: Value::Null,
+                message: format!("This change puts stored data at risk. {} Use `backup` and `rehearse` on this instance with its current profile and program. The latest backup must pass every check. Maximum backup age in days: {days}.", lacking.why()),
+                details: json!({"evidence": lacking}),
             });
         }
         // the same change to the same base has the same name, whoever asks and from wherever
@@ -530,7 +531,7 @@ impl ProfileStore {
                 restore: (at_risk && window.is_some() && recovered_from.is_none()).then(||digest(&rehearsal)),
                 simulation:(policy.simulated_with.is_some() && recovered_from.is_none()).then(||digest(&simulation)),
             }),
-            rehearsal: rehearsal.map_or(Value::Null, |r| json!({"at": r.at, "taken_at": r.backup.taken_at, "outcome":r.outcome,"passed": r.passed, "still_holds": proved, "results": r.results})),
+            rehearsal: rehearsal.map_or(Value::Null, |r| crate::restore::shown(&r, lacking)),
             simulation: simulation.map_or(Value::Null, |s| json!({"at": s.at, "passed": s.passed, "cases": s.cases, "scenarios": s.report["scenarios"]})),
             candidate,
             lock,
@@ -624,9 +625,9 @@ impl ProfileStore {
                 .map(|p| p.changes.clone())
                 .unwrap_or_default();
             if let Some(expected) = &required.restore {
-                let (r, valid) =
+                let (r, lacking) =
                     self.rehearsal(now_is.profile.as_ref().and_then(|p| self.backup_window(p)));
-                if !valid || digest(&r) != *expected {
+                if lacking.is_some() || digest(&r) != *expected {
                     return Err(stale());
                 }
             }
@@ -667,7 +668,11 @@ impl ProfileStore {
         Ok(())
     }
 
+    /// Somebody with access to the machine agrees, or whoever the caller itself vouches for.
     pub fn approve_plan(&self, id: &str, who: &Actor) -> Result<Value> {
+        self.approve_under(id, who, None)
+    }
+    fn approve_under(&self, id: &str, who: &Actor, under: Option<String>) -> Result<Value> {
         let _lock = self.lock_profile().map_err(Error::internal)?;
         let (mut plan, now_is) = self.open_plan(id)?;
         Self::may_approve(&plan, who, &now_is.profile.unwrap_or_default().changes)?;
@@ -677,12 +682,48 @@ impl ProfileStore {
         plan.approved = Some(Approved {
             by: who.clone(),
             at: now(),
+            under,
         });
         self.ledger.keep_plan(id, &plan).map_err(Error::internal)?;
         Ok(plan.view())
     }
 
+    /// Could whoever approved do so now? Rights taken away since take the approval with them, also when that cannot be found out.
+    fn still_approves(
+        &self,
+        a: &Approved,
+        before: &Profile,
+        caller: Option<&Identity>,
+    ) -> Result<()> {
+        let Some(permission) = &a.under else {
+            return Ok(());
+        };
+        let whose = match caller {
+            Some(c) if c.subject == a.by.subject => Whose::Caller(c),
+            _ => Whose::Subject(&a.by.subject),
+        };
+        let running = self
+            .observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, c)| c.clone());
+        let may = match running {
+            Some(core) => core.may_still(whose, permission),
+            None => Core::may_still_in(&self.dist(before.clone()), whose, permission),
+        };
+        let why = match may {
+            Ok(true) => return Ok(()),
+            Ok(false) => "Whoever approved this plan may no longer approve changes. Somebody else has to approve it.",
+            Err(_) => "Whether the one who approved this plan may still do so cannot be found out here. Approve it again at the machine.",
+        };
+        Err(refused("change.needs_approval", why))
+    }
+
     pub fn apply_plan(&self, id: &str, who: &Actor) -> Result<Value> {
+        self.apply_as(id, who, None)
+    }
+    fn apply_as(&self, id: &str, who: &Actor, caller: Option<&Identity>) -> Result<Value> {
         let _lock = self.lock_profile().map_err(Error::internal)?;
         let (plan, now_is) = self.open_plan(id)?;
         let Some(approved) = plan.approved.clone() else {
@@ -702,6 +743,7 @@ impl ProfileStore {
         }
         let before = now_is.profile.clone().unwrap_or_default();
         Self::may_approve(&plan, &approved.by, &before.changes)?;
+        self.still_approves(&approved, &before, caller)?;
         if plan
             .first_account
             .as_ref()
@@ -870,6 +912,10 @@ impl ProfileStore {
     pub fn ready(&self, s: &Started, core: &Core) -> std::result::Result<(), String> {
         *self.observed.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((s.generation, core.clone()));
+        // an instance without a database has none to name
+        if let Ok(id) = core.dataset() {
+            self.ledger.keep_dataset(&id)?;
+        }
         self.note(s, "ready", vec![], Some(core.contract_hash().into()))?;
         self.ledger.keep_last_good(&LastGood {
             revision: s.revision,
@@ -1094,7 +1140,10 @@ impl ProfileStore {
             "plans": self.ledger.plans().iter().filter_map(|id| self.ledger.plan::<Plan>(id).ok().flatten()).map(|p| json!({"plan": p.plan, "change": p.change, "initiator": p.initiator, "at": p.at, "approved": p.approved, "out_of_date": p.base.moved(&now_is.base)})).collect::<Vec<_>>(),
             "last_good": self.last_good_revision(),
             "recovery": profile.changes,
-            "rehearsal": self.rehearsal(profile.changes.rehearsed_within_days).0.map(|r| json!({"at": r.at, "taken_at": r.backup.taken_at, "outcome":r.outcome,"passed": r.passed, "results": r.results})),
+            "rehearsal": match self.rehearsal(self.backup_window(&profile)) {
+                (Some(r), lacking) => crate::restore::shown(&r, lacking),
+                _ => Value::Null,
+            },
         }))
     }
 
@@ -1219,11 +1268,11 @@ impl ShellServices for ProfileStore {
         let _lock = self.lock_profile().map_err(Error::internal)?;
         Ok(self.open_plan(plan)?.0.view())
     }
-    fn approve(&self, plan: &str, who: &Identity) -> Result<Value> {
-        self.approve_plan(plan, &who.into())
+    fn approve(&self, plan: &str, who: &Identity, permission: &str) -> Result<Value> {
+        self.approve_under(plan, &who.into(), Some(permission.into()))
     }
     fn apply(&self, plan: &str, who: &Identity) -> Result<Value> {
-        self.apply_plan(plan, &who.into())
+        self.apply_as(plan, &who.into(), Some(who))
     }
     fn status(&self) -> Result<Value> {
         self.status_now().map_err(Error::internal)

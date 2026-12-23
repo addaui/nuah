@@ -711,3 +711,67 @@ fn two_setups_at_once_never_make_two_first_administrators() {
     );
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn an_approval_ends_when_the_one_who_gave_it_may_no_longer_approve() {
+    let d = dir("withdrawn");
+    let path = d.join("t.json");
+    let mut p = profile(true);
+    p.changes.approval = Approval::AnotherPerson;
+    write_profile(&path, &p).unwrap();
+    let store = Arc::new(ProfileStore::new("t", catalog(), p.clone(), path.clone()));
+    let run = store.begin(&[]).unwrap();
+    let core = start(&p);
+    core.attach_shell(store.clone());
+    store.ready(&run, &core).unwrap();
+    let root = sign_in(&core, "root", "first-password").unwrap();
+    let call = |who: &Identity, op: &str, input: Value| {
+        core.call_as(who, op, input, None).map(|r| r.output)
+    };
+    let ben = call(
+        &root,
+        "auth.account.create",
+        json!({"username": "ben", "password": "second-password", "roles": ["admin"]}),
+    )
+    .unwrap()["subject"]
+        .clone();
+    let who = sign_in(&core, "ben", "second-password").unwrap();
+    let planned = || {
+        let got = call(&root, "console.profile.get", json!({})).unwrap();
+        let mut draft = got["profile"].clone();
+        draft["plugins"]["@nuah/auth-password"]["settings"]["session_hours"] = json!(5);
+        let plan = call(
+            &root,
+            "console.change.plan",
+            json!({"profile": draft, "base": got["base"]}),
+        )
+        .unwrap();
+        let id = json!({"plan": plan["plan"]});
+        call(&who, "console.change.approve", id.clone()).unwrap();
+        id
+    };
+    let before = std::fs::read_to_string(&path).unwrap();
+    let id = planned();
+    let operator = nuah_shell::ledger::Actor::operator();
+    for (change, back) in [
+        (json!({"roles": ["member"]}), json!({"roles": ["admin"]})),
+        (json!({"disabled": true}), json!({"disabled": false})),
+    ] {
+        let update = |mut v: Value| {
+            v["subject"] = ben.clone();
+            call(&root, "auth.account.update", v).unwrap();
+        };
+        update(change);
+        // whoever applies it, from the Console or at the machine
+        let e = call(&root, "console.change.apply", id.clone()).unwrap_err();
+        assert_eq!(e.reason.as_deref(), Some("console.needs_approval"), "{e:?}");
+        let e = store
+            .apply_plan(id["plan"].as_str().unwrap(), &operator)
+            .unwrap_err();
+        assert_eq!(e.reason.as_deref(), Some("change.needs_approval"), "{e:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        update(back);
+    }
+    call(&root, "console.change.apply", id).unwrap();
+    assert_ne!(std::fs::read_to_string(&path).unwrap(), before);
+}

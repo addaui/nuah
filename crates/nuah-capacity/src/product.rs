@@ -63,8 +63,12 @@ pub fn people(token: &str) -> BTreeMap<String, Person> {
     BTreeMap::from([("ann".into(), p)])
 }
 
-/// `db`: where SQLite writes, or nothing to keep the data in memory. `port`: also serve the Link there.
-pub fn distribution(db: Option<&Path>, token: &str, port: Option<u16>) -> Distribution {
+/// `db`: where SQLite writes, or nothing to keep the data in memory. `on`: also serve the Link on that socket.
+pub fn distribution(
+    db: Option<&Path>,
+    token: &str,
+    on: Option<std::net::TcpListener>,
+) -> Distribution {
     let mut list: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(PolicyRoles),
         Arc::new(StdClock),
@@ -84,9 +88,9 @@ pub fn distribution(db: Option<&Path>, token: &str, port: Option<u16>) -> Distri
         }
         None => list.push(Arc::new(AdapterMemory)),
     }
-    if let Some(port) = port {
-        list.push(Arc::new(nuah_http::Http::new()));
-        set("@nuah/http", json!({"listen": format!("127.0.0.1:{port}")}));
+    if let Some(l) = on {
+        list.push(Arc::new(nuah_http::Http::new().on(l)));
+        set("@nuah/http", json!({"listen": "127.0.0.1:0"}));
         p.grants.insert("@nuah/http".into(), vec!["serve".into()]);
     }
     p.grants

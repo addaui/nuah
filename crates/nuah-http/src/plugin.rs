@@ -15,6 +15,7 @@ use std::time::Duration;
 #[derive(Default)]
 pub struct Http {
     routes: Vec<RouteFn>,
+    listener: std::sync::Mutex<Option<std::net::TcpListener>>,
 }
 
 impl Http {
@@ -24,6 +25,12 @@ impl Http {
     /// Add routes of the product's own (file downloads, say). They sit behind the same guard as the Link.
     pub fn with_routes(mut self, f: impl Fn(Core) -> Router + Send + Sync + 'static) -> Self {
         self.routes.push(Arc::new(f));
+        self
+    }
+    /// Serve on a socket that is open already, from a service manager or a test: nobody else can take the address in between. It is used
+    /// for the first start; a later one opens `listen` as usual.
+    pub fn on(self, listener: std::net::TcpListener) -> Self {
+        *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener);
         self
     }
 }
@@ -68,6 +75,7 @@ impl Plugin for Http {
     fn serve(&self, ctx: ServiceContext) -> Result<Option<Box<dyn Service>>> {
         let cfg = Config::from_settings(&ctx.settings).map_err(Error::internal)?;
         let routes = self.routes.clone();
+        let held = (self.listener.lock().unwrap_or_else(|e| e.into_inner())).take();
         let core = ctx.core;
         let log = core.clone();
         let (ready_tx, ready_rx) =
@@ -86,7 +94,11 @@ impl Plugin for Http {
                     Err(e) => return drop(ready_tx.send(Err(format!("cannot start the runtime: {e}")))),
                 };
                 rt.block_on(async move {
-                    let listener = match tokio::net::TcpListener::bind(&cfg.listen).await {
+                    let opened = match held {
+                        Some(l) => l.set_nonblocking(true).and_then(|_| tokio::net::TcpListener::from_std(l)),
+                        None => tokio::net::TcpListener::bind(&cfg.listen).await,
+                    };
+                    let listener = match opened {
                         Ok(l) => l,
                         Err(e) => return drop(ready_tx.send(Err(format!("cannot listen on {}: {e}", cfg.listen)))),
                     };

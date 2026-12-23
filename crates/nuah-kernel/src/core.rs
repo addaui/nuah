@@ -55,6 +55,42 @@ pub struct Core {
     pub(crate) service: Option<Arc<str>>,
 }
 
+fn may_still(
+    db: &dyn Db,
+    auth: &dyn Auth,
+    policy: &dyn Policy,
+    table: &crate::ports::PermissionTable,
+    who: Whose,
+    permission: &str,
+) -> Result<bool> {
+    let mut found = None;
+    match who {
+        Whose::Caller(who) => found = Some(who.clone()),
+        Whose::Subject(subject) => db.read(&mut |r| {
+            found = auth.person(r, subject)?;
+            Ok(())
+        })?,
+    }
+    Ok(found
+        .map(Identity::without_plugin_roles)
+        .is_some_and(|w| policy.allows(&w, permission, None, table)))
+}
+
+/// What is sealed to recognise a key again.
+const MARK: &str = "nuah:rehearsal";
+fn no_adapter(port: &str, message: String) -> Vec<Problem> {
+    vec![Problem {
+        code: match port {
+            "db" => "no_database",
+            _ => "no_adapter",
+        }
+        .into(),
+        plugins: vec![],
+        message,
+        details: Default::default(),
+    }]
+}
+
 impl Core {
     /// Run the Resolver alone: no Adapter is opened, no data is touched.
     pub fn check(dist: &Distribution) -> Vec<Problem> {
@@ -120,31 +156,88 @@ impl Core {
         crate::rehearsal::secrets(&self.inner)
     }
 
+    pub fn has_stored_secrets(&self) -> Result<bool> {
+        let mut any = false;
+        self.inner.db.read(&mut |r| {
+            any = r
+                .scan(crate::plugin::SECRETS, "", 1)?
+                .iter()
+                .any(|d| d.collection == crate::plugin::SECRETS);
+            Ok(())
+        })?;
+        Ok(any)
+    }
+    /// The name of this instance's database, given to it now when it has none (ADMIN-04).
+    pub fn dataset(&self) -> Result<String> {
+        let i = &self.inner;
+        crate::rehearsal::name_dataset(&*i.db, &i.generation, i.clock.now())
+    }
+    /// May this person still use a permission, by the account and the Roles they have now?
+    pub fn may_still(&self, who: Whose, permission: &str) -> Result<bool> {
+        let i = &self.inner;
+        may_still(&*i.db, &*i.auth, &*i.policy, &i.plan.table, who, permission)
+    }
+    /// The same of an instance that does not run here: its database is read, and nothing is started or written.
+    pub fn may_still_in(dist: &Distribution, who: Whose, permission: &str) -> Result<bool> {
+        let port = |name| {
+            Core::adapter(dist, name).map_err(|p| {
+                Error::internal(
+                    p.into_iter()
+                        .map(|p| p.message)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
+            })
+        };
+        let table = resolve(dist).1.table;
+        match (port("db")?, port("auth")?, port("policy")?) {
+            (PortImpl::Db(db), PortImpl::Auth(auth), PortImpl::Policy(policy)) => {
+                may_still(&*db, &*auth, &*policy, &table, who, permission)
+            }
+            _ => Err(Error::internal(
+                "an adapter gives something else than its port",
+            )),
+        }
+    }
+    /// Something sealed with the key this instance has now; `None` without a key. [`Core::opens`] says later whether that key is there.
+    pub fn sealed_mark(&self) -> Result<Option<String>> {
+        match self.inner.plan.ports.contains_key("secrets") {
+            true => self.inner.vault.seal(MARK, MARK).map(Some),
+            false => Ok(None),
+        }
+    }
+    /// Does the key these choices name open what [`Core::sealed_mark`] gave? No Core is started and no key is made.
+    pub fn opens(dist: &Distribution, sealed: &str) -> bool {
+        matches!(Core::adapter(dist, "secrets"), Ok(PortImpl::Secrets(s)) if s.open(MARK, sealed).is_ok_and(|v| v == MARK))
+    }
+
     /// The instance's database as it is, with nothing brought up to date or written: for the Host, to back it up or to fill it.
     pub fn database(dist: &Distribution) -> std::result::Result<Arc<dyn Db>, Vec<Problem>> {
+        match Core::adapter(dist, "db")? {
+            PortImpl::Db(db) => Ok(db),
+            _ => Err(no_adapter("db", "what fills it gives no database".into())),
+        }
+    }
+    /// What the chosen Adapter gives for one Port, by itself.
+    fn adapter(dist: &Distribution, port: &str) -> std::result::Result<PortImpl, Vec<Problem>> {
         let (problems, plan) = resolve(dist);
         if !problems.is_empty() {
             return Err(problems);
         }
-        let none = |message: String| {
-            vec![Problem {
-                code: "no_database".into(),
-                plugins: vec![],
-                message,
-                details: Default::default(),
-            }]
-        };
-        let Some(adapter) = plan.ports.get("db") else {
-            return Err(none("this instance has no database".into()));
+        let Some(adapter) = plan.ports.get(port) else {
+            return Err(no_adapter(port, format!("this instance has no {port}")));
         };
         let settings = plan.settings.get(adapter).cloned();
         match plan.active[adapter]
             .plugin
             .fill(&settings.unwrap_or_else(|| json!({})))
         {
-            Ok(Some(PortImpl::Db(db))) => Ok(db),
-            Ok(_) => Err(none(format!("{adapter} gives no database"))),
-            Err(e) => Err(none(format!("{adapter} could not open: {}", e.message))),
+            Ok(Some(it)) => Ok(it),
+            Ok(None) => Err(no_adapter(port, format!("{adapter} fills no {port}"))),
+            Err(e) => Err(no_adapter(
+                port,
+                format!("{adapter} could not open: {}", e.message),
+            )),
         }
     }
 

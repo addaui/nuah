@@ -13,22 +13,13 @@ use std::time::{Duration, Instant};
 fn packages() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packages")
 }
-/// Whether this computer can isolate anything and has what the guests are written in. Not being able to is never a pass: it is said,
-/// and with `NUAH_REQUIRE_ISOLATION` set it fails.
-fn able() -> bool {
-    let why = Boundary::check().err().or_else(|| {
-        let r = Runtimes::installed();
-        ["node", "python"]
-            .iter()
-            .find(|n| r.get(n).is_none())
-            .map(|n| format!("{n} is not installed"))
-    });
-    if let Some(why) = why {
-        assert!(std::env::var("NUAH_REQUIRE_ISOLATION").is_err(), "{why}");
-        eprintln!("NOT TESTED: {why}");
-        return false;
+/// These tests need isolation and the languages of the guests. Without them they fail and say why: not being able to try is no pass.
+fn need() {
+    Boundary::check().expect("plugins cannot be isolated here; is bubblewrap installed?");
+    let r = Runtimes::installed();
+    for n in ["node", "python"] {
+        assert!(r.get(n).is_some(), "{n} is not installed");
     }
-    true
 }
 fn open(name: &str) -> Arc<dyn Plugin> {
     Arc::new(Guest::open(&packages().join(name), &Runtimes::installed()).unwrap())
@@ -68,9 +59,7 @@ fn ask(core: &Core, who: &str, op: &str, input: Value) -> Result<Value> {
 
 #[test]
 fn guests_in_two_languages_work_with_data_events_and_each_other() {
-    if !able() {
-        return;
-    }
+    need();
     let core = Core::start(&dist(&["shelf", "greeter"], &[SHELF, GREETER])).unwrap();
     let book = ask(
         &core,
@@ -107,9 +96,7 @@ fn guests_in_two_languages_work_with_data_events_and_each_other() {
 
 #[test]
 fn what_a_guest_wrote_is_gone_when_it_fails() {
-    if !able() {
-        return;
-    }
+    need();
     let core = Core::start(&dist(&["shelf"], &[SHELF])).unwrap();
     let e = ask(
         &core,
@@ -130,9 +117,7 @@ fn what_a_guest_wrote_is_gone_when_it_fails() {
 
 #[test]
 fn a_guest_has_only_the_rights_it_was_granted() {
-    if !able() {
-        return;
-    }
+    need();
     // without the grant the instance does not start, exactly as for a plugin in the program
     let problems = Core::start(&dist(&["shelf", "greeter"], &[SHELF]))
         .err()
@@ -151,9 +136,7 @@ fn a_guest_has_only_the_rights_it_was_granted() {
 
 #[test]
 fn a_guest_cannot_leave_its_room() {
-    if !able() {
-        return;
-    }
+    need();
     let core = Core::start(&dist(&["shelf", "rude"], &[SHELF])).unwrap();
     let seen = ask(&core, "ada", "rude.look_around", json!({})).unwrap();
     for k in ["home", "etc", "own_files", "internet", "computer"] {
@@ -186,9 +169,7 @@ fn a_guest_cannot_leave_its_room() {
 
 #[test]
 fn a_guest_that_misbehaves_is_stopped_and_the_next_call_works() {
-    if !able() {
-        return;
-    }
+    need();
     let core = Core::start(&dist(&["shelf", "rude"], &[SHELF])).unwrap();
     for op in [
         "rude.spin",
@@ -220,9 +201,7 @@ fn a_guest_that_misbehaves_is_stopped_and_the_next_call_works() {
 
 #[test]
 fn a_guest_cannot_speak_for_the_kernel() {
-    if !able() {
-        return;
-    }
+    need();
     let core = Core::start(&dist(&["shelf", "rude"], &[SHELF])).unwrap();
     for op in ["rude.lie", "rude.forge"] {
         let e = ask(&core, "ada", op, json!({})).unwrap_err();
@@ -232,9 +211,7 @@ fn a_guest_cannot_speak_for_the_kernel() {
 
 #[test]
 fn a_guest_that_calls_itself_comes_to_an_end() {
-    if !able() {
-        return;
-    }
+    need();
     let mut d = dist(&["shelf", "rude"], &[SHELF]);
     d.profile.limits.transaction.ms = Some(20_000);
     let core = Core::start(&d).unwrap();
@@ -244,9 +221,7 @@ fn a_guest_that_calls_itself_comes_to_an_end() {
 
 #[test]
 fn processes_end_with_the_core() {
-    if !able() {
-        return;
-    }
+    need();
     let guest = Arc::new(Guest::open(&packages().join("shelf"), &Runtimes::installed()).unwrap());
     let mut d = dist(&[], &[SHELF]);
     d.profile.enabled.push("@proof/shelf".into());
@@ -260,9 +235,7 @@ fn processes_end_with_the_core() {
 
 #[test]
 fn a_process_outlives_the_thread_that_asked_for_it() {
-    if !able() {
-        return;
-    }
+    need();
     let guest = Arc::new(Guest::open(&packages().join("shelf"), &Runtimes::installed()).unwrap());
     let mut d = dist(&[], &[SHELF]);
     d.profile.enabled.push("@proof/shelf".into());
@@ -332,9 +305,7 @@ fn the_declaration_is_tied_to_the_files() {
 
 #[test]
 fn files_changed_after_they_were_read_do_not_run() {
-    if !able() {
-        return;
-    }
+    need();
     let dir = copy("shelf", "changed", |_, _| {});
     let mut d = dist(&[], &[SHELF]);
     d.catalog
@@ -353,9 +324,7 @@ fn files_changed_after_they_were_read_do_not_run() {
 
 #[test]
 fn a_guest_must_bring_every_handler_it_declares() {
-    if !able() {
-        return;
-    }
+    need();
     let dir = copy("shelf", "handlers", |_, _| {});
     std::fs::write(dir.join("main.mjs"), "export const operations = {};").unwrap();
     let mut d = dist(&[], &[SHELF]);

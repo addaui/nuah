@@ -145,7 +145,11 @@ impl Plugin for Console {
         });
         b.outbound("console.change.approve", |cx, i| {
             let plan = shell(cx)?
-                .approve(i["plan"].as_str().unwrap_or(""), cx.who())
+                .approve(
+                    i["plan"].as_str().unwrap_or(""),
+                    cx.who(),
+                    "console.approve",
+                )
                 .map_err(ours)?;
             log(cx, "console.approved", &plan);
             Ok(plan)

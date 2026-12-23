@@ -120,12 +120,13 @@ impl nuah_shell::Product for Small {
     }
 }
 
+/// A port for a program that is started more than once and must find it again. It lies below the ports a system hands out by itself, so
+/// no other test is given it in between.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    let first = 20_000 + (std::process::id() % 10_000) as u16;
+    (first..first + 100)
+        .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .expect("a free port")
 }
 fn answers(port: u16) -> bool {
     use std::io::{Read, Write};

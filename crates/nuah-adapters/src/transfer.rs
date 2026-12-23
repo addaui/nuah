@@ -30,6 +30,9 @@ pub struct Backup {
     /// When it was written, in milliseconds since 1970; 0 when the file does not say.
     #[serde(default)]
     pub taken_at: u64,
+    /// The number of the last change it holds the outcome of. What came later is not in it.
+    #[serde(default)]
+    pub up_to: u64,
     pub docs: u64,
     pub changes: u64,
     /// Documents by collection, those deleted included.
@@ -47,6 +50,15 @@ fn bad(why: &str) -> Error {
 const PAGE: usize = 500;
 
 /// Writes lines and keeps the digest of them.
+/// What [`import_verified`] put into the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restored {
+    pub docs: u64,
+    pub changes: u64,
+    /// It is byte for byte what the file holds. If not, the values are the same and only some numbers are written in another way.
+    pub identical: bool,
+}
+
 struct Out<'a> {
     to: &'a mut dyn Write,
     hash: Sha256,
@@ -96,39 +108,54 @@ fn write_all(db: &dyn Db, out: &mut dyn Write, taken_at: u64) -> Result<Backup> 
     Ok(b)
 }
 
-fn snapshot(r: &dyn DbRead, out: &mut dyn Write, taken_at: u64) -> Result<Backup> {
-    let mut b = Backup {
-        taken_at,
-        ..Default::default()
-    };
-    let mut out = Out {
-        to: out,
-        hash: Sha256::new(),
-    };
-    out.line(
-        &json!({"nuah_export": 2, "latest_change": r.latest_change()?, "taken_at": b.taken_at}),
-    )?;
+/// Every document and every change record, in the order an export has.
+fn each(
+    r: &dyn DbRead,
+    doc: &mut dyn FnMut(&Doc) -> Result<()>,
+    change: &mut dyn FnMut(&ChangeRecord) -> Result<()>,
+) -> Result<()> {
     let (mut c, mut i) = (String::new(), String::new());
     loop {
         let page = r.scan(&c, &i, PAGE)?;
         let Some(last) = page.last() else { break };
         (c, i) = (last.collection.clone(), last.id.clone());
-        for d in &page {
-            out.line(&json!({"doc": d}))?;
-            b.docs += 1;
-            *b.collections.entry(d.collection.clone()).or_default() += 1;
-        }
+        page.iter().try_for_each(&mut *doc)?;
     }
     let mut after = r.oldest_change()?.saturating_sub(1);
     loop {
         let page = r.changes_after(after, PAGE)?;
         let Some(last) = page.last() else { break };
         after = last.seq;
-        for rec in &page {
-            out.line(&json!({"change": rec}))?;
-            b.changes += 1;
-        }
+        page.iter().try_for_each(&mut *change)?;
     }
+    Ok(())
+}
+
+fn snapshot(r: &dyn DbRead, out: &mut dyn Write, taken_at: u64) -> Result<Backup> {
+    let mut b = Backup {
+        taken_at,
+        up_to: r.latest_change()?,
+        ..Default::default()
+    };
+    let mut out = Out {
+        to: out,
+        hash: Sha256::new(),
+    };
+    out.line(&json!({"nuah_export": 2, "latest_change": b.up_to, "taken_at": b.taken_at}))?;
+    let out = std::cell::RefCell::new(out);
+    each(
+        r,
+        &mut |d| {
+            b.docs += 1;
+            *b.collections.entry(d.collection.clone()).or_default() += 1;
+            out.borrow_mut().line(&json!({ "doc": d }))
+        },
+        &mut |rec| {
+            b.changes += 1;
+            out.borrow_mut().line(&json!({ "change": rec }))
+        },
+    )?;
+    let mut out = out.into_inner();
     b.sha256 = format!("{:x}", out.hash.clone().finalize());
     out.line(&json!({"end": {"docs": b.docs, "changes": b.changes, "collections": b.collections, "sha256": b.sha256}}))?;
     Ok(b)
@@ -183,11 +210,12 @@ fn walk(
             }
             latest = v["latest_change"].as_u64().unwrap_or(0);
             found.taken_at = v["taken_at"].as_u64().unwrap_or(0);
+            found.up_to = latest;
         } else if let (Some(e), 2) = (v.get("end"), version) {
             found.sha256 = format!("{:x}", hash.clone().finalize());
             let mut said: Backup = serde_json::from_value(e.clone())
                 .map_err(|e| bad(&format!("the end line is damaged: {e}")))?;
-            said.taken_at = found.taken_at;
+            (said.taken_at, said.up_to) = (found.taken_at, found.up_to);
             if said != found {
                 return Err(bad(
                     "the file is damaged: it does not hold what its last line says",
@@ -228,12 +256,64 @@ pub fn import(db: &dyn Db, input: &mut dyn BufRead) -> Result<Counts> {
     load(db, input, None)
 }
 
-/// Compare both the input and the staged database with the exact backup reviewed by the Host.
-pub fn import_verified(db: &dyn Db, input: &mut dyn BufRead, expected: &Backup) -> Result<Counts> {
-    load(db, input, Some(expected))
+/// Compare both the input and the staged database with the exact backup reviewed by the Host. PostgreSQL writes some numbers in another way
+/// (`1e16` as `10000000000000000`), so where the bytes differ the values are compared: the same number passes, another one does not.
+pub fn import_verified(
+    db: &dyn Db,
+    input: &mut dyn BufRead,
+    expected: &Backup,
+) -> Result<Restored> {
+    let mut identical = false;
+    let c = load(db, input, Some((expected, &mut identical)))?;
+    Ok(Restored {
+        docs: c.docs,
+        changes: c.changes,
+        identical,
+    })
 }
 
-fn load(db: &dyn Db, input: &mut dyn BufRead, expected: Option<&Backup>) -> Result<Counts> {
+/// A checksum over what the records say, however their numbers are written.
+struct Values(Sha256);
+impl Values {
+    fn add(&mut self, record: &impl Serialize) -> Result<()> {
+        let mut v = serde_json::to_value(record).map_err(|e| Error::internal(e.to_string()))?;
+        plain(&mut v);
+        self.0.update(v.to_string().as_bytes());
+        self.0.update(b"\n");
+        Ok(())
+    }
+    /// The same over everything in `r`, in the order an export has.
+    fn of(r: &dyn DbRead) -> Result<Sha256> {
+        let all = std::cell::RefCell::new(Values(Sha256::new()));
+        each(r, &mut |d| all.borrow_mut().add(d), &mut |c| {
+            all.borrow_mut().add(c)
+        })?;
+        Ok(all.into_inner().0)
+    }
+}
+/// A whole number is written as one, also when it came as `1e16` or `1.0`; zero has no sign.
+fn plain(v: &mut Value) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(plain),
+        Value::Object(o) => o.values_mut().for_each(plain),
+        Value::Number(n) if n.is_f64() => {
+            let f = n.as_f64().unwrap_or_default();
+            // both limits are powers of two, so nothing is rounded here
+            if f.fract() == 0.0 && (0.0..18446744073709551616.0).contains(&f) {
+                *v = Value::from(f as u64);
+            } else if f.fract() == 0.0 && (-9223372036854775808.0..0.0).contains(&f) {
+                *v = Value::from(f as i64);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn load(
+    db: &dyn Db,
+    input: &mut dyn BufRead,
+    mut expected: Option<(&Backup, &mut bool)>,
+) -> Result<Counts> {
     let mut counts = Counts::default();
     let mut started = false;
     db.write(&mut |w| {
@@ -246,28 +326,42 @@ fn load(db: &dyn Db, input: &mut dyn BufRead, expected: Option<&Backup>) -> Resu
                 "the database is not empty; import into a new one",
             ));
         }
+        let compared = expected.is_some();
+        let mut values = Values(Sha256::new());
         let (backup, latest) = walk(input, &mut |mut v| {
             if let Some(d) = v.get_mut("doc") {
-                w.restore(
-                    serde_json::from_value(d.take())
-                        .map_err(|e| bad(&format!("bad document: {e}")))?,
-                )?;
+                let d: Doc = serde_json::from_value(d.take())
+                    .map_err(|e| bad(&format!("bad document: {e}")))?;
+                if compared {
+                    values.add(&d)?;
+                }
+                w.restore(d)?;
                 counts.docs += 1;
             } else {
-                w.restore_change(
-                    serde_json::from_value(v["change"].take())
-                        .map_err(|e| bad(&format!("bad change record: {e}")))?,
-                )?;
+                let c: ChangeRecord = serde_json::from_value(v["change"].take())
+                    .map_err(|e| bad(&format!("bad change record: {e}")))?;
+                if compared {
+                    values.add(&c)?;
+                }
+                w.restore_change(c)?;
                 counts.changes += 1;
             }
             Ok(())
         })?;
         w.restore_latest_change(latest)?;
-        if let Some(want) = expected {
-            if backup.as_ref() != Some(want) {
+        if let Some((want, identical)) = &mut expected {
+            if backup.as_ref() != Some(*want) {
                 return Err(bad("the file differs from the reviewed backup"));
             }
-            if snapshot(w, &mut std::io::sink(), want.taken_at)? != *want {
+            let staged = snapshot(w, &mut std::io::sink(), want.taken_at)?;
+            **identical = staged == **want;
+            let same = || -> Result<bool> {
+                Ok((staged.docs, staged.changes, w.latest_change()?)
+                    == (want.docs, want.changes, latest)
+                    && staged.collections == want.collections
+                    && Values::of(w)?.finalize() == values.0.clone().finalize())
+            };
+            if !**identical && !same()? {
                 return Err(bad("the staged data differs from the verified backup"));
             }
         }

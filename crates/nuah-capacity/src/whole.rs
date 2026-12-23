@@ -42,15 +42,16 @@ impl Default for Plan {
 pub const SERVE: &str = "serve-for-load";
 /// Serve until the input closes.
 pub fn serve(args: &[String]) -> Result<(), String> {
-    let [db, port] = args else {
-        return Err("a database and a port".into());
+    let [db] = args else {
+        return Err("a database".into());
     };
     let mut token = String::new();
     std::io::stdin()
         .read_line(&mut token)
         .map_err(|e| e.to_string())?;
-    let port = port.parse().map_err(|_| "not a port")?;
-    let d = distribution(Some(Path::new(db)), token.trim(), Some(port));
+    let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = l.local_addr().map_err(|e| e.to_string())?.port();
+    let d = distribution(Some(Path::new(db)), token.trim(), Some(l));
     let core = Core::start(&d).map_err(|p| {
         p.iter()
             .map(|p| p.message.as_str())
@@ -58,7 +59,7 @@ pub fn serve(args: &[String]) -> Result<(), String> {
             .join("; ")
     })?;
     let services = core.start_services().map_err(|e| e.message)?;
-    println!("ready");
+    println!("ready {port}");
     let _ = std::io::stdin().read_to_end(&mut vec![]);
     services.stop();
     Ok(())
@@ -78,14 +79,10 @@ impl Drop for Server {
 impl Server {
     /// `Err` holds what it said when it did not start.
     fn start(program: &Path, db: &Path, token: &str) -> Result<Server, String> {
-        let free = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let port = free.local_addr().map_err(|e| e.to_string())?.port();
-        drop(free);
         let at = Instant::now();
         let mut child = Command::new(program)
             .arg(SERVE)
             .arg(db)
-            .arg(port.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -98,12 +95,13 @@ impl Server {
         if let Some(o) = child.stdout.take() {
             let _ = BufReader::new(o).read_line(&mut line);
         }
+        let port = line.trim().strip_prefix("ready ");
         let mut s = Server {
             child,
-            port,
+            port: port.and_then(|p| p.parse().ok()).unwrap_or(0),
             ready_ms: 0.0,
         };
-        if line.trim() != "ready" {
+        if s.port == 0 {
             let mut said = String::new();
             if let Some(mut e) = s.child.stderr.take() {
                 let _ = e.read_to_string(&mut said);
@@ -112,7 +110,7 @@ impl Server {
         }
         let ann = &people(token)["ann"];
         let end = at + Duration::from_secs(20);
-        while Link::new(port)
+        while Link::new(s.port)
             .call(&call(ann, "notes.allowed", &json!({})))
             .is_err()
         {

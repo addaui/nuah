@@ -38,12 +38,29 @@ impl Plugin for Echo {
     }
 }
 
+/// Sockets that are open and wait for the server that will use them.
+static HELD: std::sync::Mutex<Vec<std::net::TcpListener>> = std::sync::Mutex::new(vec![]);
+/// A port that stays ours: its socket is kept open until [`serving`] hands it to the server.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    HELD.lock().unwrap().push(l);
+    port
+}
+fn serving(port: u16) -> Http {
+    let mut held = HELD.lock().unwrap();
+    match held
+        .iter()
+        .position(|l| l.local_addr().unwrap().port() == port)
+    {
+        Some(n) => Http::new().on(held.swap_remove(n)),
+        None => Http::new(),
+    }
+}
+/// The port a `listen` setting names.
+fn port_of(settings: &Value) -> u16 {
+    let at = settings["listen"].as_str().unwrap();
+    at.rsplit(':').next().unwrap().parse().unwrap()
 }
 
 fn start(port: u16) -> (Core, Services) {
@@ -82,7 +99,7 @@ fn start(port: u16) -> (Core, Services) {
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
         std::sync::Arc::new(Echo),
-        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(serving(port)),
     ];
     catalog.extend(list);
     let core = Core::start(&Distribution {
@@ -329,6 +346,7 @@ fn readiness_says_whether_the_core_can_read_its_data() {
 }
 
 fn start_with_http(http: Value) -> (Core, Services) {
+    let port = port_of(&http);
     let mut p = Profile {
         name: "t".into(),
         ..Default::default()
@@ -352,7 +370,7 @@ fn start_with_http(http: Value) -> (Core, Services) {
         std::sync::Arc::new(PolicyRoles),
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
-        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(serving(port)),
     ];
     let core = Core::start(&Distribution {
         name: "t".into(),
@@ -450,7 +468,7 @@ fn a_plugin_that_publishes_a_face_is_hosted_from_the_faces_dir_under_its_id() {
         std::sync::Arc::new(PolicyRoles),
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
-        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(serving(port)),
         std::sync::Arc::new(FacePlugin("@test/my-site", "web")),
         std::sync::Arc::new(FacePlugin("@test/my-admin", "console")),
     ];
@@ -513,7 +531,7 @@ fn the_browser_may_call_only_the_sites_enabled_plugins_ask_for() {
         std::sync::Arc::new(PolicyRoles),
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
-        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(serving(port)),
         std::sync::Arc::new(ConnectPlugin(
             "@test/gifs",
             vec![
@@ -596,7 +614,7 @@ fn pictures_load_only_from_this_server_and_the_sites_enabled_plugins_declare() {
         std::sync::Arc::new(PolicyRoles),
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
-        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(serving(port)),
         std::sync::Arc::new(ImagesPlugin(
             "@test/gifs",
             vec![
@@ -688,7 +706,7 @@ fn a_page_may_frame_this_server_and_the_sites_enabled_plugins_declare_and_nothin
         std::sync::Arc::new(PolicyRoles),
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
-        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(serving(port)),
         std::sync::Arc::new(FramesPlugin(
             "@test/frames",
             vec![
@@ -804,7 +822,7 @@ fn a_route_of_a_product_keeps_the_frame_rules_it_sets_and_everything_else_is_sti
             )
         }),
     );
-    let http = Http::new().with_routes(move |_| routes.clone());
+    let http = serving(port).with_routes(move |_| routes.clone());
     let list: Vec<std::sync::Arc<dyn Plugin>> = vec![
         std::sync::Arc::new(AdapterMemory),
         std::sync::Arc::new(AuthLocal),
@@ -1099,7 +1117,7 @@ fn start_with_fonts(
         std::sync::Arc::new(PolicyRoles),
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
-        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(serving(port)),
     ];
     list.extend(extra);
     let core = Core::start(&Distribution {
@@ -1388,7 +1406,7 @@ fn start_mod(on: bool) -> (Core, Services, u16) {
         std::sync::Arc::new(PolicyRoles),
         std::sync::Arc::new(StdClock),
         std::sync::Arc::new(StdIds),
-        std::sync::Arc::new(Http::new()),
+        std::sync::Arc::new(serving(port)),
         std::sync::Arc::new(Mod),
     ];
     let core = Core::start(&Distribution {

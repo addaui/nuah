@@ -73,6 +73,9 @@ impl From<&Identity> for Actor {
 pub struct Approved {
     pub by: Actor,
     pub at: u64,
+    /// The permission that let them, when they came in through the running instance and not at the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
 }
 
 /// One set of choices that was the Profile. Restarting it makes a new generation, not a new revision.
@@ -317,15 +320,30 @@ impl Ledger {
     }
 
     // Bind the source snapshot to this installation without opening its database at rehearsal.
-    pub fn record_backup(&self, digest: &str, profile: &str) -> Result<(), String> {
-        self.make()?;
-        write_private(
-            &self.dir.join("backup-source.json"),
-            &serde_json::to_string(&(digest, profile)).map_err(|e| e.to_string())?,
-        )
+    pub fn record_backup(&self, source: &crate::restore::Source) -> Result<(), String> {
+        self.keep("backup-source.json", source)
     }
-    pub fn backup_source(&self) -> Result<Option<(String, String)>, String> {
+    pub fn backup_source(&self) -> Result<Option<crate::restore::Source>, String> {
         read(&self.dir.join("backup-source.json"))
+    }
+    /// What the last rehearsal stands on. It names a place on this machine, so it is never shown.
+    pub fn keep_ground(&self, g: &crate::restore::Ground) -> Result<(), String> {
+        self.keep("rehearsal-ground.json", g)
+    }
+    pub fn ground(&self) -> Result<Option<crate::restore::Ground>, String> {
+        read(&self.dir.join("rehearsal-ground.json"))
+    }
+    /// The name of the database that was seen running last.
+    pub fn keep_dataset(&self, id: &str) -> Result<(), String> {
+        self.keep("dataset.json", &id)
+    }
+    pub fn dataset(&self) -> Result<Option<String>, String> {
+        read(&self.dir.join("dataset.json"))
+    }
+    fn keep(&self, name: &str, it: &impl Serialize) -> Result<(), String> {
+        self.make()?;
+        let text = serde_json::to_string(it).map_err(|e| e.to_string())?;
+        write_private(&self.dir.join(name), &text)
     }
 
     pub fn rehearsal(&self) -> Result<Option<crate::restore::Rehearsal>, String> {

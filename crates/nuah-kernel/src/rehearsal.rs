@@ -49,6 +49,40 @@ fn listed(names: &BTreeSet<String>) -> String {
     names.iter().cloned().collect::<Vec<_>>().join(", ")
 }
 
+const DATASET: &str = "dataset";
+
+/// The name this database was given, `None` before a Host gave it one. A database put back from a backup has the name of the one that was
+/// backed up; another database in the same place has another name.
+pub fn dataset(db: &dyn Db) -> Result<Option<String>> {
+    let mut out = None;
+    db.read(&mut |r| {
+        out = r
+            .get("_meta", DATASET)?
+            .filter(|d| !d.deleted)
+            .and_then(|d| d.body["id"].as_str().map(String::from));
+        Ok(())
+    })?;
+    Ok(out)
+}
+/// Answer the name of this database, and call it `new` when it has none.
+pub(crate) fn name_dataset(db: &dyn Db, new: &str, now: i64) -> Result<String> {
+    if let Some(known) = dataset(db)? {
+        return Ok(known);
+    }
+    db.write(&mut |w| {
+        w.put(
+            "_meta",
+            DATASET,
+            "kernel",
+            serde_json::json!({ "id": new }),
+            Expect::Absent,
+            now,
+        )?;
+        Ok(())
+    })?;
+    Ok(new.into())
+}
+
 /// Look through everything stored. Reads only, and only what the database itself says: no plugin is asked.
 pub fn inspect(db: &dyn Db) -> Result<Vec<Finding>> {
     let mut out = vec![];

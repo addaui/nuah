@@ -390,3 +390,238 @@ fn a_file_database_requires_proof_by_default() {
         "{plan}"
     );
 }
+
+/// Why the last rehearsal is no proof for a change that keeps new data; `None` when it is.
+fn missing(s: &ProfileStore) -> Option<String> {
+    let v = s.preview(&extra(s), &Actor::operator()).unwrap();
+    let p = v["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["code"] == "restore_not_proved")
+        .cloned();
+    assert_eq!(v["rehearsal"]["still_holds"] == true, p.is_none(), "{v}");
+    p.map(|p| p["details"]["evidence"].as_str().unwrap().to_string())
+}
+fn extra(s: &ProfileStore) -> Change {
+    let mut p = s.stored().unwrap().unwrap();
+    p.enabled.push("@t/extra".into());
+    Change::Profile {
+        profile: Box::new(p),
+        base: Some(s.base().unwrap()),
+        first_account: None,
+    }
+}
+/// Start it as the Host does, and stop it again.
+fn run_once(s: &ProfileStore) {
+    let notes = s.check_release().unwrap();
+    let run = s.begin(&notes).unwrap();
+    let c = core(s);
+    s.ready(&run, &c).unwrap();
+    s.stopped(&run);
+}
+
+#[test]
+fn what_is_missing_is_told_apart_from_what_failed() {
+    let d = dir("why", None);
+    let s = store(&d);
+    call(&core(&s), "notes.add");
+    assert_eq!(missing(&s).as_deref(), Some("not_tried"));
+    let a = d.0.join("a.backup");
+    backup(&s, a.clone());
+    assert_eq!(missing(&s).as_deref(), Some("not_tried"));
+    assert_eq!(rehearse(&s, a.clone()).1, 0);
+    assert_eq!(missing(&s), None);
+    let b = d.0.join("b.backup");
+    backup(&s, b);
+    assert_eq!(missing(&s).as_deref(), Some("another_backup"));
+    rehearse(&s, without_pictures(&d, "a.backup"));
+    assert_eq!(missing(&s).as_deref(), Some("failed"));
+}
+
+#[test]
+fn a_backup_that_is_gone_or_changed_proves_nothing_and_its_place_is_never_told() {
+    let d = dir("gone", None);
+    let s = store(&d);
+    call(&core(&s), "notes.add");
+    let (a, away) = (d.0.join("a.backup"), d.0.join("away"));
+    backup(&s, a.clone());
+    rehearse(&s, a.clone());
+    let who = Actor::operator();
+    let plan = s.propose(&extra(&s), &who).unwrap();
+    let id = plan["plan"].as_str().unwrap();
+    s.approve_plan(id, &who).unwrap();
+    std::fs::rename(&a, &away).unwrap();
+    assert_eq!(missing(&s).as_deref(), Some("not_available"));
+    let shown = format!(
+        "{}{}",
+        s.preview(&extra(&s), &who).unwrap(),
+        s.status_now().unwrap()
+    );
+    assert!(!shown.contains("a.backup"), "{shown}");
+    assert_eq!(
+        s.apply_plan(id, &who).unwrap_err().reason.as_deref(),
+        Some("change.stale")
+    );
+    // put back as it was, it counts again; something else of the same size does not
+    std::fs::rename(&away, &a).unwrap();
+    assert_eq!(missing(&s), None);
+    let size = std::fs::metadata(&a).unwrap().len() as usize;
+    std::fs::write(&a, vec![b'x'; size]).unwrap();
+    assert_eq!(missing(&s).as_deref(), Some("not_available"));
+    assert!(s.apply_plan(id, &who).is_err());
+}
+
+#[test]
+fn a_backup_of_another_database_that_was_in_the_same_place_proves_nothing() {
+    let d = dir("swap", None);
+    let s = store(&d);
+    run_once(&s);
+    call(&core(&s), "notes.add");
+    let a = d.0.join("a.backup");
+    backup(&s, a.clone());
+    rehearse(&s, a.clone());
+    run_once(&s);
+    assert_eq!(missing(&s), None, "the same database, started again");
+    for f in ["live.db", "live.db-wal", "live.db-shm"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    run_once(&s);
+    assert_eq!(missing(&s).as_deref(), Some("another_database"));
+    // the database put back from its backup is the one that was backed up
+    for f in ["live.db", "live.db-wal", "live.db-shm"] {
+        let _ = std::fs::remove_file(d.0.join(f));
+    }
+    assert_eq!(restore(&s, a, true, false).1, 0);
+    run_once(&s);
+    assert_eq!(missing(&s), None);
+}
+
+/// Keeps a secret for whoever asks.
+struct Letters;
+impl Plugin for Letters {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(
+            json!({"id": "@t/letters", "version": "1.0.0", "namespaces": ["letters"],
+            "requires": {"capabilities": ["secrets"]},
+            "permissions": {"letters.use": {"default": ["member"]}},
+            "operations": {"letters.set": {"kind": "command", "permission": "letters.use"}}}),
+        )
+        .unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.op("letters.set", |tx, _| {
+            tx.set_secret("key", "very private")?;
+            Ok(json!({}))
+        });
+    }
+}
+
+#[test]
+fn a_rehearsal_that_opened_secrets_needs_the_same_key_to_be_there_still() {
+    let d = dir("key", None);
+    let mut p: Profile = store(&d).stored().unwrap().unwrap();
+    p.enabled
+        .extend(["@nuah/secrets-file".to_string(), "@t/letters".into()]);
+    p.grants.insert("@t/letters".into(), vec!["secrets".into()]);
+    let key = d.0.join("key");
+    p.settings
+        .insert("@nuah/secrets-file".into(), json!({"key_file": key}));
+    write_profile(&d.0.join("nuah.json"), &p).unwrap();
+    let mut catalog = store(&d).catalog;
+    catalog
+        .0
+        .extend([Arc::new(SecretsFile) as Arc<dyn Plugin>, Arc::new(Letters)]);
+    let s = ProfileStore::new("t", catalog, Profile::default(), d.0.join("nuah.json"));
+    call(&core(&s), "letters.set");
+    let a = d.0.join("a.backup");
+    backup(&s, a.clone());
+    let (v, code) = rehearse(&s, a);
+    assert_eq!((code, is(&v, "secrets")), (0, "proved".into()), "{v}");
+    assert_eq!(missing(&s), None);
+    let was = std::fs::read_to_string(&key).unwrap();
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(missing(&s).as_deref(), Some("key_not_available"));
+    assert!(!key.exists(), "looking never makes a new key");
+    // another key, private to its owner like the first
+    std::fs::write(&key, "ab".repeat(32)).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    assert_eq!(missing(&s).as_deref(), Some("key_not_available"));
+    std::fs::write(&key, was).unwrap();
+    assert_eq!(missing(&s), None);
+}
+
+#[test]
+fn a_backup_taken_in_the_middle_of_an_upgrade_is_incomplete_not_failed() {
+    let d = dir("half", None);
+    let s = store(&d);
+    call(&core(&s), "notes.add");
+    SqliteDb::open(&d.0.join("live.db").to_string_lossy())
+        .unwrap()
+        .write(&mut |w| {
+            w.put(
+                "_meta",
+                "upgrade:@t/notes",
+                "kernel",
+                json!({"to": 1}),
+                Expect::Any,
+                1,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let a = d.0.join("a.backup");
+    backup(&s, a.clone());
+    let (v, code) = rehearse(&s, a);
+    assert_eq!(
+        (code, &v["outcome"], is(&v, "documents")),
+        (admin::FAILED, &json!("incomplete"), "not_tested".into()),
+        "{v}"
+    );
+    assert_eq!(missing(&s).as_deref(), Some("incomplete"));
+}
+
+#[test]
+fn a_backup_says_how_far_it_goes_and_what_it_leaves_out() {
+    let d = dir("mark", None);
+    let s = store(&d);
+    call(&core(&s), "notes.add");
+    let first = backup(&s, d.0.join("a.backup")).0["backup"]["up_to"].clone();
+    call(&core(&s), "notes.add");
+    let b = d.0.join("b.backup");
+    let second = backup(&s, b.clone()).0["backup"]["up_to"].clone();
+    assert!(first.as_u64() > Some(0) && second.as_u64() > first.as_u64());
+    rehearse(&s, b);
+    let plan = s.preview(&extra(&s), &Actor::operator()).unwrap();
+    for r in [&plan["rehearsal"], &s.status_now().unwrap()["rehearsal"]] {
+        assert_eq!(
+            (&r["up_to"], &r["still_holds"]),
+            (&second, &json!(true)),
+            "{r}"
+        );
+        assert!(r["not_in_backup"].as_array().unwrap().len() >= 3, "{r}");
+    }
+}
+
+#[test]
+fn going_back_out_of_trouble_waits_for_no_backup_and_an_ordinary_change_does() {
+    let d = dir("out", None);
+    let s = store(&d);
+    run_once(&s);
+    let who = Actor::operator();
+    let mut p = s.stored().unwrap().unwrap();
+    p.enabled.retain(|x| x != "@t/notes");
+    write_profile(&s.path, &p).unwrap();
+    run_once(&s);
+    assert_eq!(missing(&s).as_deref(), Some("not_tried"));
+    let e = s.change_now(&extra(&s)).unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("change.problems"), "{e:?}");
+    let back = Change::GoBack {
+        revision: 1,
+        with_grants: false,
+    };
+    let v = s.preview(&back, &who).unwrap();
+    assert_eq!(v["impact"]["switched_on"], json!(["@t/notes"]), "{v}");
+    s.change_now(&back).unwrap();
+}

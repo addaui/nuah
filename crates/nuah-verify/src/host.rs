@@ -240,9 +240,8 @@ impl Host for OverHttp {
         let unable = |e: std::io::Error| NoStart::Unavailable(format!("no port: {e}"));
         let free = std::net::TcpListener::bind("127.0.0.1:0").map_err(unable)?;
         let port = free.local_addr().map_err(unable)?.port();
-        drop(free);
         let mut d = distribution(s)?;
-        d.catalog.0.push(Arc::new(nuah_http::Http::new()));
+        d.catalog.0.push(Arc::new(nuah_http::Http::new().on(free)));
         d.profile.enabled.push("@nuah/http".into());
         d.profile
             .grants

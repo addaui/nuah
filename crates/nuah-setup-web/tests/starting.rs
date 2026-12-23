@@ -38,12 +38,18 @@ fn get(addr: &str, path: &str) -> (u16, String) {
     )
 }
 
+/// A port that is opened, left and opened again. It lies below the ports a system hands out by itself, so
+/// no other test is given it in between.
+fn free_port() -> u16 {
+    let first = 20_000 + (std::process::id() % 10_000) as u16;
+    (first..first + 100)
+        .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .expect("a free port")
+}
+
 #[test]
 fn the_starting_page_says_how_far_the_upgrade_is_and_frees_the_address_when_stopped() {
-    let addr = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().to_string()
-    };
+    let addr = format!("127.0.0.1:{}", free_port());
     let faces = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../faces");
     let ctx = SetupContext {
         product: "madar".into(),

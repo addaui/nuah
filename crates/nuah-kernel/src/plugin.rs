@@ -1181,8 +1181,8 @@ pub trait ShellServices: Send + Sync {
     fn plan(&self, change: &Value, who: &crate::ports::Identity) -> Result<Value>;
     /// A plan that waits, as `plan` answered it.
     fn show(&self, plan: &str) -> Result<Value>;
-    /// A person agrees to exactly this plan.
-    fn approve(&self, plan: &str, who: &crate::ports::Identity) -> Result<Value>;
+    /// A person agrees to exactly this plan. `permission` let them; without it the approval no longer counts when the plan is applied.
+    fn approve(&self, plan: &str, who: &crate::ports::Identity, permission: &str) -> Result<Value>;
     /// Write what the plan says, if nothing it was made from has changed. It runs from the next start.
     fn apply(&self, plan: &str, who: &crate::ports::Identity) -> Result<Value>;
     /// What was chosen, what that resolves to, and what is seen running: three different things.
