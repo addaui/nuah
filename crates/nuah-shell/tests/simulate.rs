@@ -153,7 +153,7 @@ fn main() {
     }
     if let Err(e) = nuah_worker::Boundary::check() {
         assert!(!cfg!(target_os = "linux"), "{e}");
-        println!("NOT TRIED: {e}\n\ntest result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out");
+        println!("NOT TRIED: {e}\n\ntest result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out");
         return;
     }
     let d = Dir(std::env::temp_dir().join(format!("nuah-simulate-{}", std::process::id())));
@@ -248,6 +248,39 @@ fn main() {
         json!([{"during": "letters.send", "method": "GET", "to": "https://post.example", "was": "fake"}])
     );
     println!("test a_change_is_tried_without_touching_the_instance ... ok");
+
+    // the Console asks for the same, with the cases as text, and hears the same
+    let root = Identity::new("root", "Root", &["admin"]);
+    let mut q = serde_json::to_value(&p).unwrap();
+    q["name"] = json!("renamed");
+    let change = json!({"profile": q, "base": store.base().unwrap()});
+    let seen = ShellServices::simulate(&store, &change, CASES, &root).unwrap();
+    assert_eq!(
+        (is(&seen), &seen["cases"]),
+        (is(&v), &v["cases"]),
+        "{seen:#}"
+    );
+    let odd = ShellServices::simulate(&store, &change, "verify: 1\nname: [", &root).unwrap_err();
+    assert_eq!(odd.category, Category::Invalid, "{odd:?}");
+    // one at a time: each takes two processes and a good part of the computer
+    let all: Vec<_> = std::thread::scope(|s| {
+        let go = || ShellServices::simulate(&store, &change, CASES, &root);
+        let started: Vec<_> = (0..3).map(|_| s.spawn(go)).collect();
+        started.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let busy = |r: &Result<Value>| {
+        r.as_ref()
+            .is_err_and(|e| e.reason.as_deref() == Some("simulation.busy"))
+    };
+    assert_eq!(
+        (
+            all.iter().filter(|r| r.is_ok()).count(),
+            all.iter().filter(|r| busy(r)).count()
+        ),
+        (1, 2),
+        "{all:?}"
+    );
+    println!("test the_console_can_ask_for_it_too ... ok");
 
     // writing still works, but what must not be possible is
     let looser = to(&|q| {
@@ -349,5 +382,5 @@ fn main() {
         Some("change.stale")
     );
     println!("test an_instance_can_ask_for_a_simulation ... ok");
-    println!("\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+    println!("\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
 }

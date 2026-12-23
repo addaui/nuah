@@ -1287,6 +1287,10 @@ impl ShellServices for ProfileStore {
             now() as i64,
         ))
     }
+    fn simulate(&self, change: &Value, cases: &str, who: &Identity) -> Result<Value> {
+        let (change, _) = self.change_from(change)?;
+        self.simulate_with(&change, cases, &who.into())
+    }
     fn show(&self, plan: &str) -> Result<Value> {
         let _lock = self.lock_profile().map_err(Error::internal)?;
         Ok(self.open_plan(plan)?.0.view())

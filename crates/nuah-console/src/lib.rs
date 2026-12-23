@@ -69,9 +69,12 @@ impl Plugin for Console {
         let wanted = json!({"type":"object","properties":change,"additionalProperties":false});
         let mut side = wanted.clone();
         side["properties"]["revision"] = json!({"type":"integer"});
+        let mut tried = wanted.clone();
+        tried["properties"]["cases"] = json!({"type":"string","minLength":1,"maxLength":200000});
+        tried["required"] = json!(["cases"]);
         let sides = json!({"type":"object","properties":{"from":side,"to":side},"additionalProperties":false});
         serde_json::from_value(json!({
-            "id": "@nuah/console", "version": "0.5.0", "name": "Console", "namespaces": ["console"],
+            "id": "@nuah/console", "version": "0.6.0", "name": "Console", "namespaces": ["console"],
             "description": "A generic Face that shows the Core's Operations and health, and lets an administrator change the configuration",
             "requires": {"plugins": ["@nuah/http"], "capabilities": ["shell"]},
             "face": "console",
@@ -96,6 +99,8 @@ impl Plugin for Console {
                     Some(&wanted),
                     &["plan", "ready", "impact"], json!({"console.stale": stale})),
                 "console.change.preview": op("console.inspect", "What a change would do, as console.change.plan works it out. Nothing is kept, nothing is granted and there is nothing to approve.", Some(&wanted), &["state", "ready", "impact"], json!({"console.stale": stale})),
+                "console.change.simulate": op("console.propose", "Try a change out with these cases, on made-up data in processes that reach nothing, beside the same cases on the configuration as it is. Only the report is kept.", Some(&tried), &["passed", "scenarios", "says_nothing_about"],
+                    json!({"console.stale": stale, "console.simulation_busy": "Another simulation is still running", "console.simulation_not_isolated": "This computer cannot shut the simulation off from everything else, so nothing was tried", "console.simulation_unsupported": "This composition cannot be tried out here"})),
                 "console.compare": op("console.inspect", "How two compositions differ. Each side is a revision, a change as for console.change.preview, or nothing for the choices saved now.", Some(&sides), &["from", "to", "nodes", "edges", "unknown"], json!({"console.stale": stale})),
                 "console.change.show": op("console.inspect", "A plan that waits for approval or was approved, as it was worked out.", Some(&plan), &["plan", "ready", "impact"], json!({"console.stale": stale, "console.unknown_plan": unknown})),
                 "console.change.approve": op("console.approve", "Agree to exactly this plan. Only a person who is signed in can, never a key or a plugin.", Some(&plan), &["plan", "state"],
@@ -132,6 +137,15 @@ impl Plugin for Console {
         });
         b.outbound("console.change.preview", |cx, i| {
             shell(cx)?.preview(&i, cx.who()).map_err(ours)
+        });
+        b.outbound("console.change.simulate", |cx, mut i| {
+            let cases = i["cases"].take();
+            if let Some(o) = i.as_object_mut() {
+                o.remove("cases");
+            }
+            shell(cx)?
+                .simulate(&i, cases.as_str().unwrap_or(""), cx.who())
+                .map_err(ours)
         });
         b.outbound("console.compare", |cx, i| {
             let shell = shell(cx)?;
@@ -185,6 +199,12 @@ impl Plugin for Console {
 fn ours(mut e: Error) -> Error {
     if let Some(r) = e.reason.as_deref().and_then(|r| r.strip_prefix("change.")) {
         e.reason = Some(format!("console.{r}"));
+    } else if let Some(r) = e
+        .reason
+        .as_deref()
+        .and_then(|r| r.strip_prefix("simulation."))
+    {
+        e.reason = Some(format!("console.simulation_{r}"));
     }
     e
 }

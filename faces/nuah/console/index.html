@@ -7,15 +7,15 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top"><strong class="brand">Nuah console</strong><span id="who" class="muted"></span><span class="grow"></span><button id="out" hidden>Sign out</button></header>
+<header class="top"><strong class="brand">Nuah console</strong><span id="who" class="muted"></span><span class="grow"></span><select id="lang" aria-label="Language"><option value="en" lang="en">English</option><option value="ar" lang="ar">العربية</option></select><button id="out" hidden>Sign out</button></header>
 <main>
   <div id="offline" class="banner warn" role="status" hidden>The connection was lost. What you see may be out of date. Trying again…</div>
-  <section id="signin" hidden><h1>Sign in</h1><p id="signin-note" class="muted"></p><form id="form"><label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false"></label><label>Password<input name="password" type="password" autocomplete="current-password"></label><button class="primary">Sign in</button><span id="err" class="err" role="alert"></span></form></section>
+  <section id="signin" hidden><h1>Sign in</h1><p id="signin-note" class="muted"></p><form id="form"><label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false"></label><label>Password<input name="password" type="password" autocomplete="current-password"></label><button class="primary">Sign in</button><span id="err" dir="auto" class="err" role="alert"></span></form></section>
   <section id="app" hidden>
     <nav id="tabs" role="tablist" aria-label="Console sections"></nav>
 
     <div id="tab-overview" class="tab" role="tabpanel" hidden>
-      <div id="notice" class="banner warn" role="status" hidden></div>
+      <div id="notice" dir="auto" class="banner warn" role="status" hidden></div>
       <div id="summary" class="cards"></div>
       <h2>Plugins</h2><div id="plugins"></div>
       <h2>Extension points</h2><div id="points"></div>
@@ -23,46 +23,62 @@
     </div>
 
     <div id="tab-config" class="tab" role="tabpanel" hidden>
-      <div id="config-notice" class="banner warn" role="status" hidden></div>
+      <div id="config-notice" dir="auto" class="banner warn" role="status" hidden></div>
       <p class="muted" id="config-path"></p>
       <div class="toolbar"><input id="config-find" type="search" placeholder="Find a plugin" aria-label="Find a plugin"><label class="inline"><input id="config-active" type="checkbox"> Only plugins that are on</label><select id="config-class" aria-label="Show"><option value="all">All plugins</option><option value="platform">Platform</option><option value="feature">Features</option></select></div>
       <div id="bindings"></div>
       <details id="more-box"><summary>Limits, order and other choices</summary><div id="more"></div></details>
       <div id="config"></div>
       <div id="savebar" class="savebar" hidden>
-        <div><strong id="save-count"></strong><span id="save-problems" class="err"></span></div>
-        <div class="bar"><button id="config-discard">Discard</button><button id="config-save" class="primary">Review and save</button></div>
+        <div><strong id="save-count"></strong><span id="save-problems" dir="auto" class="err"></span></div>
+        <div class="bar"><button id="config-discard">Discard</button><button id="config-try">Try it out first</button><button id="config-save" class="primary">Review and save</button></div>
       </div>
-      <div id="restartbar" class="banner ok" role="status" hidden><span id="restart-msg">Saved. The change takes effect when the instance restarts.</span> <button id="config-restart" class="primary">Restart now</button></div>
+      <div id="restartbar" class="banner ok" role="status" hidden><span id="restart-msg" dir="auto">Saved. The change takes effect when the instance restarts.</span> <button id="config-restart" class="primary">Restart now</button></div>
     </div>
 
     <div id="tab-history" class="tab" role="tabpanel" hidden>
       <div id="history-now" class="cards"></div>
       <div id="plans"></div>
       <h2>Saved versions</h2><div id="revisions"></div>
-      <div id="history-err" class="err" role="alert"></div>
+      <div id="history-err" dir="auto" class="err" role="alert"></div>
     </div>
 
     <div id="tab-auth" class="tab" role="tabpanel" hidden>
       <h2 class="flush">Sign-in</h2>
-      <div id="auth"></div><div id="auth-err" class="err" role="alert"></div>
+      <div id="auth"></div><div id="auth-err" dir="auto" class="err" role="alert"></div>
       <div id="auth-done" class="banner ok" role="status" hidden><span id="auth-msg"></span> <button id="auth-restart" class="primary">Restart now</button></div>
     </div>
 
     <div id="tab-accounts" class="tab" role="tabpanel" hidden>
       <div class="bar"><h2 class="flush">Accounts</h2><span class="grow"></span><button id="newacct" class="primary">New account</button></div>
-      <div id="accounts"></div><div id="acct-err" class="err" role="alert"></div>
+      <div id="accounts"></div><div id="acct-err" dir="auto" class="err" role="alert"></div>
     </div>
 
     <div id="tab-places" class="tab" role="tabpanel" hidden>
       <div class="split"><div><h2 class="flush">From plugins</h2><div id="place-list"></div><div id="place-actions"></div></div><div id="place-view"></div></div>
     </div>
 
+    <div id="tab-storage" class="tab" role="tabpanel" hidden>
+      <h2 class="flush">What is stored</h2><p class="muted">How much each plugin keeps, also one that is off or gone. What is in it is never shown here.</p>
+      <div id="storage-err" class="err" role="alert" dir="auto"></div><div id="storage-sets"></div>
+      <h2>Kept from being deleted</h2><div id="storage-holds"></div>
+      <h2>If a plugin were removed</h2><div class="toolbar"><select id="storage-owner" dir="ltr" aria-label="Plugin"></select><button id="storage-look">Look</button></div><div id="storage-gone"></div>
+    </div>
+
+    <div id="tab-simulate" class="tab" role="tabpanel" hidden>
+      <h2 class="flush">Try a change</h2><p class="muted">Try a change on made-up data, in a room of its own that reaches nothing. The same cases run on the configuration as it is and as it would be.</p>
+      <div id="simulate-rule"></div>
+      <div class="field"><label for="simulate-what">What to try</label><select id="simulate-what"></select></div>
+      <div class="field"><label for="simulate-cases">The cases: who calls what, and what must come of it</label><textarea id="simulate-cases" rows="10" dir="ltr" spellcheck="false"></textarea></div>
+      <div class="toolbar"><label class="inline"><span>Read them from a file</span><input id="simulate-file" type="file" accept=".yaml,.yml,.json"></label><button id="simulate-go" class="primary">Try it</button><span id="simulate-err" class="err" role="alert" dir="auto"></span></div>
+      <div id="simulate-out"></div>
+    </div>
+
     <div id="tab-personal" class="tab" role="tabpanel" hidden>
       <h2 class="flush">Added by you</h2><p class="muted">Only you see these. Each can do only what you agreed to, with your own rights.</p>
       <div id="personal"></div><div id="personal-result"></div>
       <h2>Add something</h2><label>Paste its text (personal/1)<textarea id="personal-new" rows="6" spellcheck="false"></textarea></label>
-      <div class="bar"><button id="personal-add" class="primary">Look at it</button><span id="personal-err" class="err" role="alert"></span></div>
+      <div class="bar"><button id="personal-add" class="primary">Look at it</button><span id="personal-err" dir="auto" class="err" role="alert"></span></div>
     </div>
 
     <div id="tab-inspect" class="tab" role="tabpanel" hidden>
@@ -83,8 +99,11 @@
   </section>
 </main>
 <dialog id="dlg"><form method="dialog" id="dlg-form"><h2 id="dlg-title" class="flush"></h2><div id="dlg-body"></div><div class="bar end"><button value="cancel" id="dlg-cancel" type="button">Cancel</button><button value="ok" id="dlg-ok" class="primary">OK</button></div></form></dialog>
+<script src="text.ar.js"></script>
+<script src="text.js"></script>
 <script src="form.js"></script>
 <script src="app.js"></script>
 <script src="look.js"></script>
+<script src="data.js"></script>
 </body>
 </html>

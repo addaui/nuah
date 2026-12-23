@@ -108,13 +108,25 @@ impl ProfileStore {
         let text = std::fs::read_to_string(file).map_err(|e| {
             Error::invalid("cases", &format!("cannot read {}: {e}", file.display()))
         })?;
-        let suite = cases(&text)?;
+        self.simulate_with(change, &text, who)
+    }
+
+    /// The same, with the cases themselves.
+    pub fn simulate_with(&self, change: &Change, text: &str, who: &Actor) -> Result<Value> {
+        // two processes with a gigabyte each: one at a time is enough for one computer
+        let Ok(_one) = self.simulating.try_lock() else {
+            return Err(Error::conflict(
+                "simulation.busy",
+                "Another simulation is still running. Try again when it is done.",
+            ));
+        };
+        let suite = cases(text)?;
         let boundary = Boundary::check().map_err(|e| no("simulation.not_isolated", &e))?;
         let (plan, before, after) = self.both(change, who)?;
         let required = before.changes.simulated_with.is_some();
         let (then, would) = std::thread::scope(|s| {
-            let a = s.spawn(|| self.apart(&boundary, before, &text));
-            (self.apart(&boundary, after, &text), a.join())
+            let a = s.spawn(|| self.apart(&boundary, before, text));
+            (self.apart(&boundary, after, text), a.join())
         });
         let (would, then) = (
             then?,

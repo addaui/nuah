@@ -25,6 +25,8 @@ pub struct ProfileStore {
     pub(crate) program: crate::change::Program,
     /// The packages prepared for this instance; their plugins are in `catalog` too.
     pub packages: crate::packages::Packages,
+    /// Held while a change is tried out.
+    pub(crate) simulating: std::sync::Mutex<()>,
     /// The Core that runs now and its generation, to say what is seen rather than what was chosen.
     pub(crate) observed: std::sync::Mutex<Option<(u64, nuah_kernel::Core)>>,
     /// Who can reach the instance when the Profile does not say ([ADR 0087]): what the address it listens on suggests.
@@ -42,6 +44,7 @@ impl ProfileStore {
             ledger: crate::ledger::Ledger::beside(&path),
             program: Default::default(),
             packages: Default::default(),
+            simulating: Default::default(),
             observed: std::sync::Mutex::new(None),
             path,
             saved: Arc::new(tokio::sync::Notify::new()),

@@ -1198,6 +1198,16 @@ pub trait ShellServices: Send + Sync {
     fn composition(&self, _of: &Value) -> Result<crate::inspection::ArchitectureSnapshot> {
         Err(Error::unsupported("a map of saved choices", "this program"))
     }
+    /// Try a change (as for `plan`) out with these cases, given as text, in processes that reach nothing, beside the same cases on the
+    /// configuration as it is. Answers the report.
+    fn simulate(
+        &self,
+        _change: &Value,
+        _cases: &str,
+        _who: &crate::ports::Identity,
+    ) -> Result<Value> {
+        Err(Error::unsupported("trying a change out", "this program"))
+    }
     /// Stop the services, read the identity file again and start a new Core. Returns at once.
     fn restart(&self);
 }

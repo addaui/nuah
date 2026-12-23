@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 "use strict";
 // Draws one plugin's settings as a form from its settings schema (ADR 0042) and reads the value back.
-// The console and the setup wizard each carry this same file (a test keeps the two identical).
 //   const f = SettingsForm.build(schema, currentValue, onchange);   // f.el, f.get(), f.error()
 // A setting is a text field, number field, checkbox, select or list; a secret is a password field that
 // keeps its stored value unless something is typed; a text setting may point at an environment variable or a
@@ -30,7 +29,7 @@
   function field(key, s, value, required, onchange) {
     const ts = typesOf(s).filter((t) => t !== "null");
     const label = s.title || nice(key);
-    const help = s.description ? el("div", { class: "help" }, s.description) : null;
+    const help = s.description ? el("div", { class: "help", dir: "auto" }, s.description) : null;
     const secret = s["x-secret"] === true;
     const canRef = s["x-ref"] !== false && ts.length === 1 && ts[0] === "string" && !s.enum;
     const id = "f-" + Math.random().toString(36).slice(2, 9);
@@ -46,10 +45,10 @@
       return { el: el("div", { class: "field check" }, input, el("label", { for: id }, label), help), get, error };
     }
     if (s.enum) {
-      input = el("select", { id }, el("option", { value: "" }, s.default !== undefined ? `Default (${s.default})` : "Not set"), s.enum.map((v) => el("option", { value: JSON.stringify(v), ...(JSON.stringify(v) === JSON.stringify(value) ? { selected: true } : {}) }, String(v))));
+      input = el("select", { id }, el("option", { value: "" }, s.default !== undefined ? t("Default ({0})", s.default) : t("Not set")), s.enum.map((v) => el("option", { value: JSON.stringify(v), ...(JSON.stringify(v) === JSON.stringify(value) ? { selected: true } : {}) }, String(v))));
       input.addEventListener("change", fire);
       get = () => (input.value === "" ? undefined : JSON.parse(input.value));
-      return { el: wrap(input), get, error: () => (required && get() === undefined ? "Required" : null) };
+      return { el: wrap(input), get, error: () => (required && get() === undefined ? t("Required") : null) };
     }
     if (ts.length === 1 && (ts[0] === "integer" || ts[0] === "number")) {
       input = el("input", { type: "number", id, step: ts[0] === "integer" ? "1" : "any", min: s.minimum, max: s.maximum, placeholder: s.default !== undefined ? String(s.default) : "" });
@@ -58,43 +57,43 @@
       get = () => (input.value === "" ? undefined : Number(input.value));
       error = () => {
         const v = get();
-        if (v === undefined) return required ? "Required" : null;
-        if (!Number.isFinite(v) || (ts[0] === "integer" && !Number.isInteger(v))) return "Enter a whole number";
-        if (s.minimum !== undefined && v < s.minimum) return `At least ${s.minimum}`;
-        if (s.maximum !== undefined && v > s.maximum) return `At most ${s.maximum}`;
+        if (v === undefined) return required ? t("Required") : null;
+        if (!Number.isFinite(v) || (ts[0] === "integer" && !Number.isInteger(v))) return t("Enter a whole number");
+        if (s.minimum !== undefined && v < s.minimum) return t("At least {0}", s.minimum);
+        if (s.maximum !== undefined && v > s.maximum) return t("At most {0}", s.maximum);
         return null;
       };
       return { el: wrap(input), get, error };
     }
     if (ts.length === 1 && ts[0] === "array" && s.items && typesOf(s.items).join() === "string") {
-      input = el("textarea", { id, rows: 3, spellcheck: "false", placeholder: "One per line" }, Array.isArray(value) ? value.join("\n") : "");
+      input = el("textarea", { id, rows: 3, spellcheck: "false", placeholder: t("One per line") }, Array.isArray(value) ? value.join("\n") : "");
       input.addEventListener("input", fire);
       get = () => { const l = input.value.split("\n").map((x) => x.trim()).filter(Boolean); return l.length || Array.isArray(value) ? l : undefined; };
-      return { el: wrap(input), get, error: () => (required && get() === undefined ? "Required" : null) };
+      return { el: wrap(input), get, error: () => (required && get() === undefined ? t("Required") : null) };
     }
     if (ts.length === 1 && ts[0] === "string") {
       const hidden = isMarker(value);
       let side = null;
       const mode = isRef(value) ? ("$env" in value ? "env" : "file") : "value";
       let current = mode;
-      input = el("input", { type: secret ? "password" : "text", id, autocomplete: secret ? "new-password" : "off", spellcheck: "false", maxlength: s.maxLength, placeholder: hidden ? "Set. Leave empty to keep it." : (s.examples && s.examples[0]) || (s.default !== undefined ? String(s.default) : "") });
+      input = el("input", { type: secret ? "password" : "text", id, autocomplete: secret ? "new-password" : "off", spellcheck: "false", maxlength: s.maxLength, placeholder: hidden ? t("Set. Leave empty to keep it.") : (s.examples && s.examples[0]) || (s.default !== undefined ? String(s.default) : "") });
       input.value = mode === "value" ? (typeof value === "string" ? value : "") : isRef(value) ? value.$env ?? value.$file : "";
       input.addEventListener("input", fire);
       if (canRef) {
-        const pick = el("select", { class: "refmode", "aria-label": `Where ${label} comes from` },
-          el("option", { value: "value", ...(mode === "value" ? { selected: true } : {}) }, secret ? "Type it here" : "Value"),
-          el("option", { value: "env", ...(mode === "env" ? { selected: true } : {}) }, "From an environment variable"),
-          el("option", { value: "file", ...(mode === "file" ? { selected: true } : {}) }, "From a file"));
+        const pick = el("select", { class: "refmode", "aria-label": t("Where {0} comes from", label) },
+          el("option", { value: "value", ...(mode === "value" ? { selected: true } : {}) }, secret ? t("Type it here") : t("Value")),
+          el("option", { value: "env", ...(mode === "env" ? { selected: true } : {}) }, t("From an environment variable")),
+          el("option", { value: "file", ...(mode === "file" ? { selected: true } : {}) }, t("From a file")));
         pick.addEventListener("change", () => {
           current = pick.value;
           input.type = current === "value" && secret ? "password" : "text";
-          input.placeholder = current === "env" ? "NAME_OF_THE_VARIABLE" : current === "file" ? "/path/to/the/file" : hidden ? "Set. Leave empty to keep it." : "";
+          input.placeholder = current === "env" ? "NAME_OF_THE_VARIABLE" : current === "file" ? "/path/to/the/file" : hidden ? t("Set. Leave empty to keep it.") : "";
           fire();
         });
         if (!secret && mode === "value") {
           // Most settings are just typed; the other sources are one click away.
           pick.hidden = true;
-          const more = el("button", { type: "button", class: "link small" }, "Use an environment variable or file instead");
+          const more = el("button", { type: "button", class: "link small" }, t("Use an environment variable or file instead"));
           more.addEventListener("click", () => { pick.hidden = false; more.hidden = true; });
           side = el("div", {}, pick, more);
         } else side = pick;
@@ -108,8 +107,8 @@
       };
       error = () => {
         const v = get();
-        if (v === undefined) return required ? "Required" : null;
-        if (typeof v === "string" && s.minLength && v.length < s.minLength) return `At least ${s.minLength} characters`;
+        if (v === undefined) return required ? t("Required") : null;
+        if (typeof v === "string" && s.minLength && v.length < s.minLength) return t("At least {0} characters", s.minLength);
         return null;
       };
       return { el: wrap(side ? el("div", { class: "withmode" }, input, side) : input), get, error };
@@ -117,9 +116,9 @@
     // Anything else (objects, lists of objects, mixed types): JSON, checked as it is typed.
     input = el("textarea", { id, rows: 4, spellcheck: "false", placeholder: "JSON" }, value === undefined ? "" : JSON.stringify(value, null, 2));
     let bad = null;
-    input.addEventListener("input", () => { try { if (input.value.trim()) JSON.parse(input.value); bad = null; } catch (e) { bad = "Not valid JSON"; } fire(); });
+    input.addEventListener("input", () => { try { if (input.value.trim()) JSON.parse(input.value); bad = null; } catch (e) { bad = t("Not valid JSON"); } fire(); });
     get = () => { try { return input.value.trim() ? JSON.parse(input.value) : undefined; } catch (e) { return value; } };
-    return { el: wrap(input), get, error: () => bad || (required && get() === undefined ? "Required" : null) };
+    return { el: wrap(input), get, error: () => bad || (required && get() === undefined ? t("Required") : null) };
   }
 
   // The whole settings object of one plugin. With no properties in the schema it is just JSON.
@@ -144,14 +143,14 @@
       return formGet();
     };
     const error = () => {
-      if (mode === "json") { try { jsonArea.value.trim() && JSON.parse(jsonArea.value); return null; } catch (e) { return "The JSON is not valid"; } }
+      if (mode === "json") { try { jsonArea.value.trim() && JSON.parse(jsonArea.value); return null; } catch (e) { return t("The JSON is not valid"); } }
       for (const f of fields) { const m = f.field.error(); if (m) return `${f.field.label}: ${m}`; }
       return null;
     };
     const show = () => {
       root.replaceChildren();
       if (mode === "json") {
-        jsonArea = el("textarea", { rows: 8, spellcheck: "false", "aria-label": "Settings as JSON" }, JSON.stringify(value, null, 2));
+        jsonArea = el("textarea", { rows: 8, spellcheck: "false", "aria-label": t("Settings as JSON") }, JSON.stringify(value, null, 2));
         jsonArea.addEventListener("input", () => onchange && onchange());
         root.append(jsonArea);
       } else {
@@ -159,7 +158,7 @@
         root.append(...fields.map((f) => f.field.el));
       }
       if (Object.keys(props).length) {
-        const sw = el("button", { type: "button", class: "link" }, mode === "form" ? "Edit as JSON" : "Back to the form");
+        const sw = el("button", { type: "button", class: "link" }, mode === "form" ? t("Edit as JSON") : t("Back to the form"));
         sw.addEventListener("click", () => {
           if (mode === "form") { value = formGet(); mode = "json"; } else { if (error()) return; value = get(); mode = "form"; }
           show(); onchange && onchange();
