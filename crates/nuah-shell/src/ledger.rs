@@ -316,6 +316,18 @@ impl Ledger {
         out
     }
 
+    // Bind the source snapshot to this installation without opening its database at rehearsal.
+    pub fn record_backup(&self, digest: &str, profile: &str) -> Result<(), String> {
+        self.make()?;
+        write_private(
+            &self.dir.join("backup-source.json"),
+            &serde_json::to_string(&(digest, profile)).map_err(|e| e.to_string())?,
+        )
+    }
+    pub fn backup_source(&self) -> Result<Option<(String, String)>, String> {
+        read(&self.dir.join("backup-source.json"))
+    }
+
     pub fn rehearsal(&self) -> Result<Option<crate::restore::Rehearsal>, String> {
         read(&self.dir.join("rehearsal.json"))
     }

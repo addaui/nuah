@@ -328,6 +328,26 @@ fn main() {
         [json!("simulation_missing")],
         "it was of another change"
     );
+    let who = nuah_shell::ledger::Actor::operator();
+    let mut candidate = asks.clone();
+    candidate.name = "renamed".into();
+    let change = nuah_shell::change::Change::Profile {
+        profile: Box::new(candidate),
+        base: Some(store.base().unwrap()),
+        first_account: None,
+    };
+    store.propose(&change, &who).unwrap();
+    store
+        .simulate(&change, &cases, Level::Simulated, &who)
+        .unwrap();
+    let ready = store.propose(&change, &who).unwrap();
+    let id = ready["plan"].as_str().unwrap();
+    store.approve_plan(id, &who).unwrap();
+    simulate(another, Level::Simulated);
+    assert_eq!(
+        store.apply_plan(id, &who).unwrap_err().reason.as_deref(),
+        Some("change.stale")
+    );
     println!("test an_instance_can_ask_for_a_simulation ... ok");
     println!("\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
 }

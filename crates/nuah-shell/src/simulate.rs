@@ -111,6 +111,7 @@ impl ProfileStore {
         let suite = cases(&text)?;
         let boundary = Boundary::check().map_err(|e| no("simulation.not_isolated", &e))?;
         let (plan, before, after) = self.both(change, who)?;
+        let required = before.changes.simulated_with.is_some();
         let (then, would) = std::thread::scope(|s| {
             let a = s.spawn(|| self.apart(&boundary, before, &text));
             (self.apart(&boundary, after, &text), a.join())
@@ -154,6 +155,13 @@ impl ProfileStore {
             cases: suite.digest,
             passed,
             report: report.clone(),
+        };
+        // Only a required result can supersede an approval. An advisory trial
+        // must leave no files behind other than its report.
+        let _lock = if required {
+            Some(self.lock_profile().map_err(Error::internal)?)
+        } else {
+            None
         };
         self.ledger
             .keep_simulation(&kept)

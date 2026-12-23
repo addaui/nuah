@@ -758,3 +758,18 @@ fn a_change_can_be_looked_at_and_compared_without_leaving_anything_behind() {
     assert!(!format!("{:?}{diff}{seen}", now).contains("s3cret"));
     assert_eq!(files(&d.0), before);
 }
+
+#[test]
+fn returning_to_the_same_profile_does_not_revive_an_approval() {
+    let d = dir("aba");
+    let s = store(&d, V1);
+    let who = person("ana");
+    let old = s.propose(&size(&s, 3), &who).unwrap();
+    s.approve_plan(id(&old), &who).unwrap();
+    for n in [2, 1] {
+        let plan = s.propose(&size(&s, n), &who).unwrap();
+        s.approve_plan(id(&plan), &who).unwrap();
+        s.apply_plan(id(&plan), &who).unwrap();
+    }
+    assert_eq!(reason(s.apply_plan(id(&old), &who)), "change.stale");
+}

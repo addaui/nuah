@@ -23,8 +23,8 @@ pub struct ChangePolicy {
     pub ready_within_secs: u32,
     /// Which new versions of the program start without a review.
     pub releases: crate::lock::Releases,
-    /// A change that puts stored data at risk needs a backup that was tried out, and passed, no more than this many days ago. Left out: such
-    /// a change only shows what is known.
+    /// Maximum age of the verified backup itself in days. The standard Host defaults
+    /// to one day for existing persistent databases and exempts volatile databases.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rehearsed_within_days: Option<u32>,
     /// The digest of the cases somebody reviewed. A change needs a simulation that ran exactly those on it, and held. Left out: a simulation

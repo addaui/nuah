@@ -331,3 +331,62 @@ fn a_rule_can_ask_for_a_tried_backup_before_stored_data_is_put_at_risk() {
     let v = with_extra();
     assert!(!asked(&v) && v["rehearsal"]["passed"] == true, "{v}");
 }
+
+#[test]
+fn a_new_backup_requires_new_evidence_and_approval() {
+    let d = dir("replacement", Some(7));
+    let s = store(&d);
+    call(&core(&s), "notes.add");
+    let who = Actor::operator();
+    let mut profile = s.stored().unwrap().unwrap();
+    profile.enabled.push("@t/extra".into());
+    let change = Change::Profile {
+        profile: Box::new(profile),
+        base: Some(s.base().unwrap()),
+        first_account: None,
+    };
+    let first = d.0.join("first.backup");
+    backup(&s, first.clone());
+    assert_eq!(rehearse(&s, first.clone()).1, 0);
+    let plan = s.propose(&change, &who).unwrap();
+    let id = plan["plan"].as_str().unwrap();
+    s.approve_plan(id, &who).unwrap();
+    call(&core(&s), "notes.add");
+    let second = d.0.join("second.backup");
+    assert_eq!(backup(&s, second.clone()).1, 0);
+    assert_eq!(
+        s.apply_plan(id, &who).unwrap_err().reason.as_deref(),
+        Some("change.stale")
+    );
+    rehearse(&s, first);
+    assert!(s.approve_plan(id, &who).is_err());
+    assert_eq!(rehearse(&s, second).1, 0);
+    let new = s.propose(&change, &who).unwrap();
+    assert_eq!(new["plan"], id);
+    assert!(s.apply_plan(id, &who).is_err());
+    s.approve_plan(id, &who).unwrap();
+    s.apply_plan(id, &who).unwrap();
+}
+
+#[test]
+fn a_file_database_requires_proof_by_default() {
+    let d = dir("default-window", None);
+    let s = store(&d);
+    call(&core(&s), "notes.add");
+    let mut profile = s.stored().unwrap().unwrap();
+    profile.enabled.push("@t/extra".into());
+    let change = Change::Profile {
+        profile: Box::new(profile),
+        base: Some(s.base().unwrap()),
+        first_account: None,
+    };
+    let plan = s.preview(&change, &Actor::operator()).unwrap();
+    assert!(
+        plan["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["code"] == "restore_not_proved"),
+        "{plan}"
+    );
+}

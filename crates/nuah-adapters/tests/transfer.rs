@@ -215,3 +215,26 @@ fn rusqlite_set_version(path: &std::path::Path, v: u32) {
     let c = rusqlite::Connection::open(path).unwrap();
     c.pragma_update(None, "user_version", v).unwrap();
 }
+
+#[test]
+fn late_damage_or_a_different_verified_file_leaves_the_target_empty() {
+    use nuah_adapters::transfer::{import_verified, verify};
+    let source = MemoryDb::new();
+    fill(&source);
+    let mut data = vec![];
+    export(&source, &mut data).unwrap();
+    let backup = verify(&mut &data[..]).unwrap();
+    for db in [
+        &MemoryDb::new() as &dyn Db,
+        &SqliteDb::open(":memory:").unwrap(),
+    ] {
+        assert!(import(db, &mut &data[..data.len() - 20]).is_err());
+        let mut wrong = backup.clone();
+        wrong.sha256.clear();
+        assert!(import_verified(db, &mut &data[..], &wrong).is_err());
+        assert_eq!(
+            import_verified(db, &mut &data[..], &backup).unwrap().docs,
+            backup.docs
+        );
+    }
+}

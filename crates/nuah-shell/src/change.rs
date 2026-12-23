@@ -61,7 +61,7 @@ pub struct Base {
 impl Base {
     fn moved(&self, now: &Base) -> Vec<String> {
         let mut out = vec![];
-        if self.profile != now.profile {
+        if self.revision != now.revision || self.profile != now.profile {
             out.push(if self.revision == now.revision {
                 "the configuration was edited since".into()
             } else {
@@ -83,6 +83,12 @@ impl Base {
     }
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct RequiredEvidence {
+    restore: Option<String>,
+    simulation: Option<String>,
+}
+
 const NOT_SIMULATED: &str = "simulation_missing";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -102,6 +108,9 @@ struct Plan {
     /// What was installed instead of what was reviewed, for `accept_release`.
     accepts: Vec<Problem>,
     impact: Value,
+    // A persisted plan from before evidence binding must be proposed again.
+    #[serde(default)]
+    evidence: Option<RequiredEvidence>,
     /// The last tried backup, when there is one.
     #[serde(default)]
     rehearsal: Value,
@@ -362,6 +371,27 @@ impl ProfileStore {
         }
     }
 
+    // Unknown database providers are treated as durable. No database is opened
+    // to decide whether planning needs recovery evidence.
+    fn backup_window(&self, profile: &Profile) -> Option<u32> {
+        profile.changes.rehearsed_within_days.or_else(|| {
+            let persistent = self.catalog.descriptors().manifests.iter().any(|m| {
+                m.fills.as_deref() == Some("db")
+                    && profile.enabled.contains(&m.id)
+                    && match m.id.as_str() {
+                        "@nuah/db-memory" => false,
+                        "@nuah/db-sqlite" => profile
+                            .settings
+                            .get(&m.id)
+                            .and_then(|s| s.get("path"))
+                            .is_some_and(|path| path != ":memory:"),
+                        _ => true,
+                    }
+            });
+            persistent.then_some(1)
+        })
+    }
+
     fn work_out(&self, change: &Change, who: &Actor, now_is: &Now) -> Result<Plan> {
         let catalog = self.catalog.descriptors();
         let before = now_is.profile.clone().unwrap_or_default();
@@ -457,17 +487,13 @@ impl ProfileStore {
         problems.extend(self.unapproved());
         // another version of the program may bring stored data up to date; what is planned to get out of trouble waits for no rehearsal
         let at_risk = impact.puts_data_at_risk() || matches!(change, Change::AcceptRelease);
-        let (rehearsal, proved) = self.rehearsal(policy.rehearsed_within_days);
-        if let (Some(days), true, false, None) = (
-            policy.rehearsed_within_days,
-            at_risk,
-            proved,
-            recovered_from,
-        ) {
+        let window = self.backup_window(&before);
+        let (rehearsal, proved) = self.rehearsal(window);
+        if let (Some(days), true, false, None) = (window, at_risk, proved, recovered_from) {
             problems.push(Problem {
                 code: "restore_not_proved".into(),
                 plugins: vec![],
-                message: format!("This change puts stored data at risk, and this instance asks for a backup that was tried out with this program in the last {days} days. Make one with `backup` and try it out with `rehearse`."),
+                message: format!("This change puts stored data at risk. Use `backup` and `rehearse` on this instance with its current profile and program. The latest backup must pass every check. Maximum backup age in days: {days}."),
                 details: Value::Null,
             });
         }
@@ -500,7 +526,11 @@ impl ProfileStore {
             base: now_is.base.clone(),
             widens_authority: impact.widens_authority() || !accepts.is_empty(),
             impact: json!(impact),
-            rehearsal: rehearsal.map_or(Value::Null, |r| json!({"at": r.at, "taken_at": r.backup.taken_at, "passed": r.passed, "still_holds": proved, "results": r.results})),
+            evidence:Some(RequiredEvidence{
+                restore: (at_risk && window.is_some() && recovered_from.is_none()).then(||digest(&rehearsal)),
+                simulation:(policy.simulated_with.is_some() && recovered_from.is_none()).then(||digest(&simulation)),
+            }),
+            rehearsal: rehearsal.map_or(Value::Null, |r| json!({"at": r.at, "taken_at": r.backup.taken_at, "outcome":r.outcome,"passed": r.passed, "still_holds": proved, "results": r.results})),
             simulation: simulation.map_or(Value::Null, |s| json!({"at": s.at, "passed": s.passed, "cases": s.cases, "scenarios": s.report["scenarios"]})),
             candidate,
             lock,
@@ -536,18 +566,24 @@ impl ProfileStore {
         let mut plan = self.work_out(change, who, &now_is)?;
         // whoever asked first stays the one who asked
         if let Ok(Some(known)) = self.ledger.plan::<Plan>(&plan.plan) {
-            plan = known;
-        } else {
-            self.ledger
-                .keep_plan(&plan.plan, &plan)
-                .map_err(Error::internal)?;
+            plan.initiator = known.initiator.clone();
+            if plan.evidence == known.evidence
+                && plan.problems.is_empty()
+                && known.problems.is_empty()
+            {
+                return Ok(known.view());
+            }
         }
+        self.ledger
+            .keep_plan(&plan.plan, &plan)
+            .map_err(Error::internal)?;
         Ok(plan.view())
     }
 
     fn tidy(&self) {
         for id in self.ledger.plans() {
-            if !matches!(self.ledger.plan::<Plan>(&id), Ok(Some(p)) if p.at + PLAN_LASTS > now()) {
+            if !matches!(self.ledger.plan::<Plan>(&id), Ok(Some(p)) if now().checked_sub(p.at).is_some_and(|age|age<PLAN_LASTS))
+            {
                 self.ledger.drop_plan(&id);
             }
         }
@@ -576,6 +612,30 @@ impl ProfileStore {
                     moved.join("; ")
                 ),
             ));
+        }
+        if plan.problems.is_empty() {
+            let stale = || {
+                conflict("change.stale","The required recovery or simulation evidence changed or expired. Propose and approve the change again.")
+            };
+            let required = plan.evidence.as_ref().ok_or_else(stale)?;
+            let policy = now_is
+                .profile
+                .as_ref()
+                .map(|p| p.changes.clone())
+                .unwrap_or_default();
+            if let Some(expected) = &required.restore {
+                let (r, valid) =
+                    self.rehearsal(now_is.profile.as_ref().and_then(|p| self.backup_window(p)));
+                if !valid || digest(&r) != *expected {
+                    return Err(stale());
+                }
+            }
+            if let Some(expected) = &required.simulation {
+                let (s, valid) = self.simulation(id, policy.simulated_with.as_deref());
+                if !valid || digest(&s) != *expected {
+                    return Err(stale());
+                }
+            }
         }
         Ok((plan, now_is))
     }
@@ -631,7 +691,10 @@ impl ProfileStore {
                 "A person has to approve this plan first.",
             ));
         };
-        if approved.at + APPROVAL_LASTS < now() {
+        if now()
+            .checked_sub(approved.at)
+            .is_none_or(|age| age > APPROVAL_LASTS)
+        {
             return Err(refused(
                 "change.needs_approval",
                 "The approval is more than 15 minutes old. Approve the plan again.",
@@ -1031,7 +1094,7 @@ impl ProfileStore {
             "plans": self.ledger.plans().iter().filter_map(|id| self.ledger.plan::<Plan>(id).ok().flatten()).map(|p| json!({"plan": p.plan, "change": p.change, "initiator": p.initiator, "at": p.at, "approved": p.approved, "out_of_date": p.base.moved(&now_is.base)})).collect::<Vec<_>>(),
             "last_good": self.last_good_revision(),
             "recovery": profile.changes,
-            "rehearsal": self.rehearsal(profile.changes.rehearsed_within_days).0.map(|r| json!({"at": r.at, "taken_at": r.backup.taken_at, "passed": r.passed, "results": r.results})),
+            "rehearsal": self.rehearsal(profile.changes.rehearsed_within_days).0.map(|r| json!({"at": r.at, "taken_at": r.backup.taken_at, "outcome":r.outcome,"passed": r.passed, "results": r.results})),
         }))
     }
 

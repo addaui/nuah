@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Counts {
@@ -62,13 +62,18 @@ impl Out<'_> {
 
 /// Write everything in `db` as it was at one moment.
 pub fn export(db: &dyn Db, out: &mut dyn Write) -> Result<Counts> {
-    let taken_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    write_all(db, out, taken_at).map(|b| Counts {
+    export_backup(db, out).map(|b| Counts {
         docs: b.docs,
         changes: b.changes,
     })
+}
+
+/// Return the checksum calculated from the source snapshot, before reopening the file.
+pub fn export_backup(db: &dyn Db, out: &mut dyn Write) -> Result<Backup> {
+    let taken_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    write_all(db, out, taken_at)
 }
 
 /// What a backup of `db` would hold, had it been taken at `taken_at`: the same as the file it was restored from, digest included, when
@@ -78,45 +83,54 @@ pub fn measure(db: &dyn Db, taken_at: u64) -> Result<Backup> {
 }
 
 fn write_all(db: &dyn Db, out: &mut dyn Write, taken_at: u64) -> Result<Backup> {
-    let mut b = Backup {
-        taken_at,
-        ..Default::default()
-    };
+    let mut b = Backup::default();
     let mut started = false;
     db.read(&mut |r| {
         // half a file cannot be taken back out of `out`, so a database that asks for a second attempt gets none
         if std::mem::replace(&mut started, true) {
             return Err(Error::internal("transfer: the database was read twice"));
         }
-        let mut out = Out {
-            to: out,
-            hash: Sha256::new(),
-        };
-        out.line(&json!({"nuah_export": 2, "latest_change": r.latest_change()?, "taken_at": b.taken_at}))?;
-        let (mut c, mut i) = (String::new(), String::new());
-        loop {
-            let page = r.scan(&c, &i, PAGE)?;
-            let Some(last) = page.last() else { break };
-            (c, i) = (last.collection.clone(), last.id.clone());
-            for d in &page {
-                out.line(&json!({"doc": d}))?;
-                b.docs += 1;
-                *b.collections.entry(d.collection.clone()).or_default() += 1;
-            }
-        }
-        let mut after = r.oldest_change()?.saturating_sub(1);
-        loop {
-            let page = r.changes_after(after, PAGE)?;
-            let Some(last) = page.last() else { break };
-            after = last.seq;
-            for rec in &page {
-                out.line(&json!({"change": rec}))?;
-                b.changes += 1;
-            }
-        }
-        b.sha256 = format!("{:x}", out.hash.clone().finalize());
-        out.line(&json!({"end": {"docs": b.docs, "changes": b.changes, "collections": b.collections, "sha256": b.sha256}}))
+        b = snapshot(r, out, taken_at)?;
+        Ok(())
     })?;
+    Ok(b)
+}
+
+fn snapshot(r: &dyn DbRead, out: &mut dyn Write, taken_at: u64) -> Result<Backup> {
+    let mut b = Backup {
+        taken_at,
+        ..Default::default()
+    };
+    let mut out = Out {
+        to: out,
+        hash: Sha256::new(),
+    };
+    out.line(
+        &json!({"nuah_export": 2, "latest_change": r.latest_change()?, "taken_at": b.taken_at}),
+    )?;
+    let (mut c, mut i) = (String::new(), String::new());
+    loop {
+        let page = r.scan(&c, &i, PAGE)?;
+        let Some(last) = page.last() else { break };
+        (c, i) = (last.collection.clone(), last.id.clone());
+        for d in &page {
+            out.line(&json!({"doc": d}))?;
+            b.docs += 1;
+            *b.collections.entry(d.collection.clone()).or_default() += 1;
+        }
+    }
+    let mut after = r.oldest_change()?.saturating_sub(1);
+    loop {
+        let page = r.changes_after(after, PAGE)?;
+        let Some(last) = page.last() else { break };
+        after = last.seq;
+        for rec in &page {
+            out.line(&json!({"change": rec}))?;
+            b.changes += 1;
+        }
+    }
+    b.sha256 = format!("{:x}", out.hash.clone().finalize());
+    out.line(&json!({"end": {"docs": b.docs, "changes": b.changes, "collections": b.collections, "sha256": b.sha256}}))?;
     Ok(b)
 }
 
@@ -130,14 +144,28 @@ fn walk(
     let mut text = String::new();
     let mut found = Backup::default();
     let (mut version, mut latest, mut end) = (0, 0, None::<Backup>);
+    // Cap allocations even for a file without a newline. The header and footer count too.
+    const MAX_LINE: u64 = 64 * 1024 * 1024;
+    let mut bytes = 0u64;
+    let mut lines = 0u64;
     loop {
         text.clear();
-        let n = input.read_line(&mut text).map_err(|e| match e.kind() {
-            std::io::ErrorKind::InvalidData => bad("the file is not text"),
-            _ => io(e),
-        })?;
+        let n = (&mut *input)
+            .take(MAX_LINE + 1)
+            .read_line(&mut text)
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidData => bad("the file is not text"),
+                _ => io(e),
+            })?;
         if n == 0 {
             break;
+        }
+        bytes += n as u64;
+        lines += 1;
+        if n as u64 > MAX_LINE || bytes > 1024u64.pow(4) || lines > 100_000_002 {
+            return Err(bad(
+                "backup exceeds 64 MiB per line, 1 TiB total or 100 million records",
+            ));
         }
         if text.trim().is_empty() {
             hash.update(text.as_bytes());
@@ -194,61 +222,56 @@ pub fn verify(input: &mut dyn BufRead) -> Result<Backup> {
     })
 }
 
-/// Read an export into an empty database, in batches. The target must be empty (nothing stored, no change numbers
-/// used); an import that fails part-way leaves a partial database, so [`verify`] the file first, and start again from an empty one.
+/// Stream into one transaction. A truncated file, adapter failure or failed comparison
+/// rolls back the whole import. Legacy exports have no checksum and are for migration only.
 pub fn import(db: &dyn Db, input: &mut dyn BufRead) -> Result<Counts> {
-    let mut empty = false;
-    db.read(&mut |r| {
-        empty = r.scan("", "", 1)?.is_empty() && r.latest_change()? == 0;
-        Ok(())
-    })?;
-    if !empty {
-        return Err(Error::invalid(
-            "target",
-            "the database is not empty; import into a new one",
-        ));
-    }
+    load(db, input, None)
+}
+
+/// Compare both the input and the staged database with the exact backup reviewed by the Host.
+pub fn import_verified(db: &dyn Db, input: &mut dyn BufRead, expected: &Backup) -> Result<Counts> {
+    load(db, input, Some(expected))
+}
+
+fn load(db: &dyn Db, input: &mut dyn BufRead, expected: Option<&Backup>) -> Result<Counts> {
     let mut counts = Counts::default();
-    let mut batch: Vec<Value> = vec![];
-    let flush = |batch: &mut Vec<Value>, counts: &mut Counts| -> Result<()> {
-        let items = std::mem::take(batch);
-        let (mut docs, mut changes) = (0, 0);
-        db.write(&mut |w| {
-            docs = 0;
-            changes = 0;
-            for v in &items {
-                if let Some(d) = v.get("doc") {
-                    w.restore(
-                        serde_json::from_value(d.clone())
-                            .map_err(|e| Error::invalid("export", &format!("bad document: {e}")))?,
-                    )?;
-                    docs += 1;
-                } else if let Some(c) = v.get("change") {
-                    w.restore_change(serde_json::from_value(c.clone()).map_err(|e| {
-                        Error::invalid("export", &format!("bad change record: {e}"))
-                    })?)?;
-                    changes += 1;
-                } else {
-                    return Err(Error::invalid(
-                        "export",
-                        "a line is neither a document nor a change record",
-                    ));
-                }
+    let mut started = false;
+    db.write(&mut |w| {
+        if std::mem::replace(&mut started, true) {
+            return Err(bad("the import stream cannot be retried"));
+        }
+        if !w.scan("", "", 1)?.is_empty() || w.latest_change()? != 0 {
+            return Err(Error::invalid(
+                "target",
+                "the database is not empty; import into a new one",
+            ));
+        }
+        let (backup, latest) = walk(input, &mut |mut v| {
+            if let Some(d) = v.get_mut("doc") {
+                w.restore(
+                    serde_json::from_value(d.take())
+                        .map_err(|e| bad(&format!("bad document: {e}")))?,
+                )?;
+                counts.docs += 1;
+            } else {
+                w.restore_change(
+                    serde_json::from_value(v["change"].take())
+                        .map_err(|e| bad(&format!("bad change record: {e}")))?,
+                )?;
+                counts.changes += 1;
             }
             Ok(())
         })?;
-        counts.docs += docs;
-        counts.changes += changes;
-        Ok(())
-    };
-    let (_, latest) = walk(input, &mut |v| {
-        batch.push(v);
-        if batch.len() >= PAGE {
-            flush(&mut batch, &mut counts)?;
+        w.restore_latest_change(latest)?;
+        if let Some(want) = expected {
+            if backup.as_ref() != Some(want) {
+                return Err(bad("the file differs from the reviewed backup"));
+            }
+            if snapshot(w, &mut std::io::sink(), want.taken_at)? != *want {
+                return Err(bad("the staged data differs from the verified backup"));
+            }
         }
         Ok(())
     })?;
-    flush(&mut batch, &mut counts)?;
-    db.write(&mut |w| w.restore_latest_change(latest))?;
     Ok(counts)
 }

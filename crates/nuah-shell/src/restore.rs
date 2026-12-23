@@ -3,12 +3,12 @@
 //!
 //! A backup is every document and change record of the database, in one file with a checksum. A rehearsal reads it into a copy of its own,
 //! looks through it and starts this program on it; what it found is kept beside the Profile with its date, and a change that puts stored
-//! data at risk shows it (and needs it, when `changes.rehearsed_within_days` says so). A restore goes into an empty database only.
+//! data at risk needs it for persistent storage. A restore goes into an empty database only.
 
 use crate::edit::ProfileStore;
 use crate::ledger::now;
-use nuah_adapters::transfer::{measure, Backup};
-use nuah_adapters::{export, import, verify, SqliteDb};
+use nuah_adapters::transfer::{export_backup, import_verified, Backup};
+use nuah_adapters::{verify, SqliteDb};
 use nuah_kernel::rehearsal::{inspect, Finding, Proof};
 use nuah_kernel::{Category, Core, Db, Distribution, Error, Problem, Result};
 use serde::{Deserialize, Serialize};
@@ -34,8 +34,39 @@ pub struct Rehearsal {
     /// The program it was tried with.
     pub program: String,
     pub results: Vec<Finding>,
-    /// Nothing failed, and the program started on it. What was not tested is in `results`.
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub outcome: String,
+    /// Every required check has affirmative evidence.
     pub passed: bool,
+}
+
+fn outcome(results: &[Finding]) -> &'static str {
+    if results.iter().any(|f| f.is == Proof::Failed) {
+        return "failed";
+    }
+    if results.iter().any(|f| f.is != Proof::Proved)
+        || [
+            "file",
+            "ownership",
+            "documents",
+            "references",
+            "secrets",
+            "start",
+        ]
+        .iter()
+        .any(|name| !results.iter().any(|f| f.of == *name))
+    {
+        return "incomplete";
+    }
+    "verified"
+}
+fn fresh(taken: u64, tried: u64, current: u64, within: Option<u32>) -> bool {
+    taken > 0
+        && taken <= tried
+        && tried <= current
+        && within.is_none_or(|days| current - taken <= u64::from(days) * DAY)
 }
 
 fn file_error(what: &str, path: &Path, e: std::io::Error) -> Error {
@@ -75,6 +106,8 @@ impl ProfileStore {
     /// Write everything the database holds to a new file that only its owner can read. The instance may be running, if its database lets
     /// a second program read.
     pub fn back_up(&self, to: &Path) -> Result<Value> {
+        let _lock = self.lock_profile().map_err(Error::internal)?;
+        let profile = self.base().map_err(Error::internal)?;
         let db = Core::database(&self.chosen()?).map_err(first)?;
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
@@ -83,7 +116,7 @@ impl ProfileStore {
         let file = o.open(to).map_err(|e| file_error("create", to, e))?;
         let done = (|| {
             let mut out = BufWriter::new(file);
-            let n = export(&*db, &mut out)?;
+            let n = export_backup(&*db, &mut out)?;
             if n.docs == 0 {
                 return Err(Error::invalid("database", "the database is empty; one kept in memory can only be read by the program that runs"));
             }
@@ -91,7 +124,17 @@ impl ProfileStore {
                 .and_then(|_| out.get_ref().sync_all())
                 .map_err(|e| file_error("write", to, e))?;
             // read back from the disk, not from what was meant to be written
-            verify(&mut open(to)?)
+            let verified = verify(&mut open(to)?)?;
+            if verified != n {
+                return Err(Error::invalid(
+                    "backup",
+                    "the file differs from the source snapshot",
+                ));
+            }
+            self.ledger
+                .record_backup(&verified.sha256, &profile)
+                .map_err(Error::internal)?;
+            Ok(verified)
         })();
         match done {
             Ok(b) => Ok(
@@ -111,7 +154,7 @@ impl ProfileStore {
         let place = Copy(self.ledger.place_for_a_copy().map_err(Error::internal)?);
         let path = place.0.join("copy.db");
         let copy: Arc<dyn Db> = Arc::new(SqliteDb::open(&path.to_string_lossy())?);
-        import(&*copy, &mut open(from)?)?;
+        import_verified(&*copy, &mut open(from)?, &backup)?;
         let mut results = vec![Finding::new(
             "file",
             Proof::Proved,
@@ -142,16 +185,16 @@ impl ProfileStore {
 
     /// Try a backup out and remember what came of it.
     pub fn rehearse_restore(&self, from: &Path) -> Result<Value> {
+        let _lock = self.lock_profile().map_err(Error::internal)?;
         let (backup, results) = self.try_out(from)?;
-        let is = |f: &Finding, p: Proof| f.is == p;
+        let status = outcome(&results);
         let r = Rehearsal {
             at: now(),
+            profile: self.base().map_err(Error::internal)?,
             backup,
             program: self.program_now(),
-            passed: !results.iter().any(|f| is(f, Proof::Failed))
-                && results
-                    .iter()
-                    .any(|f| f.of == "start" && is(f, Proof::Proved)),
+            outcome: status.into(),
+            passed: status == "verified",
             results,
         };
         self.ledger.keep_rehearsal(&r).map_err(Error::internal)?;
@@ -164,20 +207,21 @@ impl ProfileStore {
     /// Put a backup into the instance's database, which must be empty. It is tried out first, in the same call; `incomplete` goes on when
     /// something in it is missing or does not fit, never when the file itself is damaged.
     pub fn restore_from(&self, from: &Path, yes: bool, incomplete: bool) -> Result<Value> {
+        let _lock = self.lock_profile().map_err(Error::internal)?;
         let (backup, results) = self.try_out(from)?;
         let failed: Vec<&str> = results
             .iter()
-            .filter(|f| f.is == Proof::Failed)
+            .filter(|f| f.is != Proof::Proved)
             .map(|f| f.why.as_str())
             .collect();
-        if !failed.is_empty() && !incomplete {
+        if outcome(&results) != "verified" && !incomplete {
             return Err(Error::reason(
                 Category::Conflict,
                 "restore.incomplete",
                 &format!("Nothing was restored. {} If this is all there is, run it again with --incomplete.", failed.join(" ")),
             ));
         }
-        let mut said = json!({"format": 1, "backup": backup, "results": results, "not_in_backup": NOT_IN_BACKUP,
+        let mut said = json!({"format": 1, "outcome":outcome(&results), "backup": backup, "results": results, "not_in_backup": NOT_IN_BACKUP,
             "comes_back": "Everything is as it was when the backup was taken: accounts, rights and keys taken away since then work again, and what was deleted since is back. Look through them before people sign in."});
         if !yes {
             said["needs_approval"] = json!(true);
@@ -185,28 +229,71 @@ impl ProfileStore {
             return Ok(said);
         }
         let db = Core::database(&self.chosen()?).map_err(first)?;
-        import(&*db, &mut open(from)?)?;
-        // what counts is what is in the database now, not what was sent to it
-        let restored = measure(&*db, backup.taken_at)?;
-        if (restored.docs, restored.changes, &restored.collections)
-            != (backup.docs, backup.changes, &backup.collections)
-        {
-            return Err(Error::internal("the database does not hold what the backup holds; do not use it, start again with an empty one"));
-        }
-        // a database may write a number or a text in another way than the one the backup came from
-        said["identical"] = json!(restored.sha256 == backup.sha256);
-        said["restored"] = json!(restored);
+        import_verified(&*db, &mut open(from)?, &backup)?;
+        said["identical"] = json!(true);
+        said["restored"] = json!(backup);
         Ok(said)
     }
 
-    /// The last rehearsal, and whether it still says something: it passed, with this program, no longer ago than `within` days.
+    /// The last rehearsal, and whether it still says something: it passed, with this program, using the most recent local backup, itself no older than `within` days.
     pub(crate) fn rehearsal(&self, within: Option<u32>) -> (Option<Rehearsal>, bool) {
         let r = self.ledger.rehearsal().ok().flatten();
         let good = r.as_ref().is_some_and(|r| {
             r.passed
+                && r.outcome == "verified"
+                && outcome(&r.results) == "verified"
+                && !r.profile.is_empty()
+                && self
+                    .ledger
+                    .digest_of(
+                        &std::fs::read_to_string(&self.path).unwrap_or_default(),
+                        false,
+                    )
+                    .ok()
+                    .as_ref()
+                    == Some(&r.profile)
+                && self
+                    .ledger
+                    .backup_source()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(sha, profile)| sha == r.backup.sha256 && profile == r.profile)
                 && r.program == self.program_now()
-                && within.is_none_or(|d| now().saturating_sub(r.at) <= u64::from(d) * DAY)
+                && fresh(r.backup.taken_at, r.at, now(), within)
         });
         (r, good)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn incomplete_evidence_never_becomes_verified() {
+        let mut findings: Vec<_> = [
+            "file",
+            "ownership",
+            "documents",
+            "references",
+            "secrets",
+            "start",
+        ]
+        .iter()
+        .map(|key| Finding::new(key, Proof::Proved, "ok"))
+        .collect();
+        assert_eq!(outcome(&findings), "verified");
+        findings[3].is = Proof::NotTested;
+        assert_eq!(outcome(&findings), "incomplete");
+        findings[3].is = Proof::Failed;
+        assert_eq!(outcome(&findings), "failed");
+        findings.remove(3);
+        assert_eq!(outcome(&findings), "incomplete");
+    }
+    #[test]
+    fn rehearsing_today_does_not_refresh_old_data() {
+        assert!(!fresh(1, DAY + 2, DAY + 2, Some(1)));
+        assert!(fresh(2, DAY, DAY + 2, Some(1)));
+        assert!(!fresh(4, 3, 3, None));
+        assert!(!fresh(1, 3, 2, None));
     }
 }
