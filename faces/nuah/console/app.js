@@ -58,7 +58,7 @@ function review(title, node, okLabel) {
 // ---- tabs ----
 let TAB = null;
 function tabs() {
-  const TABS = [["overview", t("Overview"), true], ["config", t("Plugins and settings"), allowed("console.profile.get")], ["history", t("History"), allowed("console.history")], ["auth", t("Sign-in"), allowed("console.auth.switch")], ["accounts", t("Accounts"), allowed("auth.account.list")], ["places", t("From plugins"), places().length + deeds().length > 0], ["storage", t("Storage"), allowed("storage.datasets")], ["simulate", t("Try a change"), allowed("console.change.simulate")], ["personal", t("Added by you"), allowed("personal.list")], ["inspect", t("Inspection"), allowed("inspect.overview")], ["ops", t("Operations"), true], ["live", t("Live"), true]];
+  const TABS = [["overview", t("Overview"), true], ["map", t("Map"), allowed("inspect.map")], ["config", t("Plugins and settings"), allowed("console.profile.get")], ["history", t("History"), allowed("console.history")], ["auth", t("Sign-in"), allowed("console.auth.switch")], ["accounts", t("Accounts"), allowed("auth.account.list")], ["places", t("From plugins"), places().length + deeds().length > 0], ["storage", t("Storage"), allowed("storage.datasets")], ["simulate", t("Try a change"), allowed("console.change.simulate")], ["personal", t("Added by you"), allowed("personal.list")], ["inspect", t("Inspection"), allowed("inspect.overview")], ["ops", t("Operations"), true], ["live", t("Live"), true]];
   const list = TABS.filter((t) => t[2]);
   $("tabs").replaceChildren(...list.map(([id, label]) => h("button", { role: "tab", "aria-selected": String(TAB === id), "data-tab": id, id: "t-" + id, "aria-controls": "tab-" + id, tabindex: TAB === id ? "0" : "-1", onclick: () => go(id) }, label)));
   for (const [id] of TABS) { $("tab-" + id).hidden = id !== TAB; $("tab-" + id).setAttribute("aria-labelledby", "t-" + id); }
@@ -69,7 +69,7 @@ function go(id) {
   tabs(); fillTab();
 }
 function fillTab() {
-  const fill = { config, accounts, auth: authTab, history: historyTab, places: placesTab, personal: personalTab, inspect: inspectTab, storage: storageTab, simulate: simulateTab }[TAB];
+  const fill = { config, map: mapTab, accounts, auth: authTab, history: historyTab, places: placesTab, personal: personalTab, inspect: inspectTab, storage: storageTab, simulate: simulateTab }[TAB];
   if (fill) fill();
 }
 // the arrow keys move between tabs, as in any tab list
@@ -95,6 +95,7 @@ async function load() {
   $("offline").hidden = true;
   const signedIn = !!D.who;
   if (was !== (D.who && D.who.subject)) wipe();
+  skin();
   // An instance whose app has no sign-in lets everyone in as the Owner; the administrator proves it with the admin password. Somebody who signed in sees what their own rights reach.
   const needAdmin = signedIn && D.who.subject === "owner" && !allowed("console.profile.get") && !!(D.operations["auth.sign_in"] && D.operations["auth.sign_in"].allowed !== false);
   $("signin").hidden = signedIn && !needAdmin; $("app").hidden = !signedIn || needAdmin; $("out").hidden = !signedIn;
@@ -179,6 +180,7 @@ function connect() {
   es = new EventSource("/pulse");
   es.addEventListener("ready", () => { $("live").dataset.s = "live"; $("offline").hidden = true; });
   es.onerror = () => { $("live").dataset.s = "down"; $("offline").hidden = false; };
+  for (const kind of Object.keys(D.events || {})) es.addEventListener(kind, () => { if (heardBySkin.includes(kind)) skin(); });
   es.addEventListener("personal.changed", () => { if (TAB === "personal") personalTab(); });
   es.addEventListener("closed", () => load());
   for (const kind of [...Object.keys(D.events || {}), "reset"]) es.addEventListener(kind, (ev) => {

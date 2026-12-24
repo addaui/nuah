@@ -11,7 +11,9 @@ fn read(f: &str) -> String {
         .join(f);
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{f}: {e}"))
 }
-const SCRIPTS: [&str; 5] = ["text.js", "form.js", "app.js", "look.js", "data.js"];
+const SCRIPTS: [&str; 7] = [
+    "text.js", "form.js", "skin.js", "app.js", "look.js", "map.js", "data.js",
+];
 
 fn arabic() -> serde_json::Map<String, Value> {
     let t = read("text.ar.js");

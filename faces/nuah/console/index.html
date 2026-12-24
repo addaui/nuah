@@ -58,6 +58,18 @@
       <div class="split"><div><h2 class="flush">From plugins</h2><div id="place-list"></div><div id="place-actions"></div></div><div id="place-view"></div></div>
     </div>
 
+    <div id="tab-map" class="tab" role="tabpanel" hidden>
+      <div id="map-state"></div>
+      <div id="map-body" hidden>
+        <div class="map-bars">
+          <div class="toolbar" role="group" aria-label="Show"><span class="muted">Show</span><div id="map-level" class="deeds"></div></div>
+          <div class="toolbar" role="group" aria-label="Colour by"><span class="muted">Colour by</span><div id="map-lens" class="deeds"></div></div>
+          <div class="toolbar"><label class="inline"><span class="muted">Follow</span><select id="map-follow"></select></label><label id="map-off-box" class="inline"><input id="map-show-off" type="checkbox"> <span>Show what is off</span></label><button id="map-clear">Clear</button><button id="map-again">Read again</button></div>
+        </div>
+        <div class="map-wrap"><div class="map-room"><div id="map-lines" aria-hidden="true"></div><div id="map-floors"></div></div><aside id="map-about" aria-label="About what is chosen"><h2 id="map-head" class="flush" tabindex="-1" dir="auto"></h2><div id="map-side"></div></aside></div>
+      </div>
+    </div>
+
     <div id="tab-storage" class="tab" role="tabpanel" hidden>
       <h2 class="flush">What is stored</h2><p class="muted">How much each plugin keeps, also one that is off or gone. What is in it is never shown here.</p>
       <div id="storage-err" class="err" role="alert" dir="auto"></div><div id="storage-sets"></div>
@@ -102,8 +114,10 @@
 <script src="text.ar.js"></script>
 <script src="text.js"></script>
 <script src="form.js"></script>
+<script src="skin.js"></script>
 <script src="app.js"></script>
 <script src="look.js"></script>
+<script src="map.js"></script>
 <script src="data.js"></script>
 </body>
 </html>

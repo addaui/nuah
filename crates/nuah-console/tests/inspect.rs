@@ -644,3 +644,90 @@ fn the_plugin_says_everything_about_itself_and_needs_the_grant() {
         .values()
         .all(|o| o.kind == OpKind::Query));
 }
+
+/// The map of the plugins: each with what places it, and why each is tied to another.
+#[test]
+fn the_map_says_who_is_tied_to_whom_and_why() {
+    let c = start();
+    let m = look(&c, "admin", "inspect.map", json!({}));
+    let of = |id: &str| {
+        m["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap_or_else(|| panic!("{id}"))
+            .clone()
+    };
+    let links = m["links"].as_array().unwrap();
+    let link = |from: &str, to: &str, how: &str| {
+        links
+            .iter()
+            .find(|l| l["from"] == from && l["to"] == to && l["how"] == how)
+            .cloned()
+    };
+    let notes = of("@t/notes");
+    assert_eq!(notes["version"], "1.2.0");
+    assert_eq!(
+        notes["operations"],
+        json!(["note.add", "note.list", "note.purge_all"])
+    );
+    assert_eq!(notes["events"], json!(["note.added"]));
+    assert_eq!(notes["capabilities"], json!(["emit"]));
+    assert_eq!(of("@nuah/db-memory")["fills"], "db");
+    // asked for by an import that is not optional, so it cannot do without
+    let asks = link("@t/pad", "@t/notes", "asks").unwrap();
+    assert_eq!(
+        (asks["what"].clone(), asks["needed"].clone()),
+        (json!(["note.list"]), json!(true))
+    );
+    let checks = link("@t/guard", "@t/notes", "checks").unwrap();
+    assert_eq!(
+        (checks["what"].clone(), checks["needed"].clone()),
+        (json!(["note.add"]), json!(false))
+    );
+    assert_eq!(
+        link("@t/ear", "@t/notes", "hears").unwrap()["what"],
+        json!(["note.added"])
+    );
+    // a Listener is kept in the database, so whoever listens stands on it
+    assert_eq!(
+        link("@t/ear", "@nuah/db-memory", "stands").unwrap()["what"],
+        json!(["db"])
+    );
+    assert!(
+        links.iter().all(|l| l["from"] != l["to"]),
+        "nobody is tied to themselves"
+    );
+    assert_eq!(
+        m["generation"],
+        look(&c, "admin", "inspect.overview", json!({}))["generation"]
+    );
+    // it is the whole composition, so it is for who may see that
+    assert_eq!(
+        call(&c, "member", "inspect.map", json!({}))
+            .unwrap_err()
+            .category,
+        Category::Denied
+    );
+}
+
+/// The Console has a look of its own, and one plugin may bring the look a person chose. It is asked for by an Extension point, so the
+/// Console knows no plugin by name and works the same without one (doctrine FACE-01).
+#[test]
+fn a_plugin_may_bring_the_persons_look_to_the_console() {
+    let m = nuah_console::Console.manifest();
+    let p = &m.defines.extension_points["console.look"];
+    assert!(p.browser);
+    assert_eq!(
+        (p.version.as_str(), json!(p.policy)),
+        ("1.0.0", json!("single"))
+    );
+    assert!(
+        !m.requires
+            .extension_points
+            .iter()
+            .any(|r| r.starts_with("console.look")),
+        "nobody has to bring one"
+    );
+}

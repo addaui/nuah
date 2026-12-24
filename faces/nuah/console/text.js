@@ -4,8 +4,9 @@
 // What plugins, people and the instance itself say is shown as it came, in its own direction.
 const LANG = (() => {
   const known = ["en", "ar"];
-  let kept = null; try { kept = localStorage.getItem("nuah.console.lang"); } catch {}
-  return [kept, ...(navigator.languages || []).map((l) => l.split("-")[0])].find((l) => known.includes(l)) || "en";
+  // what was chosen here; what the person chose for themselves (skin.js keeps it); what was chosen at setup; what the browser asks for
+  const kept = ["nuah.console.lang", "nuah.console.person-lang", "nuah-lang"].map((k) => { try { return localStorage.getItem(k); } catch { return null; } });
+  return [...kept, ...(navigator.languages || []).map((l) => l.split("-")[0])].find((l) => known.includes(l)) || "en";
 })();
 const RTL = LANG === "ar";
 const TEXTS = LANG === "ar" ? window.NUAH_AR : {};

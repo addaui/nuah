@@ -9,6 +9,7 @@
 //!   inspect.influence   who takes part in an Operation, in order, and what happens without each
 //!   inspect.recent      the requests seen lately
 //!   inspect.trace       what was seen of one request, and what is unknown
+//!   inspect.map         the plugins, and who is tied to whom and why
 //!   inspect.context     bounded context for somebody, or an agent, who works on one part
 //!
 //! Who holds `inspect.all` sees the whole composition; everybody else what they could use themselves. What a change would do is the Host's
@@ -16,6 +17,7 @@
 
 use nuah_kernel::*;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Inspect;
 
@@ -206,6 +208,111 @@ fn context(look: &Inspection, i: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// The plugins of the running composition, each with the facts that place it, and every tie between two of them with its reason:
+/// `needs` it by name, `asks` it for something, `adds` to an Extension point of it, `reads` its data, `checks` its work first or after,
+/// `hears` its Events, or `stands` on it because it fills a Port. `needed` is false where it also works without.
+fn map(look: &Inspection) -> Value {
+    let s = look.snapshot();
+    let kind: BTreeMap<&str, NodeKind> = s.nodes.iter().map(|n| (n.id.as_str(), n.kind)).collect();
+    let bare = |id: &str| id.split_once(':').map_or(id, |x| x.1).to_string();
+    // who owns a part, and who fills a Port
+    let (mut owner, mut fills) = (BTreeMap::new(), BTreeMap::<&str, Vec<&str>>::new());
+    for e in &s.edges {
+        match e.relation {
+            Relation::Owns => {
+                owner.insert(e.to.as_str(), e.from.as_str());
+            }
+            Relation::Fills => fills.entry(&e.to).or_default().push(&e.from),
+            _ => {}
+        }
+    }
+    let manifests: BTreeMap<String, Value> = s
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Plugin)
+        .filter_map(|n| Some((n.id.clone(), look.declaration(&n.id)?.1)))
+        .collect();
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    // an import a plugin can do without, and what it only adds where there is a place for it
+    let spare = |from: &str, op: &str| {
+        let imports = manifests[from]["imports"].as_object();
+        let mut of = imports
+            .into_iter()
+            .flat_map(|o| o.values())
+            .filter(|i| list(&i["operations"]).iter().any(|o| o == op))
+            .peekable();
+        of.peek().is_some() && of.all(|i| i["optional"] == true)
+    };
+    let extra = |from: &str, point: &str| {
+        list(&manifests[from]["provides"])
+            .iter()
+            .any(|p| p["extension_point"] == point && p["optional"] == true)
+    };
+    let mut ties: BTreeMap<(String, String, &str), (BTreeSet<String>, bool)> = BTreeMap::new();
+    let mut tie = |from: &str, to: &str, how: &'static str, what: Option<String>, needed: bool| {
+        if from != to {
+            let t = ties.entry((bare(from), bare(to), how)).or_default();
+            t.0.extend(what);
+            t.1 |= needed;
+        }
+    };
+    for e in &s.edges {
+        let (from, to, what) = (e.from.as_str(), e.to.as_str(), bare(&e.to));
+        let of = owner.get(to).copied();
+        match (e.relation, of) {
+            (Relation::DependsOn, _) => tie(from, to, "needs", None, true),
+            (Relation::MayDispatch, Some(of)) => {
+                let needed = !spare(from, &what);
+                tie(from, of, "asks", Some(what), needed);
+            }
+            (Relation::Provides, Some(of)) if e.evidence == Evidence::Resolved => {
+                let needed = !extra(from, &what);
+                tie(from, of, "adds", Some(what), needed);
+            }
+            (Relation::Uses, Some(of)) if kind.get(to) == Some(&NodeKind::Collection) => {
+                tie(from, of, "reads", Some(what), true)
+            }
+            (Relation::Intercepts, Some(of)) => {
+                if let Some(by) = owner.get(from) {
+                    tie(by, of, "checks", Some(what), false);
+                }
+            }
+            (Relation::ListensTo, Some(of)) => {
+                if let Some(by) = owner.get(from) {
+                    tie(by, of, "hears", Some(what), false);
+                }
+            }
+            (Relation::Requires, _) if kind.get(to) == Some(&NodeKind::Port) => {
+                for on in fills.get(to).into_iter().flatten() {
+                    tie(from, on, "stands", Some(what.clone()), true);
+                }
+            }
+            _ => {}
+        }
+    }
+    let names = |v: &Value| {
+        v.as_object()
+            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let plugins: Vec<Value> = manifests
+        .values()
+        .map(|m| {
+            let look = if !m["theme"].is_null() { Some("theme") } else if !m["fonts"].is_null() { Some("fonts") } else { None };
+            json!({"id": m["id"], "name": m["name"], "version": m["version"], "description": m["description"], "face": m["face"], "fills": m["fills"], "brings": look,
+                "capabilities": list(&m["requires"]["capabilities"]).into_iter().filter(|c| !c.as_str().unwrap_or("").contains(':')).collect::<Vec<_>>(),
+                "operations": names(&m["operations"]), "events": names(&m["events"]), "collections": list(&m["data"]["collections"]),
+                "points": names(&m["defines"]["extension_points"]), "provides": list(&m["provides"]).iter().map(|p| p["extension_point"].clone()).collect::<Vec<_>>(),
+                "places": list(&m["destinations"]).len()})
+        })
+        .collect();
+    let links: Vec<Value> = ties
+        .into_iter()
+        .map(|((from, to, how), (what, needed))| json!({"from": from, "to": to, "how": how, "what": what, "needed": needed}))
+        .collect();
+    json!({"basis": s.basis, "reach": s.reach, "generation": s.generation, "contract": s.contract, "at": s.at, "plugins": plugins, "links": links, "unknown": s.unknown})
+}
+
 impl Plugin for Inspect {
     fn manifest(&self) -> Manifest {
         let object = |fields: Value, required: &[&str]| json!({"type": "object", "additionalProperties": false, "required": required, "properties": fields});
@@ -213,8 +320,8 @@ impl Plugin for Inspect {
         let open = |required: &[&str]| {
             let any = json!({"type": "object", "additionalProperties": true});
             let field = |name: &str| match name {
-                "nodes" | "edges" | "path" | "contributions" | "requests" | "operations"
-                | "steps" | "omitted" => json!({"type": "array", "items": any}),
+                "nodes" | "edges" | "plugins" | "links" | "path" | "contributions" | "requests"
+                | "operations" | "steps" | "omitted" => json!({"type": "array", "items": any}),
                 "unknown" | "rules" | "forbidden" | "gaps" => {
                     json!({"type": "array", "items": {"type": "string"}})
                 }
@@ -241,11 +348,18 @@ impl Plugin for Inspect {
         let snap = |more: &[&str]| open(&[&head[..], more].concat());
         let query = |description: &str, input: Value, output: Value, reasons: &Value| json!({"kind": "query", "permission": "inspect.read", "description": description, "input": input, "output": output, "reasons": reasons});
         let none = json!({});
+        let mut whole_map = query(
+            "The plugins that run and every tie between two of them, with its reason. For who may see the whole composition",
+            object(json!({}), &[]),
+            snap(&["plugins", "links", "unknown"]),
+            &none,
+        );
+        whole_map["permission"] = json!("inspect.all");
         let mut small = stale.clone();
         small["inspect.too_small"] =
             json!("The rules and warnings alone do not fit in that length");
         serde_json::from_value(json!({
-            "manifest": 2, "id": "@nuah/inspect", "version": "0.1.0", "name": "Inspection", "publisher": "nuah", "namespaces": ["inspect"],
+            "manifest": 2, "id": "@nuah/inspect", "version": "0.2.0", "name": "Inspection", "publisher": "nuah", "namespaces": ["inspect"],
             "description": "Shows what the running instance is made of, how it is connected and what was seen to run, to each person as far as they may see",
             "requires": {"capabilities": ["inspect"]},
             "permissions": {
@@ -263,6 +377,7 @@ impl Plugin for Inspect {
                     object(json!({"operation": name, "plugin": name}), &[]), open(&["generation", "contributions", "withheld", "unknown"]), &none),
                 "inspect.recent": query("The requests seen lately, newest first. Kept in memory and bounded: what is not here is unknown", object(json!({"limit": whole(1, 200)}), &[]), open(&["evidence", "since", "lost", "requests"]), &none),
                 "inspect.trace": query("What was seen of one request beside what could have taken part. Its content is never kept", object(json!({"request": name}), &["request"]), open(&["known", "evidence", "complete", "operations", "steps"]), &none),
+                "inspect.map": whole_map,
                 "inspect.context": query("Bounded context for work on an operation or a plugin: its contract, relationships, examples, the rules that hold and what is forbidden. Text by the plugin's author stands apart",
                     object(json!({"id": name, "most": whole(1, MOST_EVER), "sections": {"type": "array", "maxItems": 4, "items": {"type": "string", "enum": ["contract", "dependencies", "examples", "untrusted"]}}, "generation": words}), &["id"]),
                     open(&["generation", "rules", "forbidden", "warning", "gaps", "omitted", "complete"]), &small)
@@ -314,6 +429,7 @@ impl Plugin for Inspect {
         b.op("inspect.trace", |tx, i| {
             Ok(look(tx)?.trace(text(&i, "request")))
         });
+        b.op("inspect.map", |tx, _| Ok(map(&look(tx)?)));
         b.op("inspect.context", |tx, i| context(&look(tx)?, &i));
     }
 }

@@ -235,7 +235,7 @@ async function differs(revision) {
 }
 // Nothing one person was shown stays for the next one, or after access ends.
 function forget() {
-  PLACE = GEN = null;
+  PLACE = GEN = null; forgetMap();
   for (const id of ["place-list", "place-actions", "place-view", "personal", "personal-result", "personal-err", "inspect-over", "inspect-list", "inspect-part", "inspect-recent", "inspect-trace", "storage-owner", "storage-sets", "storage-holds", "storage-gone", "storage-err", "simulate-what", "simulate-out", "simulate-err"]) { asked.delete($(id)); $(id).replaceChildren(); }
   $("personal-new").value = $("inspect-find").value = $("simulate-cases").value = "";
 }

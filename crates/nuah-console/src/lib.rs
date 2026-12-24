@@ -74,10 +74,12 @@ impl Plugin for Console {
         tried["required"] = json!(["cases"]);
         let sides = json!({"type":"object","properties":{"from":side,"to":side},"additionalProperties":false});
         serde_json::from_value(json!({
-            "id": "@nuah/console", "version": "0.6.0", "name": "Console", "namespaces": ["console"],
+            "id": "@nuah/console", "version": "0.7.0", "name": "Console", "namespaces": ["console"],
             "description": "A generic Face that shows the Core's Operations and health, and lets an administrator change the configuration",
             "requires": {"plugins": ["@nuah/http"], "capabilities": ["shell"]},
             "face": "console",
+            "defines": {"extension_points": {"console.look": {"policy": "single", "browser": true, "version": "1.0.0", "input": {"type": "object"},
+                "description": "The look and language a person chose, for the Console to follow; without one it keeps its own. A Browser module whose default export is {version, events, look(place)}. `place` is {describe, call(operation, input), dark, language}; the answer is null, or {scheme: light or dark, language, values} where values may name bg, surface, text, muted, line, accent, accent-ink, primary, on-primary, danger, warn, ok, radius, font, size. `events` names what is heard when the choice changes"}}},
             "offers": {
                 "areas": ["administration"], "openers": true,
                 "views": ["nuah/value@1", "nuah/list@1", "nuah/checks@1", "nuah/metrics@1"],
