@@ -795,6 +795,21 @@ impl Core {
             .collect()
     }
 
+    /// The personal settings the active plugins declare (`Manifest::person_settings`), as `{key, plugin, schema}` by plugin id, then key.
+    pub fn person_settings(&self) -> Vec<Value> {
+        self.inner.person_settings()
+    }
+
+    /// What the active Face called `face` says it can show, when it says.
+    pub fn face_offers(&self, face: &str) -> Option<crate::face::FaceOffers> {
+        self.inner.face_offers(face)
+    }
+
+    /// The ids of the active themes.
+    pub fn theme_ids(&self) -> Vec<String> {
+        self.inner.theme_ids()
+    }
+
     pub fn plugin_ids(&self) -> Vec<String> {
         self.inner.plan.active.keys().cloned().collect()
     }

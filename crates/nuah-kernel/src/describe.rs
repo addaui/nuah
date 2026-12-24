@@ -121,6 +121,7 @@ impl Core {
             "envelope": ENVELOPE_VERSION, "contract": inner.plan.hash, "profile": inner.profile_name,
             "who": who, "plugins": plugins, "operations": ops, "events": events,
             "permissions": perms, "themes": themes, "fonts": fonts, "extension_points": points, "slots": slots,
+            "person_settings": inner.described_person_settings(),
             "destinations": inner.destinations(who), "openers": inner.openers(who), "browser": self.browser_modules(),
         });
         // what the instance is built from, for a signed-in person (ADR 0100)

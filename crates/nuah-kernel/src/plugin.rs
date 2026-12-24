@@ -372,6 +372,18 @@ impl<'a> Tx<'a> {
             .filter_map(|a| a.manifest.fonts.clone())
             .collect()
     }
+    /// The personal settings the active plugins declare, as [`Core::person_settings`] lists them. Read only.
+    pub fn person_settings(&self) -> Vec<Value> {
+        self.inner.person_settings()
+    }
+    /// What the active Face called `face` says it can show, when it says.
+    pub fn face_offers(&self, face: &str) -> Option<crate::face::FaceOffers> {
+        self.inner.face_offers(face)
+    }
+    /// The ids of the active themes, so a chosen one can be checked.
+    pub fn theme_ids(&self) -> Vec<String> {
+        self.inner.theme_ids()
+    }
     pub fn has_feature(&self, name: &str) -> bool {
         self.inner.features.has(name)
     }
@@ -1275,6 +1287,18 @@ impl<'a> Outbound<'a> {
     /// The font data of every enabled font plugin: what an outbound Operation that stores fonts may fetch (ADR 0090).
     pub fn font_data(&self) -> Vec<Value> {
         self.core.font_data()
+    }
+    /// The personal settings the active plugins declare, as [`Core::person_settings`] lists them.
+    pub fn person_settings(&self) -> Vec<Value> {
+        self.core.person_settings()
+    }
+    /// What the active Face called `face` says it can show, when it says.
+    pub fn face_offers(&self, face: &str) -> Option<crate::face::FaceOffers> {
+        self.core.face_offers(face)
+    }
+    /// The ids of the active themes.
+    pub fn theme_ids(&self) -> Vec<String> {
+        self.core.theme_ids()
     }
     /// The shell's services. Needs the capability `shell`, granted in the Profile.
     pub fn shell(&self) -> Result<Arc<dyn ShellServices>> {

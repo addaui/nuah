@@ -2,11 +2,12 @@
 //! The settings each person has for themselves, as a plugin declares them (`person_settings`). A declaration is a schema whose
 //! properties are the settings. It only says what may be chosen: the values are a person's data.
 
-use crate::face::word;
+use crate::core::Inner;
+use crate::face::{word, FaceOffers};
 use crate::manifest::Manifest;
 use crate::resolver::{problem, Problem};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Who has to act for a setting to take effect (`x-drawn-by`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,59 @@ pub fn drawn_by(p: &Value) -> DrawnBy {
     }
 }
 
+/// Reading what the active plugins declared.
+impl Inner {
+    pub(crate) fn person_settings(&self) -> Vec<Value> {
+        self.plan
+            .active
+            .iter()
+            .flat_map(|(plugin, a)| {
+                let props = a.manifest.person_settings["properties"].as_object();
+                props
+                    .into_iter()
+                    .flatten()
+                    .map(move |(key, p)| json!({"key": key, "plugin": plugin, "schema": p}))
+            })
+            .collect()
+    }
+
+    pub(crate) fn face_offers(&self, face: &str) -> Option<FaceOffers> {
+        self.plan
+            .active
+            .values()
+            .find(|a| a.manifest.face.as_deref() == Some(face))
+            .and_then(|a| a.manifest.offers.clone())
+    }
+
+    pub(crate) fn theme_ids(&self) -> Vec<String> {
+        self.plan
+            .active
+            .iter()
+            .filter(|(_, a)| a.manifest.theme.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// `person_settings`, each with the Faces that said they do not use it.
+    pub(crate) fn described_person_settings(&self) -> Vec<Value> {
+        let mut items = self.person_settings();
+        for item in &mut items {
+            let key = item["key"].as_str().unwrap_or_default();
+            let by = drawn_by(&item["schema"]);
+            let unused: BTreeSet<&String> = self
+                .plan
+                .active
+                .values()
+                .filter_map(|a| Some((a.manifest.face.as_ref()?, a.manifest.offers.as_ref()?)))
+                .filter(|(_, offers)| offers.uses(key, &by) == Some(false))
+                .map(|(face, _)| face)
+                .collect();
+            item["unused_by"] = json!(unused);
+        }
+        items
+    }
+}
+
 /// Rules of the installation's settings that mean nothing for a person's.
 const NOT_PERSONAL: [&str; 3] = ["x-tier", "x-apply", "x-secret"];
 
@@ -42,6 +96,12 @@ pub fn problems(m: &Manifest) -> Vec<String> {
         .filter(|x| m.person_settings.get(**x).is_some())
     {
         out.push(format!("personal settings cannot have {x}"));
+    }
+    if m.person_settings["type"] != "object" {
+        out.push("personal settings are an object: `type: \"object\"`".into());
+    }
+    if m.person_settings.get("oneOf").is_some() {
+        out.push("personal settings cannot have oneOf".into());
     }
     let Some(props) = m.person_settings["properties"].as_object() else {
         out.push("personal settings are listed under `properties`".into());

@@ -151,6 +151,7 @@ pub struct FaceOffers {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<BTreeMap<String, Draws>>,
     /// The browser Extension points it hosts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<String>,
 }
 
