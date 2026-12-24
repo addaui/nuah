@@ -399,6 +399,8 @@ impl Inner {
                             at: rec.at,
                             actor: rec.actor.clone(),
                             operation: rec.operation.clone(),
+                            delegation: crate::delegation::delegation_in(rec.via.as_deref())
+                                .map(String::from),
                             event: ev.clone(),
                             member,
                         };

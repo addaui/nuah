@@ -52,7 +52,12 @@ fn ended() -> Error {
 
 /// The delegation this Identity acts under, if it does.
 fn under(who: &Identity) -> Option<&str> {
-    who.via.as_deref().and_then(|v| v.strip_prefix(VIA))
+    delegation_in(who.via.as_deref())
+}
+
+/// The delegation a `via` names; an API key is another way in and names none.
+pub(crate) fn delegation_in(via: Option<&str>) -> Option<&str> {
+    via.and_then(|v| v.strip_prefix(VIA))
 }
 
 impl Inner {

@@ -35,6 +35,10 @@ pub struct Delivery {
     pub at: Millis,
     pub actor: String,
     pub operation: String,
+    /// The delegation the work ran under, when a plugin did it for a person who was away: a plugin that starts work by what it hears
+    /// can tell its own work apart, and so not go round in circles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<String>,
     pub event: Event,
     /// The member of the import it came through, when the Listener names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

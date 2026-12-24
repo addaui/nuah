@@ -16,9 +16,10 @@ impl Service for Idle {
 impl Plugin for Clockwork {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({"id":"@test/clockwork","version":"1.0.0","namespaces":["clockwork"],
-            "requires":{"capabilities":["serve","delegate"]},
+            "requires":{"capabilities":["serve","delegate","emit"]},
+            "events":{"clockwork.rang":{}},"listeners":[{"id":"clockwork.hear","on":["clockwork.rang"],"handler":"clockwork.hear"}],
             "permissions":{"clockwork.own":{"default":["plugin:@test/clockwork"]}},
-            "operations":{"clockwork.approve":{"kind":"command"},"clockwork.end":{"kind":"command"},"clockwork.list":{"kind":"query"},
+            "operations":{"clockwork.approve":{"kind":"command"},"clockwork.end":{"kind":"command"},"clockwork.list":{"kind":"query"},"clockwork.ring":{"kind":"command"},
                 "clockwork.tidy":{"kind":"command","permission":"clockwork.own"},
                 "clockwork.via_self":{"kind":"outbound"}}})).unwrap()
     }
@@ -30,6 +31,14 @@ impl Plugin for Clockwork {
         });
         b.op("clockwork.end", |tx, i| {
             Ok(json!(tx.revoke_delegation(i["id"].as_str().unwrap())?))
+        });
+        b.op("clockwork.ring", |tx, _| {
+            tx.emit("clockwork.rang", Audience::subject("ada"), json!({}))?;
+            Ok(json!({}))
+        });
+        b.listener("clockwork.hear", |_, d| {
+            HEARD.lock().unwrap().push(d.delegation.clone());
+            Ok(())
         });
         b.op("clockwork.list", |tx, _| Ok(json!(tx.delegations()?)));
         b.op("clockwork.tidy", |tx, _| Ok(json!(tx.who().acting_for)));
@@ -77,6 +86,8 @@ impl Plugin for Shop {
         });
     }
 }
+/// The approval behind each ring heard. Only one test rings.
+static HEARD: Mutex<Vec<Option<String>>> = Mutex::new(vec![]);
 thread_local!(static CORE: std::cell::RefCell<Option<Core>> = const { std::cell::RefCell::new(None) });
 
 /// Sign-in with one account that a test can close or change.
@@ -343,4 +354,21 @@ fn a_plugin_acting_as_itself_records_whose_request_it_was() {
         w.ask("clockwork.via_self", json!({})).unwrap(),
         json!("ada")
     );
+}
+
+#[test]
+fn an_event_tells_who_hears_it_whether_an_approval_was_behind_it() {
+    let w = world();
+    w.ask("clockwork.ring", json!({})).unwrap();
+    let id = w.approve(&["clockwork.ring"]);
+    w.service
+        .call_delegated(&id, "clockwork.ring", json!({}))
+        .unwrap();
+    // the Core's own upkeep may be delivering at the same moment
+    let started = std::time::Instant::now();
+    while HEARD.lock().unwrap().len() < 2 && started.elapsed().as_secs() < 10 {
+        let _ = w.core.drain_listeners();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(*HEARD.lock().unwrap(), [None, Some(id)]);
 }
