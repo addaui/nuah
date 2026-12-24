@@ -279,26 +279,28 @@ async function historyTab() {
     r.revision === s.chosen.revision || !allowed("console.compare") ? null : h("button", { onclick: () => differs(r.revision).catch((e) => (err.textContent = say(e))) }, t("What differs from now")))));
 }
 
-// ---- sign-in (ADR 0085): how people sign in, with every option and what each means ----
-const AUTH_TEXT = {
-  "@nuah/auth-open": [t("No sign-in"), t("Whoever opens the app is the Owner. Fine for one person on a private computer or network. Anyone who can reach the address can read, change and delete everything.")],
-  "@nuah/auth-local": [t("Single user, no sign-in"), t("Nobody signs in: you are always the administrator. Only for an instance that nobody else can reach (the same computer).")],
-  "@nuah/auth-password": [t("Accounts with passwords"), t("People sign in with a name and a password. You can add more people, give roles, and share safely. Recommended before sharing anything with the world.")],
+// ---- sign-in (ADR 0085): how people sign in. Every plugin that fills `auth` is a way, shown as its own Manifest describes it, so a new
+// one fits in by itself; what the Console adds about it follows from what the plugin declares. ----
+const firstAccount = (p) => !!((((p.settings_schema || {}).properties || {}).accounts || {})["x-first-account"]);
+const closeOnly = (p) => p.safe_reach === "this-computer";
+/** The ways to sign in: those with accounts first (the ones to recommend), those that are safe only where nobody else can reach them last. */
+const signInWays = (plugins) => {
+  const rank = (p) => (firstAccount(p) ? 0 : closeOnly(p) ? 2 : 1);
+  return plugins.filter((p) => p.fills === "auth").sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
 };
 async function authTab() {
   const box = $("auth"); box.textContent = "";
   let state; try { state = (await call("console.profile.get", {})).output; } catch (e) { box.textContent = say(e); return; }
   const on = (id) => !!(state.profile.plugins && state.profile.plugins[id] && state.profile.plugins[id].enabled);
-  // accounts first: it is the one to recommend; the rest in a steady order
-  const rank = (id) => ["@nuah/auth-password", "@nuah/auth-open", "@nuah/auth-local"].indexOf(id) + 1 || 9;
-  const options = state.plugins.filter((p) => p.fills === "auth").sort((a, b) => rank(a.id) - rank(b.id));
-  const wasOpen = on("@nuah/auth-open");
+  const options = signInWays(state.plugins);
+  // without accounts everybody is one and the same person, the Owner: what they made goes to the first account
+  const wasOpen = options.some((p) => on(p.id) && !firstAccount(p)) && !!D.who && D.who.subject === "owner";
   box.append(h("p", {}, wasOpen ? t("This instance has no sign-in: whoever can reach it is the Owner. Choose how people should sign in.") : t("Choose how people sign in. Everything people made stays theirs.")));
   if (wasOpen) box.append(h("p", { class: "muted" }, t("When you switch to accounts, you make the first administrator now. That account becomes the Owner: all the pages, projects and shares made so far stay theirs.")));
   for (const p of options) {
-    const [title, text] = AUTH_TEXT[p.id] || [nameOf(p.id), p.description || ""];
-    const first = p.settings_schema && p.settings_schema.properties && p.settings_schema.properties.accounts && p.settings_schema.properties.accounts["x-first-account"];
-    const form = first && !on(p.id) ? h("form", { class: "grid" },
+    // the texts of the ways that come with Nuah have an Arabic; another plugin's stand as it wrote them
+    const title = p.name ? t(p.name) : nameOf(p.id);
+    const form = firstAccount(p) && !on(p.id) ? h("form", { class: "grid" },
       h("label", {}, t("Username"), h("input", { name: "username", required: true, autocomplete: "username", autocapitalize: "none", spellcheck: false })),
       h("label", {}, t("Your password (8 characters or more)"), h("input", { name: "password", type: "password", required: true, minlength: 8, autocomplete: "new-password" })),
       h("button", { class: "primary", type: "submit" }, t("Switch to: {0}", title))) : (on(p.id) ? null : h("form", {}, h("button", { class: "primary", type: "submit" }, t("Switch to: {0}", title))));
@@ -313,7 +315,10 @@ async function authTab() {
         $("auth-msg").textContent = out.adopts_owner ? t("Saved. Restart to use it, then sign in as {0}. Everything the Owner made is yours.", "@" + input.username) : t("Saved. Restart to use it.");
       } catch (x) { $("auth-err").textContent = say(x); }
     });
-    box.append(h("div", { class: "plugin" + (on(p.id) ? " on" : "") }, h("div", { class: "head" }, h("span", { class: "name" }, title), on(p.id) ? h("span", { class: "chip" }, t("in use")) : null), h("div", { class: "desc" }, text), form));
+    box.append(h("div", { class: "plugin" + (on(p.id) ? " on" : "") }, h("div", { class: "head" }, h("span", { class: "name", dir: "auto" }, title), on(p.id) ? h("span", { class: "chip" }, t("in use")) : null),
+      p.description ? h("div", { class: "desc", dir: "auto" }, t(p.description)) : null,
+      firstAccount(p) ? h("div", { class: "desc" }, t("You can add more people, give roles, and share safely. Recommended before sharing anything with the world.")) : null,
+      closeOnly(p) ? h("div", { class: "desc" }, t("Fine for one person on a private computer or network. Anyone who can reach the address can read, change and delete everything.")) : null, form));
   }
 }
 $("auth-restart").addEventListener("click", async () => {
@@ -477,7 +482,7 @@ function markCard(el) {
 function card(p) {
   const st = P[p.id], needs = [
     ...(p.fills ? [t("fills {0}", p.fills)] : []), ...(p.provides || []).map((x) => t("provides {0}", x)), ...(p.defines || []).map((x) => t("defines {0}", x.name)),
-    ...(p.requires.plugins || []).map((x) => t("needs {0}", x)), ...(p.asks || []).map((a) => t("may {0}", a.grant)), ...(p.requires.ports || []).map((x) => t("uses {0}", x))];
+    ...[...(p.requires.plugins || []), ...(p.requires.extension_points || [])].map((x) => t("needs {0}", x)), ...(p.asks || []).map((a) => t("may {0}", a.grant)), ...(p.requires.ports || []).map((x) => t("uses {0}", x))];
   const sw = h("input", { type: "checkbox", id: "sw-" + p.id, "aria-label": t("Switch {0} on", p.id) });
   sw.checked = st.enabled;
   sw.addEventListener("change", () => { st.enabled = sw.checked; if (st.enabled && schemaHasFields(p) && !st.form) st.form = SettingsForm.build(p.settings_schema, st.settings, touch); draw(); touch(true); });

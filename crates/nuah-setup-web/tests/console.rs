@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a person reads in the Console exists in every language it offers, and its page can be read from right to left (doctrine FACE-02).
 
+use nuah_kernel::{Manifest, Plugin};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -108,6 +109,27 @@ fn page() -> Vec<String> {
     out
 }
 
+/// The ways to sign in that come with Nuah. A product may bring others, which the Console has never heard of.
+fn sign_in_ways() -> Vec<Manifest> {
+    use nuah_adapters::{AuthLocal, AuthOpen, AuthPassword};
+    vec![
+        AuthLocal.manifest(),
+        AuthOpen.manifest(),
+        AuthPassword.manifest(),
+    ]
+}
+
+/// The Console shows what fills `auth` as each plugin describes itself, so a new one fits in without a change here.
+#[test]
+fn the_console_names_no_plugin_that_signs_people_in() {
+    for f in SCRIPTS {
+        let js = read(f);
+        for m in sign_in_ways() {
+            assert!(!js.contains(&m.id), "{f} names {}", m.id);
+        }
+    }
+}
+
 #[test]
 fn every_text_of_the_console_has_its_arabic() {
     let ar = arabic();
@@ -118,6 +140,10 @@ fn every_text_of_the_console_has_its_arabic() {
                 asked.insert(l.text);
             }
         }
+    }
+    // the ways to sign in that come with Nuah are looked up by what their Manifests say
+    for m in sign_in_ways() {
+        asked.extend([m.name, m.description]);
     }
     // the languages call themselves by their own names
     asked.retain(|t| !["English", "العربية"].contains(&t.as_str()));
