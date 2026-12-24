@@ -271,3 +271,33 @@ fn a_destination_or_opener_that_cannot_work_is_a_problem_before_the_start() {
         "$ref.id",
     );
 }
+
+#[test]
+fn a_face_uses_what_it_draws_hosts_or_has_no_part_in() {
+    let offers = |v: Value| serde_json::from_value::<FaceOffers>(v).unwrap();
+    let said = offers(json!({
+        "settings": {"a.on": true, "a.off": false, "a.texture": ["none", "aurora"], "a.empty": []},
+        "points": ["face.editor"]
+    }));
+    let product = DrawnBy::Product;
+    assert_eq!(said.uses("a.on", &product), Some(true));
+    assert_eq!(said.uses("a.off", &product), Some(false));
+    assert_eq!(said.uses("a.texture", &product), Some(true));
+    assert_eq!(
+        said.uses("a.empty", &product),
+        Some(false),
+        "no choice drawn"
+    );
+    assert_eq!(said.uses("a.unknown", &product), Some(false));
+    let point = |p: &str| DrawnBy::Point(p.into());
+    assert_eq!(said.uses("a.bar", &point("face.editor")), Some(true));
+    assert_eq!(said.uses("a.bar", &point("other.host")), Some(false));
+    assert_eq!(said.uses("a.own", &DrawnBy::Itself), Some(true));
+    // an empty map says "none"; no map says nothing, also about what needs no Face
+    let none = offers(json!({"settings": {}}));
+    assert_eq!(none.uses("a.on", &product), Some(false));
+    let silent = offers(json!({"points": ["face.editor"]}));
+    for by in [product, point("face.editor"), DrawnBy::Itself] {
+        assert_eq!(silent.uses("a.on", &by), None);
+    }
+}

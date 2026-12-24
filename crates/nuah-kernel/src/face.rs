@@ -7,6 +7,7 @@
 
 use crate::core::{Core, Inner};
 use crate::manifest::*;
+use crate::person_settings::{drawn_by, DrawnBy};
 use crate::ports::{Grant, Identity};
 use crate::resolver::{problem, Problem};
 use serde::{Deserialize, Serialize};
@@ -124,6 +125,16 @@ pub struct SlotOffer {
     pub results: Vec<SlotResult>,
 }
 
+/// How much of one setting or theme token a Face draws.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Draws {
+    /// The whole of it, or (`false`) nothing.
+    Whole(bool),
+    /// Only these of its choices; none listed means nothing.
+    Choices(Vec<String>),
+}
+
 /// What a Face can show.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -136,6 +147,27 @@ pub struct FaceOffers {
     pub context: Vec<String>,
     /// It opens references.
     pub openers: bool,
+    /// The theme tokens and `product` settings it draws. Absent means it did not say; an empty map means none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BTreeMap<String, Draws>>,
+    /// The browser Extension points it hosts.
+    pub points: Vec<String>,
+}
+
+impl FaceOffers {
+    /// Does a setting drawn by `by` take effect in this Face? `None` when the Face did not say.
+    pub fn uses(&self, key: &str, by: &DrawnBy) -> Option<bool> {
+        let settings = self.settings.as_ref()?;
+        Some(match by {
+            DrawnBy::Itself => true,
+            DrawnBy::Product => match settings.get(key) {
+                Some(Draws::Whole(all)) => *all,
+                Some(Draws::Choices(some)) => !some.is_empty(),
+                None => false,
+            },
+            DrawnBy::Point(point) => self.points.contains(point),
+        })
+    }
 }
 
 /// Something a plugin offers that a Face cannot show as meant.
@@ -204,6 +236,18 @@ pub fn gaps(active: &[Manifest]) -> Vec<FaceGap> {
                     );
                 } else if let Some(why) = plain(&o.view) {
                     say(&o.id, why);
+                }
+            }
+            for (key, p) in m.person_settings["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                if offers.uses(key, &drawn_by(p)) == Some(false) {
+                    say(
+                        key,
+                        format!("{face} does not use this setting; its value is kept"),
+                    );
                 }
             }
             for s in &m.slots {

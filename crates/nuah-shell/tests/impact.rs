@@ -170,6 +170,63 @@ fn a_change_says_what_a_face_cannot_show() {
     );
 }
 
+/// What the Face `pocket` leaves out of a plugin's personal settings, when it offers `offers`.
+fn left_out(offers: Value) -> Vec<FaceGap> {
+    let setting = |by: Option<&str>| {
+        let mut p = json!({"type": "boolean", "default": true, "x-label": {"en": "Show it"}});
+        if let Some(by) = by {
+            p["x-drawn-by"] = json!(by);
+        }
+        p
+    };
+    let catalog = DescriptorCatalog {
+        manifests: vec![
+            declared(
+                json!({"id": "@test/face", "version": "1.0.0", "face": "pocket", "offers": offers}),
+            ),
+            manifest(
+                "@test/reading",
+                json!({"person_settings": {"type": "object", "additionalProperties": false, "properties": {
+                    "reading.width": setting(Some("product")),
+                    "reading.cover": setting(Some("product")),
+                    "reading.time": setting(None),
+                    "reading.bar": setting(Some("face.editor")),
+                    "reading.pen": setting(Some("other.host"))
+                }}}),
+            ),
+        ],
+        source: DeclarationSource::Descriptor,
+    };
+    let base = Profile {
+        enabled: vec!["@test/face".into()],
+        ..Default::default()
+    };
+    let mut next = base.clone();
+    next.enabled.push("@test/reading".into());
+    compare_profiles(&catalog, &base, &next).faces
+}
+
+#[test]
+fn a_change_says_which_settings_a_face_leaves_out() {
+    let faces = left_out(json!({"settings": {"reading.width": true}, "points": ["face.editor"]}));
+    let items: Vec<&str> = faces.iter().map(|g| g.item.as_str()).collect();
+    assert_eq!(items, ["reading.cover", "reading.pen"], "{faces:#?}");
+    assert_eq!(
+        (&*faces[0].plugin, &*faces[0].face, &*faces[0].why),
+        (
+            "@test/reading",
+            "pocket",
+            "pocket does not use this setting; its value is kept"
+        )
+    );
+}
+
+#[test]
+fn a_face_that_did_not_say_reports_nothing() {
+    let faces = left_out(json!({"points": ["face.editor"]}));
+    assert!(faces.is_empty(), "{faces:#?}");
+}
+
 #[test]
 fn disablement_retains_diamond_causes_and_reports_optional_losses() {
     let catalog = DescriptorCatalog {

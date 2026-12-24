@@ -59,7 +59,8 @@ pub use crate::delegation::{Delegation, NewDelegation};
 pub use crate::error::{Category, Error, Result};
 pub use crate::evidence::Contribution;
 pub use crate::face::{
-    Area, Destination, FaceGap, FaceOffers, Opener, OpenerChoice, Opening, ResourceRef, SlotOffer,
+    Area, Destination, Draws, FaceGap, FaceOffers, Opener, OpenerChoice, Opening, ResourceRef,
+    SlotOffer,
 };
 pub use crate::inspection::{
     composition, ArchitectureSnapshot, Basis, Direction, Evidence, Inspection, NodeKind, Relation,
