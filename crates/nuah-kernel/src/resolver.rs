@@ -979,7 +979,10 @@ fn resolve_declarations(
         {
             ps.push(problem(code, &[id], format!("{id}: {what}")));
         }
-        let mut schemas: Vec<(String, &Value)> = vec![("its settings".into(), &m.settings_schema)];
+        let mut schemas: Vec<(String, &Value)> = vec![
+            ("its settings".into(), &m.settings_schema),
+            ("its personal settings".into(), &m.person_settings),
+        ];
         for (n, d) in &m.operations {
             schemas.push((format!("the input of {n}"), &d.input));
             schemas.push((format!("the output of {n}"), &d.output));
@@ -1413,6 +1416,7 @@ fn resolve_declarations(
     }
 
     crate::face::check(&enabled, &mut ps);
+    crate::person_settings::check(&enabled, &mut ps);
     crate::protection::check(&p.protections, &mut ps);
     crate::points::check(&enabled, &p.points, &mut ps);
     if p.limits.empty() {

@@ -714,6 +714,10 @@ pub struct Manifest {
     pub resources: Vec<String>,
     #[serde(default)]
     pub settings_schema: Value,
+    /// The settings each person has for themselves ([`crate::person_settings`]). Their values are that person's data, never in the
+    /// Profile.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub person_settings: Value,
     /// Items this plugin puts into Slots that Faces offer.
     #[serde(default)]
     pub slots: Vec<SlotFill>,

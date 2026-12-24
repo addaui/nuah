@@ -93,7 +93,10 @@ fn check(schema: &Value, v: &Value, path: &str, defer_references: bool) -> Resul
     }
     if let Some(all) = obj.get("oneOf").and_then(|a| a.as_array()) {
         if !v.is_null() {
-            let tag = obj["discriminator"]["propertyName"].as_str().unwrap_or("");
+            let tag = obj
+                .get("discriminator")
+                .and_then(|d| d["propertyName"].as_str())
+                .unwrap_or("");
             let chosen = all
                 .iter()
                 .find(|a| v.get(tag).is_some() && a["properties"][tag].get("const") == v.get(tag));

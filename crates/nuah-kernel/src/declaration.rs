@@ -158,6 +158,7 @@ pub(crate) fn unsaid(m: &Manifest) -> Vec<Finding> {
         }
     };
     values("its settings".into(), &m.settings_schema, &mut say);
+    values("its personal settings".into(), &m.person_settings, &mut say);
     for (op, d) in &m.operations {
         if d.description.trim().is_empty() {
             say(format!("{op} needs a description"));
@@ -247,7 +248,10 @@ pub fn review(m: &Manifest) -> Vec<String> {
         ));
     }
     out.extend(wrong_effects(m).into_iter().chain(unsaid(m)).map(|f| f.1));
-    let mut schemas: Vec<(String, &Value)> = vec![("its settings".into(), &m.settings_schema)];
+    let mut schemas: Vec<(String, &Value)> = vec![
+        ("its settings".into(), &m.settings_schema),
+        ("its personal settings".into(), &m.person_settings),
+    ];
     for (n, d) in &m.operations {
         schemas.push((format!("the input of {n}"), &d.input));
         schemas.push((format!("the output of {n}"), &d.output));

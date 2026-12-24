@@ -20,6 +20,7 @@ pub mod guarantees;
 pub mod inspection;
 pub mod lock;
 pub mod manifest;
+pub mod person_settings;
 pub mod pipeline;
 pub mod plugin;
 pub mod points;
@@ -66,6 +67,7 @@ pub use crate::inspection::{
 };
 pub use crate::lock::{Installed, Lock, LockedPlugin, LockedProgram, Origin, Releases};
 pub use crate::manifest::*;
+pub use crate::person_settings::{drawn_by, DrawnBy};
 pub use crate::pipeline::{CallRequest, CallResponse};
 pub use crate::plugin::*;
 pub use crate::points::{OnFailure, PointChoice, PointLimits, Purpose};

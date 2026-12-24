@@ -236,7 +236,7 @@ pub fn gaps(active: &[Manifest]) -> Vec<FaceGap> {
     out
 }
 
-fn word(s: &str) -> bool {
+pub(crate) fn word(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
