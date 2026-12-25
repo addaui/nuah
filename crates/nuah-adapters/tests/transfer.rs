@@ -50,6 +50,7 @@ fn fill(db: &dyn Db) {
                     kind: "k".into(),
                     audience: Audience::subject("s"),
                     data: json!({"i": i}),
+                    causes: vec![],
                 }],
             })?;
             Ok(())

@@ -216,6 +216,11 @@ pub struct Event {
     pub kind: String,
     pub audience: Audience,
     pub data: Value,
+    /// The approvals the work ran under when a plugin did it for a person who was away, nearest first: the one it had, then those that
+    /// one is a part of. A plugin that starts work by what it hears can tell its own work apart, over any number of steps, and so not
+    /// go round in circles. The Core writes them; old Events have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub causes: Vec<crate::delegation::Cause>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

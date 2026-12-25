@@ -400,12 +400,12 @@ impl Inner {
                             at: rec.at,
                             actor: rec.actor.clone(),
                             operation: rec.operation.clone(),
-                            delegation: crate::delegation::delegation_in(rec.via.as_deref())
-                                .map(String::from),
                             event: ev.clone(),
                             member,
                         };
                         heard.push((rec.request.clone(), rec.operation.clone()));
+                        // what a Listener says of it has the same causes
+                        let _because = crate::delegation::because(ev.causes.clone());
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             f(&mut tx, &d).and_then(|_| crate::budget::check())
                         }));

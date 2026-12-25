@@ -56,7 +56,7 @@ pub use crate::db::*;
 pub use crate::declaration::{
     newer, review, version_range, Cancel, Effects, Recovery, Retry, MANIFEST_VERSION,
 };
-pub use crate::delegation::{Delegation, NewDelegation};
+pub use crate::delegation::{Cause, Delegation, NewDelegation};
 pub use crate::error::{Category, Error, Result};
 pub use crate::evidence::Contribution;
 pub use crate::face::{

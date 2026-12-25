@@ -17,11 +17,12 @@ impl Plugin for Clockwork {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({"id":"@test/clockwork","version":"1.0.0","namespaces":["clockwork"],
             "requires":{"capabilities":["serve","delegate","emit"]},
-            "events":{"clockwork.rang":{}},"listeners":[{"id":"clockwork.hear","on":["clockwork.rang"],"handler":"clockwork.hear"}],
+            "events":{"clockwork.rang":{},"clockwork.echoed":{}},"listeners":[{"id":"clockwork.hear","on":["clockwork.rang","clockwork.echoed"],"handler":"clockwork.hear"}],
             "permissions":{"clockwork.own":{"default":["plugin:@test/clockwork"]}},
             "operations":{"clockwork.approve":{"kind":"command"},"clockwork.end":{"kind":"command"},"clockwork.list":{"kind":"query"},"clockwork.ring":{"kind":"command"},
                 "clockwork.tidy":{"kind":"command","permission":"clockwork.own"},
-                "clockwork.via_self":{"kind":"outbound"}}})).unwrap()
+                "clockwork.via_self":{"kind":"outbound"},
+                "clockwork.ring_and_end":{"kind":"command"},"clockwork.ring_self":{"kind":"command","permission":"clockwork.own"},"clockwork.ring_as_self":{"kind":"outbound"},"clockwork.ring_under":{"kind":"outbound"}}})).unwrap()
     }
     fn bind(&self, b: &mut Bindings) {
         b.op("clockwork.approve", |tx, i| {
@@ -36,9 +37,35 @@ impl Plugin for Clockwork {
             tx.emit("clockwork.rang", Audience::subject("ada"), json!({}))?;
             Ok(json!({}))
         });
-        b.listener("clockwork.hear", |_, d| {
-            HEARD.lock().unwrap().push(d.delegation.clone());
+        b.listener("clockwork.hear", |tx, d| {
+            let causes = d.event.causes.iter().map(|c| c.approval.clone()).collect();
+            assert!(d.event.causes.iter().all(|c| c.plugin == "@test/clockwork"));
+            HEARD.lock().unwrap().push((d.event.kind.clone(), causes));
+            if d.event.kind == "clockwork.rang" {
+                tx.emit("clockwork.echoed", Audience::subject("ada"), json!({}))?;
+            }
             Ok(())
+        });
+        // as a run ends: its approval is gone in the commit that says so
+        b.op("clockwork.ring_and_end", |tx, i| {
+            tx.revoke_delegation(i["id"].as_str().unwrap())?;
+            tx.emit("clockwork.rang", Audience::subject("ada"), json!({}))?;
+            Ok(json!({}))
+        });
+        b.op("clockwork.ring_self", |tx, _| {
+            tx.emit("clockwork.rang", Audience::subject("ada"), json!({}))?;
+            Ok(json!({}))
+        });
+        // goes on under another approval the person gave before
+        b.outbound("clockwork.ring_under", |_, i| {
+            CORE.with(|c| {
+                let id = i["other"].as_str().unwrap();
+                let core = c.borrow().clone().unwrap();
+                core.call_delegated(id, "clockwork.ring", json!({}))
+            })
+        });
+        b.outbound("clockwork.ring_as_self", |cx, _| {
+            cx.call_as_self("clockwork.ring_self", json!({}))
         });
         b.op("clockwork.list", |tx, _| Ok(json!(tx.delegations()?)));
         b.op("clockwork.tidy", |tx, _| Ok(json!(tx.who().acting_for)));
@@ -86,8 +113,8 @@ impl Plugin for Shop {
         });
     }
 }
-/// The approval behind each ring heard. Only one test rings.
-static HEARD: Mutex<Vec<Option<String>>> = Mutex::new(vec![]);
+/// What was heard, and the approvals behind it. Only one test rings.
+static HEARD: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(vec![]);
 thread_local!(static CORE: std::cell::RefCell<Option<Core>> = const { std::cell::RefCell::new(None) });
 
 /// Sign-in with one account that a test can close or change.
@@ -286,9 +313,9 @@ fn work_under_an_approval_can_pass_on_a_part_but_never_more() {
     };
     assert_eq!(key(grow(json!(["shop.refund"]), 10)), "kernel.denied");
     assert_eq!(
-        key(grow(json!(["shop.order"]), 5000)),
+        key(grow(json!(["shop.order", "shop.refund"]), 10)),
         "kernel.denied",
-        "not for longer either"
+        "not beside one that was approved either"
     );
     let part = grow(json!(["shop.order"]), 500).unwrap()["id"]
         .as_str()
@@ -357,18 +384,117 @@ fn a_plugin_acting_as_itself_records_whose_request_it_was() {
 }
 
 #[test]
-fn an_event_tells_who_hears_it_whether_an_approval_was_behind_it() {
+fn a_part_asked_for_longer_ends_with_the_whole() {
+    let w = world();
+    let whole = w.approve(&["shop.grow", "shop.order"]);
+    let grow = |under: &str, ops: Value, time: i64| {
+        w.service
+            .call_delegated(under, "shop.grow", json!({"ops": ops, "for": time}))
+            .map(|r| r["id"].as_str().unwrap().to_string())
+    };
+    let part = grow(&whole, json!(["shop.grow", "shop.order"]), 7 * 86_400_000).unwrap();
+    let small = grow(&part, json!(["shop.order"]), 7 * 86_400_000).unwrap();
+    assert_eq!(
+        key(grow(&part, json!(["shop.refund"]), 7 * 86_400_000).map(Value::from)),
+        "kernel.denied",
+        "a longer time asked for adds no operation"
+    );
+    let ends: Vec<i64> = w
+        .ask("clockwork.list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["until"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ends, [1_001_000; 3], "none ends after the first");
+    let order = |id: &str| w.service.call_delegated(id, "shop.order", json!({}));
+    assert!(order(&small).is_ok());
+    w.clock.advance(1000);
+    for id in [&whole, &part, &small] {
+        assert_eq!(key(order(id)), "kernel.delegation_ended");
+    }
+}
+#[test]
+fn a_part_stops_when_the_account_closes_or_the_first_approval_is_taken_back() {
+    let w = world();
+    let whole = w.approve(&["shop.grow", "shop.order"]);
+    let grow = |under: &str| {
+        w.service
+            .call_delegated(
+                under,
+                "shop.grow",
+                json!({"ops": ["shop.grow", "shop.order"], "for": 9_000_000}),
+            )
+            .map(|r| r["id"].as_str().unwrap().to_string())
+    };
+    let small = grow(&grow(&whole).unwrap()).unwrap();
+    let order = || w.service.call_delegated(&small, "shop.order", json!({}));
+    *w.account.lock().unwrap() = None;
+    assert_eq!(key(order()), "kernel.unauthenticated");
+    *w.account.lock().unwrap() = Some(ada());
+    assert!(order().is_ok());
+    w.ask("clockwork.end", json!({ "id": whole })).unwrap();
+    assert_eq!(key(order()), "kernel.delegation_ended");
+    assert_eq!(
+        key(grow(&small).map(Value::from)),
+        "kernel.delegation_ended"
+    );
+}
+
+#[test]
+fn an_event_tells_who_hears_it_every_approval_behind_it() {
     let w = world();
     w.ask("clockwork.ring", json!({})).unwrap();
-    let id = w.approve(&["clockwork.ring"]);
+    let rings = [
+        "clockwork.ring",
+        "clockwork.ring_and_end",
+        "clockwork.ring_as_self",
+        "clockwork.ring_under",
+    ];
+    let whole = w.approve(&[&["shop.grow"], &rings[..]].concat());
+    let part = w
+        .service
+        .call_delegated(&whole, "shop.grow", json!({"ops": rings, "for": 9_000_000}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ring = |id: &str, op: &str| {
+        w.service
+            .call_delegated(id, op, json!({ "id": id }))
+            .unwrap();
+    };
+    ring(&whole, "clockwork.ring");
+    ring(&part, "clockwork.ring_as_self");
+    let other = w.approve(&["clockwork.ring"]);
+    CORE.with(|c| *c.borrow_mut() = Some(w.service.clone()));
     w.service
-        .call_delegated(&id, "clockwork.ring", json!({}))
+        .call_delegated(&part, "clockwork.ring_under", json!({ "other": other }))
         .unwrap();
+    CORE.with(|c| *c.borrow_mut() = None);
+    ring(&part, "clockwork.ring_and_end");
+    // and the work after it is nobody's again
+    w.ask("clockwork.ring", json!({})).unwrap();
     // the Core's own upkeep may be delivering at the same moment
     let started = std::time::Instant::now();
-    while HEARD.lock().unwrap().len() < 2 && started.elapsed().as_secs() < 10 {
+    while HEARD.lock().unwrap().len() < 12 && started.elapsed().as_secs() < 10 {
         let _ = w.core.drain_listeners();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(*HEARD.lock().unwrap(), [None, Some(id)]);
+    let heard = HEARD.lock().unwrap().clone();
+    let of = |kind: &str| -> Vec<Vec<String>> {
+        let kind = format!("clockwork.{kind}");
+        let mine = heard.iter().filter(|(k, _)| *k == kind);
+        mine.map(|(_, causes)| causes.clone()).collect()
+    };
+    let both = vec![part.clone(), whole.clone()];
+    let three = vec![other, part, whole.clone()];
+    let expected = [vec![], vec![whole], both.clone(), three, both, vec![]];
+    assert_eq!(of("rang"), expected);
+    assert_eq!(
+        of("echoed"),
+        expected,
+        "what a listener says of it is caused by the same"
+    );
 }

@@ -35,10 +35,6 @@ pub struct Delivery {
     pub at: Millis,
     pub actor: String,
     pub operation: String,
-    /// The delegation the work ran under, when a plugin did it for a person who was away: a plugin that starts work by what it hears
-    /// can tell its own work apart, and so not go round in circles.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delegation: Option<String>,
     pub event: Event,
     /// The member of the import it came through, when the Listener names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -977,6 +973,7 @@ impl<'a> Tx<'a> {
             kind: kind.into(),
             audience,
             data,
+            causes: crate::delegation::causes(),
         });
         Ok(())
     }
@@ -1015,6 +1012,7 @@ impl<'a> Tx<'a> {
             kind: kind.into(),
             audience,
             data,
+            causes: vec![],
         });
         Ok(())
     }
@@ -1405,6 +1403,7 @@ impl<'a> Outbound<'a> {
         // the new thread goes on counting where this one is, so a plugin cannot call itself without end this way
         let depth = crate::pipeline::DEPTH.with(|d| d.get());
         let (budget, heard) = (crate::budget::current(), crate::hush::current());
+        let causes = crate::delegation::causes();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("nuah-call-within".into())
@@ -1412,6 +1411,7 @@ impl<'a> Outbound<'a> {
                 crate::pipeline::DEPTH.with(|d| d.set(depth));
                 let _budget = crate::budget::go_on(budget);
                 let _heard = crate::hush::go_on(heard);
+                let _because = crate::delegation::because(causes);
                 let r = core
                     .call_nested(
                         &who,

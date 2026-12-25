@@ -2,15 +2,16 @@
 //! Work done for a person who is not there (doctrine EXEC-02, ADR 0229, 0255): a schedule, a workflow, an agent's run. The person
 //! gives one plugin a delegation for one purpose: these Operations, until this time. The plugin's service can then call exactly those,
 //! as that person with the rights they have at that moment. Every call and every call inside it looks again whether the delegation
-//! still stands. Work under a delegation can hand on a part of it, never more.
+//! still stands. Work under a delegation can hand on a part of it, never more: no other Operation, and it ends no later.
 
 use crate::core::{Core, Inner};
 use crate::db::{Cond, DbRead, Doc, Expect, Millis, Query};
 use crate::error::{Category, Error, Result};
 use crate::plugin::Tx;
 use crate::ports::{Identity, PLUGIN_ROLE};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::RefCell;
 
 const DELEGATIONS: &str = "_delegations";
 const VIA: &str = "delegation:";
@@ -33,6 +34,33 @@ pub struct Delegation {
     pub until: Millis,
 }
 
+/// One approval behind an Event: work a plugin did for a person who was away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cause {
+    /// The id of the delegation.
+    pub approval: String,
+    /// The plugin it was given to.
+    pub plugin: String,
+}
+
+thread_local!(static CAUSES: RefCell<Vec<Cause>> = const { RefCell::new(vec![]) });
+
+/// Puts back what was there before when the work ends.
+pub(crate) struct Because(Vec<Cause>);
+impl Drop for Because {
+    fn drop(&mut self) {
+        let before = std::mem::take(&mut self.0);
+        CAUSES.with(|c| *c.borrow_mut() = before);
+    }
+}
+/// The approvals the work on this thread runs under, nearest first; also where it goes on as a plugin itself.
+pub(crate) fn causes() -> Vec<Cause> {
+    CAUSES.with(|c| c.borrow().clone())
+}
+pub(crate) fn because(causes: Vec<Cause>) -> Because {
+    Because(CAUSES.with(|c| std::mem::replace(&mut *c.borrow_mut(), causes)))
+}
+
 /// What shows that a person still stands behind a call.
 #[derive(Clone, Copy)]
 pub(crate) enum Proof<'a> {
@@ -50,14 +78,9 @@ fn ended() -> Error {
     )
 }
 
-/// The delegation this Identity acts under, if it does.
+/// The delegation this Identity acts under, if it does; an API key is another way in and names none.
 fn under(who: &Identity) -> Option<&str> {
-    delegation_in(who.via.as_deref())
-}
-
-/// The delegation a `via` names; an API key is another way in and names none.
-pub(crate) fn delegation_in(via: Option<&str>) -> Option<&str> {
-    via.and_then(|v| v.strip_prefix(VIA))
+    who.via.as_deref().and_then(|v| v.strip_prefix(VIA))
 }
 
 impl Inner {
@@ -69,16 +92,17 @@ impl Inner {
         Some(json!({"provider": owner, "terms": crate::pipeline::hash_value(&json!(text))}))
     }
 
-    /// The delegation, if it and the one it is a part of still stand.
-    fn standing(&self, r: &dyn DbRead, id: &str) -> Result<Doc> {
+    /// The delegation and those it is a part of, nearest first, if all of them still stand.
+    fn standing(&self, r: &dyn DbRead, id: &str) -> Result<Vec<Doc>> {
         let found = r.get(DELEGATIONS, id)?.filter(|d| !d.deleted);
         let d = found
             .filter(|d| d.body["until"].as_i64().unwrap_or(0) > self.clock.now())
             .ok_or_else(ended)?;
-        if let Some(parent) = d.body["parent"].as_str() {
-            self.standing(r, parent)?;
-        }
-        Ok(d)
+        let above = match d.body["parent"].as_str() {
+            Some(parent) => self.standing(r, parent)?,
+            None => vec![],
+        };
+        Ok(std::iter::once(d).chain(above).collect())
     }
 
     /// Who stands behind a call right now, with the rights they have right now.
@@ -87,7 +111,7 @@ impl Inner {
             Proof::Token(token) => self.auth.authenticate(r, token, self.clock.now())?,
             Proof::Delegation(id) => {
                 let d = self.standing(r, id)?;
-                let subject = d.body["subject"].as_str().unwrap_or("");
+                let subject = d[0].body["subject"].as_str().unwrap_or("");
                 self.auth.person(r, subject)?.map(|who| Identity {
                     via: Some(format!("{VIA}{id}")),
                     ..who
@@ -102,8 +126,9 @@ impl Inner {
 
 impl Tx<'_> {
     /// Keep the signed-in person's approval for work this plugin will do for them later; answers its id. Needs the capability
-    /// `delegate`. An API key gives no standing approval, and work under a delegation can only pass on a part of it.
-    pub fn delegate(&mut self, new: NewDelegation) -> Result<String> {
+    /// `delegate`. An API key gives no standing approval, and work under a delegation can only pass on a part of it: another
+    /// Operation is refused, and a later end is cut to its own.
+    pub fn delegate(&mut self, mut new: NewDelegation) -> Result<String> {
         self.inner.check_capability(&self.plugin, "delegate")?;
         let who = self.who().clone();
         let parent = under(&who).map(String::from);
@@ -135,14 +160,14 @@ impl Tx<'_> {
             operations.insert(op.clone(), terms);
         }
         if let Some(id) = &parent {
-            let whole = self.inner.standing(self.rd(), id)?;
+            let whole = &self.inner.standing(self.rd(), id)?[0];
             let part = operations
                 .iter()
-                .all(|(op, terms)| whole.body["operations"].get(op) == Some(terms))
-                && new.until <= whole.body["until"].as_i64().unwrap_or(0);
+                .all(|(op, terms)| whole.body["operations"].get(op) == Some(terms));
             if !part {
                 return Err(Error::denied("more than the person approved"));
             }
+            new.until = new.until.min(whole.body["until"].as_i64().unwrap_or(0));
         }
         let (id, now, plugin) = (self.inner.ids.new_id(), self.now(), self.plugin.clone());
         let body = json!({"plugin": plugin, "subject": who.subject, "purpose": new.purpose, "operations": operations,
@@ -217,9 +242,10 @@ impl Core {
         let plugin = self.service_of()?;
         self.inner.check_capability(plugin, "delegate")?;
         let proof = Proof::Delegation(delegation);
-        let mut who = None;
+        let (mut who, mut causes) = (None, vec![]);
         self.inner.db.read(&mut |r| {
-            let d = self.inner.standing(r, delegation)?;
+            let line = self.inner.standing(r, delegation)?;
+            let d = &line[0];
             if d.body["plugin"] != json!(plugin) {
                 return Err(ended());
             }
@@ -239,9 +265,21 @@ impl Core {
                 Some(_) => {}
             }
             who = Some(self.inner.prove(r, proof)?);
+            causes = line
+                .iter()
+                .map(|d| Cause {
+                    approval: d.id.clone(),
+                    plugin: d.body["plugin"].as_str().unwrap_or("").into(),
+                })
+                .collect();
             Ok(())
         })?;
         let who = who.ok_or_else(ended)?;
+        // work that goes on under another approval is still caused by the one it came from
+        let came_from = self::causes().into_iter().filter(|c| !causes.contains(c));
+        let came_from: Vec<Cause> = came_from.collect();
+        causes.extend(came_from);
+        let _because = because(causes);
         self.call_nested(&who, op, input, None, None, Some(proof))
             .map(|r| r.output)
     }
