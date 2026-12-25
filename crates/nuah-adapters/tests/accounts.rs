@@ -742,10 +742,11 @@ fn a_plugin_can_ask_whether_somebodys_account_is_still_open() {
             Ok(Some(PortImpl::Auth(Arc::new(NoList))))
         }
     }
-    let c = start(Arc::new(NoList), Value::Null);
-    let me = json!(Identity::new("a", "a", &["admin"]));
-    assert_eq!(
-        as_who(&c, &me, "asker.active", json!({"subject": "sam"})).unwrap()["active"],
-        Value::Null
-    );
+    // nor does an instance where nobody signs in: what people made while it had accounts is not shut for that
+    for auth in [Arc::new(NoList) as Arc<dyn Plugin>, Arc::new(AuthLocal)] {
+        let c = start(auth, json!({}));
+        let me = json!(Identity::new("a", "a", &["admin"]));
+        let got = as_who(&c, &me, "asker.active", json!({"subject": "sam"})).unwrap();
+        assert_eq!(got["active"], Value::Null);
+    }
 }

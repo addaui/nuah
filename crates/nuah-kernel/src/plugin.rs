@@ -781,6 +781,9 @@ impl<'a> Tx<'a> {
     /// a link they shared, a rule they made. Ask each time and stop when it is not. `None` when the way people sign in here keeps no
     /// list of them. It says nothing about what they may do: the keeper of an item answers that.
     pub fn is_active(&self, subject: &str) -> Result<Option<bool>> {
+        if !self.has_accounts() {
+            return Ok(None);
+        }
         match self.inner.auth.person(self.rd(), subject) {
             Ok(p) => Ok(Some(p.is_some())),
             Err(e) if e.category == Category::Unsupported => Ok(None),
