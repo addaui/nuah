@@ -421,6 +421,8 @@ pub struct Plan {
     pub ops: BTreeMap<String, String>,
     /// Plugin -> alias -> what it is connected to.
     pub imports: BTreeMap<String, BTreeMap<String, crate::agreement::BoundImport>>,
+    /// What does not stop the start and somebody should look at.
+    pub warnings: Vec<Problem>,
     pub hooks: Vec<HookEntry>,
     pub events: BTreeMap<String, String>,
     pub scopes: BTreeMap<String, String>,
@@ -567,6 +569,8 @@ pub struct Resolution {
     pub source: DeclarationSource,
     pub contract: String,
     pub problems: Vec<Problem>,
+    /// What does not stop the start and somebody should look at: an optional import whose provider is switched on and cannot serve it.
+    pub warnings: Vec<Problem>,
     pub deferred: Vec<DeferredCheck>,
     pub active: Vec<String>,
     pub ports: BTreeMap<String, String>,
@@ -617,6 +621,7 @@ pub fn resolve_inert(catalog: &DescriptorCatalog, profile: &Profile) -> Resoluti
         source: catalog.source,
         contract: plan.hash,
         problems,
+        warnings: plan.warnings,
         deferred,
         active: enabled
             .into_keys()
@@ -1170,12 +1175,17 @@ fn resolve_declarations(
             }
         }
         for g in granted.iter().filter(|g| !g.starts_with("hook:")) {
-            // a grant for a plugin that is switched off waits for it, like its settings do
+            // a grant for a plugin that is switched off waits for it, like its settings do; one for an imported plugin that does not fit
+            // waits for a release that does
             let waits = g
-                .strip_prefix("call:")
-                .or_else(|| g.strip_prefix("event:"))
-                .and_then(|t| t.split_once(':'))
-                .is_some_and(|(owner, _)| !enabled.contains_key(owner));
+                .split_once(':')
+                .filter(|(word, _)| matches!(*word, "call" | "event"))
+                .and_then(|(word, t)| Some((word, t.split_once(':')?)))
+                .is_some_and(|(word, (owner, name))| {
+                    enabled
+                        .get(owner)
+                        .is_none_or(|o| crate::agreement::names(m, o, word, name))
+                });
             if !waits && !asked.iter().any(|a| &a.grant == g) {
                 ps.push(problem("capability_not_requested", &[id], format!("the profile grants {id} the capability {g}, which its manifest never asked for")));
             }
@@ -1611,6 +1621,7 @@ fn resolve_declarations(
     h.update(serde_json::to_vec(&parts).unwrap_or_default());
     plan.hash = format!("{:x}", h.finalize())[..16].to_string();
 
+    crate::agreement::settle(&enabled, &mut plan);
     plan.ops.retain(|_, pid| !plan.inactive.contains_key(pid));
     plan.events
         .retain(|_, pid| !plan.inactive.contains_key(pid));

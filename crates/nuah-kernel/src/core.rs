@@ -554,6 +554,14 @@ impl Core {
             service: None,
         };
         core.log(Level::Info, "nuah.kernel", "core.started", json!({"profile": core.profile_name(), "contract": core.contract_hash(), "plugins": core.plugin_ids().len()}));
+        for w in core.warnings() {
+            core.log(
+                Level::Warn,
+                "nuah.kernel",
+                &format!("core.{}", w.code),
+                json!({"message": w.message, "details": w.details}),
+            );
+        }
         Ok(core)
     }
 
@@ -618,6 +626,10 @@ impl Core {
     /// The Operations that do not run because a mandatory protection has no guard (ADR 0337).
     pub fn suspended(&self) -> &[crate::protection::Suspended] {
         self.inner.suspended.get().map_or(&[], Vec::as_slice)
+    }
+    /// What did not stop the start and somebody should look at.
+    pub fn warnings(&self) -> &[Problem] {
+        &self.inner.plan.warnings
     }
     /// How the Core is doing: ready, and whether it can read its database.
     pub fn health(&self) -> Health {

@@ -1151,7 +1151,7 @@ impl ProfileStore {
         Ok(json!({
             "format": 1,
             "chosen": {"revision": now_is.base.revision, "base": now_is.base.profile, "edited_by_hand": edited, "at": last.as_ref().map(|r| r.at), "source": last.as_ref().map(|r| &r.source)},
-            "resolved": {"contract": r.contract, "problems": r.problems, "ports": r.ports, "suspended": r.suspended, "deferred": r.deferred, "worked_out_at": at},
+            "resolved": {"contract": r.contract, "problems": r.problems, "warnings": r.warnings, "ports": r.ports, "suspended": r.suspended, "deferred": r.deferred, "worked_out_at": at},
             "observed": {
                 "generation": seen.map(|g| g.generation), "revision": seen.map(|g| g.revision),
                 // without a running Core this is only what was written down last
@@ -1229,6 +1229,7 @@ impl ShellServices for ProfileStore {
         let r = resolve_inert(&catalog, &dist.profile);
         body["suspended"] = json!(r.suspended);
         body["problems"] = json!(r.problems);
+        body["warnings"] = json!(r.warnings);
         body["path"] = json!(self.path.display().to_string());
         body["file_exists"] = json!(exists);
         body["load_error"] = json!(load_error);

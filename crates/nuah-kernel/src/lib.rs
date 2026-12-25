@@ -43,7 +43,7 @@ pub mod values;
 
 pub use crate::agreement::{
     check_cases, BoundImport, Contract, ContractCase, ContractOperation, Implements, Import,
-    Maturity, Provider,
+    Maturity, Misfit, Partner, Provider, Unfit,
 };
 pub use crate::budget::{Budget, OperationLimits, WorkLimits};
 pub use crate::change::{Approval, ChangePolicy};

@@ -87,8 +87,25 @@ impl Plugin for Pad {
     }
 }
 
+/// Could ask for the notes, and the operator did not let it.
+struct Shy;
+impl Plugin for Shy {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": "@t/shy", "version": "1.0.0", "namespaces": ["shy"],
+            "imports": {"notes": {"plugin": "@t/notes", "version": "^1", "operations": ["note.list"], "optional": true}},
+            "permissions": {"shy.use": {"default": ["member", "admin"]}},
+            "operations": {"shy.show": {"kind": "query", "permission": "shy.use"}}})).unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.op("shy.show", |_, _| Ok(json!({})));
+    }
+}
+
 fn start_with(protections: Value) -> Core {
-    let plugins: Vec<Arc<dyn Plugin>> = vec![
+    start_beside(protections, vec![])
+}
+fn start_beside(protections: Value, more: Vec<Arc<dyn Plugin>>) -> Core {
+    let mut plugins: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(AdapterMemory),
         Arc::new(PolicyRoles),
         Arc::new(TestIds),
@@ -100,6 +117,7 @@ fn start_with(protections: Value) -> Core {
         Arc::new(Pad),
         Arc::new(Inspect),
     ];
+    plugins.extend(more);
     let mut p = Profile {
         name: "t".into(),
         enabled: plugins.iter().map(|p| p.manifest().id).collect(),
@@ -204,6 +222,22 @@ fn the_overview_says_what_it_is_made_from_and_counts_only_what_one_may_see() {
     for hidden in ["guard", "@t/ear", "purge"] {
         assert!(!text.contains(hidden), "{hidden}");
     }
+}
+
+#[test]
+fn the_overview_warns_of_a_partner_that_cannot_serve_and_only_who_sees_everything() {
+    let well = look(&start(), "admin", "inspect.overview", json!({}));
+    assert_eq!(well["warnings"], json!([]));
+    let c = start_beside(json!({}), vec![Arc::new(Shy)]);
+    let all = look(&c, "admin", "inspect.overview", json!({}));
+    assert_eq!(all["warnings"][0]["plugins"], json!(["@t/shy", "@t/notes"]));
+    assert_eq!(all["warnings"][0]["details"]["why"], "not_granted");
+    let mine = look(&c, "member", "inspect.overview", json!({}));
+    assert_eq!(mine["warnings"], json!([]));
+    assert!(mine["unknown"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("outside_your_access")));
 }
 
 #[test]

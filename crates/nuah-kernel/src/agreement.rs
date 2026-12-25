@@ -149,6 +149,46 @@ pub struct BoundImport {
     /// The operator's first choice is not running: nothing takes its place.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub default_missing: bool,
+    /// Who should serve this import is switched on and cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfit: Option<Unfit>,
+}
+
+/// Why a provider that is switched on does not serve an import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Misfit {
+    /// Its version, or that of the Contract it keeps, is outside the range.
+    WrongVersion,
+    /// It lacks an Operation or an Event the import names.
+    NotOffered,
+    /// The Profile's `imports` connect something else, or nothing.
+    NotChosen,
+    /// The Profile does not let the importing plugin call every Operation the import names.
+    NotGranted,
+    /// It is an Adapter, and its Port went to another.
+    NotRunning,
+}
+
+/// A provider that is switched on and cannot serve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unfit {
+    pub plugin: String,
+    pub why: Misfit,
+    /// The same in a sentence, for whoever runs the instance.
+    pub message: String,
+}
+
+/// Who stands behind an import, from [`Tx::partner`] and [`Outbound::partner`]. What only adds something may treat everything but `Ready` as
+/// nobody. Where the partner sets a limit, `Unfit` must stop the work: the operator wants the limit and it does not hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Partner {
+    /// This plugin takes new work. It may still refuse or fail when it is called.
+    Ready(String),
+    /// Not installed, or switched off.
+    Absent,
+    Unfit(Unfit),
 }
 
 /// Could `m` serve this import?
@@ -159,9 +199,14 @@ pub fn fits(m: &Manifest, i: &Import) -> bool {
 }
 
 /// What `m` offers to an import, or why it does not fit.
-fn offers(m: &Manifest, i: &Import) -> std::result::Result<Provider, String> {
-    let range = semver::VersionReq::parse(&i.version)
-        .map_err(|_| format!("{:?} is not a range of versions", i.version))?;
+fn offers(m: &Manifest, i: &Import) -> std::result::Result<Provider, (Misfit, String)> {
+    use Misfit::{NotOffered, WrongVersion};
+    let range = semver::VersionReq::parse(&i.version).map_err(|_| {
+        (
+            WrongVersion,
+            format!("{:?} is not a range of versions", i.version),
+        )
+    })?;
     let fits = |v: &str| semver::Version::parse(v).is_ok_and(|v| range.matches(&v));
     let mut p = Provider {
         plugin: m.id.clone(),
@@ -173,17 +218,17 @@ fn offers(m: &Manifest, i: &Import) -> std::result::Result<Provider, String> {
     };
     if i.plugin.is_some() {
         if !fits(&m.version) {
-            return Err(format!("{} is version {}", m.id, m.version));
+            return Err((WrongVersion, format!("{} is version {}", m.id, m.version)));
         }
         for op in &i.operations {
             if !m.operations.contains_key(op) {
-                return Err(format!("{} has no operation {op}", m.id));
+                return Err((NotOffered, format!("{} has no operation {op}", m.id)));
             }
             p.operations.insert(op.clone(), op.clone());
         }
         for kind in &i.events {
             if !m.events.contains_key(kind) {
-                return Err(format!("{} has no event {kind}", m.id));
+                return Err((NotOffered, format!("{} has no event {kind}", m.id)));
             }
             p.events.insert(kind.clone(), kind.clone());
         }
@@ -192,7 +237,7 @@ fn offers(m: &Manifest, i: &Import) -> std::result::Result<Provider, String> {
     let of = |x: &&Implements| Some(&x.contract) == i.contract.as_ref();
     let kept: Vec<&Implements> = m.implements.iter().filter(of).collect();
     if kept.is_empty() {
-        return Err(format!("{} does not keep that contract", m.id));
+        return Err((NotOffered, format!("{} does not keep that contract", m.id)));
     }
     // a provider may keep several major versions; the newest that fits is used
     let k = kept
@@ -201,16 +246,22 @@ fn offers(m: &Manifest, i: &Import) -> std::result::Result<Provider, String> {
         .max_by_key(|k| semver::Version::parse(&k.version).ok())
         .ok_or_else(|| {
             let has: Vec<&str> = kept.iter().map(|k| k.version.as_str()).collect();
-            format!("{} keeps version {}", m.id, has.join(", "))
+            (
+                WrongVersion,
+                format!("{} keeps version {}", m.id, has.join(", ")),
+            )
         })?;
     for (members, own, into) in [
         (&i.operations, &k.operations, &mut p.operations),
         (&i.events, &k.events, &mut p.events),
     ] {
         for member in members {
-            let name = own
-                .get(member)
-                .ok_or_else(|| format!("{} {} has no member {member}", k.contract, k.version))?;
+            let name = own.get(member).ok_or_else(|| {
+                (
+                    NotOffered,
+                    format!("{} {} has no member {member}", k.contract, k.version),
+                )
+            })?;
             into.insert(member.clone(), name.clone());
         }
     }
@@ -468,7 +519,7 @@ pub(crate) fn bind(
                             b.default_missing |= n == 0;
                             // a choice that is switched off waits; one that cannot serve is wrong
                             if let Some(other) = enabled.get(name) {
-                                let why = offers(other, i).err().unwrap_or_default();
+                                let why = offers(other, i).err().map(|e| e.1).unwrap_or_default();
                                 ps.push(say(
                                     "bad_binding",
                                     &[id, name],
@@ -497,7 +548,7 @@ pub(crate) fn bind(
                                     .iter()
                                     .any(|k| Some(&k.contract) == i.contract.as_ref()))
                     })
-                    .filter_map(|o| offers(o, i).err())
+                    .filter_map(|o| offers(o, i).err().map(|e| e.1))
                     .collect();
                 let why = if near.is_empty() {
                     "no enabled plugin offers it".into()
@@ -512,6 +563,9 @@ pub(crate) fn bind(
                 problem.details =
                     json!({"plugin": id, "alias": alias, "needs": what, "version": i.version});
                 ps.push(problem);
+            }
+            if b.providers.is_empty() || b.default_missing {
+                b.unfit = misfit(id, alias, i, chosen.and_then(|c| c.get(alias)), enabled);
             }
             out.entry(id.clone()).or_default().insert(alias.into(), b);
         }
@@ -528,6 +582,98 @@ pub(crate) fn bind(
         }
     }
     out
+}
+
+/// Whom an import without a provider would have had, when that plugin is switched on. A choice that is switched off is nobody: the operator
+/// wants no other in its place.
+fn misfit(
+    id: &str,
+    alias: &str,
+    i: &Import,
+    chosen: Option<&Vec<String>>,
+    enabled: &BTreeMap<String, Manifest>,
+) -> Option<Unfit> {
+    let meant = |o: &&Manifest| {
+        i.plugin.as_ref() == Some(&o.id)
+            || o.implements
+                .iter()
+                .any(|k| Some(&k.contract) == i.contract.as_ref())
+    };
+    let first = chosen.and_then(|names| names.first());
+    let on = match first {
+        Some(name) if i.contract.is_some() => enabled.get(name),
+        _ => enabled.values().filter(|o| o.id != id).find(meant),
+    }?;
+    let (why, how) = offers(on, i).err().unwrap_or_else(|| {
+        let how = format!("the profile's `imports` connect {alias} of {id} to something else");
+        (Misfit::NotChosen, how)
+    });
+    let how = match why {
+        Misfit::WrongVersion => format!("{how}, and {id} needs {}", i.version),
+        _ => how,
+    };
+    Some(unfit(id, alias, &on.id, why, &how))
+}
+
+fn unfit(id: &str, alias: &str, provider: &str, why: Misfit, how: &str) -> Unfit {
+    let message = format!("{provider} is switched on, but {id} cannot use it as {alias}: {how}. Repair this, or switch {provider} off if you do not want it");
+    Unfit {
+        plugin: provider.into(),
+        why,
+        message,
+    }
+}
+
+/// Once grants and Ports are settled: which connected providers cannot be called after all, and what of this somebody should be told.
+/// An import a plugin needs is a Problem already.
+pub(crate) fn settle(enabled: &BTreeMap<String, Manifest>, plan: &mut Plan) {
+    for (id, aliases) in &mut plan.imports {
+        for (alias, b) in aliases {
+            if let Some(p) = b.providers.first().filter(|_| !b.default_missing) {
+                let granted = |op: &&String| {
+                    let grant = format!("call:{}:{op}", p.plugin);
+                    plan.grants.get(id).is_some_and(|g| g.contains(&grant))
+                };
+                let found = if let Some(why) = plan.inactive.get(&p.plugin) {
+                    Some((
+                        Misfit::NotRunning,
+                        format!("it does not run, because {why}"),
+                    ))
+                } else {
+                    p.operations.values().find(|op| !granted(op)).map(|op| {
+                        let how = format!("the profile does not grant {id} call:{}:{op}", p.plugin);
+                        (Misfit::NotGranted, how)
+                    })
+                };
+                b.unfit = found.map(|(why, how)| unfit(id, alias, &p.plugin, why, &how));
+            }
+            let optional = enabled[id].imports[alias].optional;
+            if let Some(u) = b.unfit.as_ref().filter(|_| optional) {
+                let mut w = say("partner_unfit", &[id, &u.plugin], u.message.clone());
+                w.details =
+                    json!({"plugin": id, "alias": alias, "provider": u.plugin, "why": u.why});
+                plan.warnings.push(w);
+            }
+        }
+    }
+}
+
+/// Does `m` import this Operation or Event of `owner`, whether or not `owner` fits now?
+pub(crate) fn names(m: &Manifest, owner: &Manifest, word: &str, name: &str) -> bool {
+    let calls = word == "call";
+    m.imports.values().any(|i| {
+        let members = if calls { &i.operations } else { &i.events };
+        if i.plugin.as_ref() == Some(&owner.id) {
+            return members.iter().any(|x| x == name);
+        }
+        let kept = |k: &&Implements| Some(&k.contract) == i.contract.as_ref();
+        owner.implements.iter().filter(kept).any(|k| {
+            let own = if calls { &k.operations } else { &k.events };
+            members
+                .iter()
+                .any(|x| own.get(x).is_some_and(|o| o == name))
+        })
+    })
 }
 
 /// Where an import's call goes.
@@ -603,6 +749,11 @@ impl Tx<'_> {
     pub fn provider(&self, alias: &str) -> Option<String> {
         provider(&self.inner.plan, &self.plugin, alias)
     }
+
+    /// Who stands behind an import, and when nobody does, whether that is what the operator wants.
+    pub fn partner(&self, alias: &str) -> Partner {
+        partner(&self.inner.plan, &self.plugin, alias)
+    }
 }
 
 impl Outbound<'_> {
@@ -634,6 +785,11 @@ impl Outbound<'_> {
     pub fn provider(&self, alias: &str) -> Option<String> {
         provider(&self.core.inner.plan, &self.plugin, alias)
     }
+
+    /// See [`Tx::partner`].
+    pub fn partner(&self, alias: &str) -> Partner {
+        partner(&self.core.inner.plan, &self.plugin, alias)
+    }
 }
 
 fn provider(plan: &Plan, plugin: &str, alias: &str) -> Option<String> {
@@ -642,6 +798,23 @@ fn provider(plan: &Plan, plugin: &str, alias: &str) -> Option<String> {
         .first()
         .filter(|_| !b.default_missing)
         .map(|p| p.plugin.clone())
+}
+
+fn partner(plan: &Plan, plugin: &str, alias: &str) -> Partner {
+    let Some(b) = plan.imports.get(plugin).and_then(|i| i.get(alias)) else {
+        // a misspelt name must not read as nobody there, or a limit would go unasked
+        let how = format!("{plugin} imports nothing under the name {alias}");
+        return Partner::Unfit(Unfit {
+            plugin: String::new(),
+            why: Misfit::NotChosen,
+            message: how,
+        });
+    };
+    match (&b.unfit, provider(plan, plugin, alias)) {
+        (Some(u), _) => Partner::Unfit(u.clone()),
+        (None, Some(p)) => Partner::Ready(p),
+        (None, None) => Partner::Absent,
+    }
 }
 
 /// Run a Contract's cases against one provider in a running Core, and answer what it got wrong. `people` are the Identities the cases name.

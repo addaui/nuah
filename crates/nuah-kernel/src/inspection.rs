@@ -16,7 +16,7 @@ use crate::{
     error::{Error, Result},
     manifest::{Manifest, Stage},
     ports::Identity,
-    resolver::{DescriptorCatalog, Plan, Profile},
+    resolver::{DescriptorCatalog, Plan, Problem, Profile},
 };
 
 /// How much of the composition a reader gets.
@@ -162,6 +162,9 @@ pub struct ArchitectureSnapshot {
     pub unknown: Vec<&'static str>,
     pub nodes: Vec<InspectionNode>,
     pub edges: Vec<InspectionEdge>,
+    /// What does not stop these choices and somebody should look at; only for who sees everything.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Problem>,
 }
 
 #[derive(Default)]
@@ -481,6 +484,11 @@ impl Graph {
             unknown,
             nodes: self.nodes.into_values().collect(),
             edges: self.edges,
+            // it names plugins and what connects them, which a person with less sight is not told
+            warnings: match about.reach {
+                Sight::Everything => about.warnings,
+                Sight::Own => vec![],
+            },
         }
     }
 }
@@ -492,6 +500,7 @@ struct About {
     revision: Option<u64>,
     contract: String,
     at: Millis,
+    warnings: Vec<Problem>,
 }
 
 /// The composition some choices would give, worked out from declarations alone. Nothing is opened, started or kept. A `revision` makes it
@@ -514,6 +523,7 @@ pub fn composition(
         revision,
         contract: plan.hash,
         at,
+        warnings: plan.warnings,
     })
 }
 
@@ -550,7 +560,7 @@ impl ArchitectureSnapshot {
             .iter()
             .for_each(|e| *relations.entry(e.relation).or_default() += 1);
         self.with_head(
-            json!({"kinds": kinds, "relations": relations, "unknown": self.unknown,
+            json!({"kinds": kinds, "relations": relations, "unknown": self.unknown, "warnings": self.warnings,
             "complete": self.complete_within_scope && self.reach == Sight::Everything}),
         )
     }
@@ -747,6 +757,7 @@ impl Inspection<'_> {
             revision: None,
             contract: self.inner.plan.hash.clone(),
             at: self.inner.clock.now(),
+            warnings: plan.warnings.clone(),
         })
     }
     /// Who takes part in an Operation, in order, or where a plugin takes part in the work of others.

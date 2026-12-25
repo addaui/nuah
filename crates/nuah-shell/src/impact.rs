@@ -75,6 +75,8 @@ pub struct ChangeImpact {
     pub existing: Vec<Problem>,
     pub introduced: Vec<Problem>,
     pub resolved: Vec<Problem>,
+    /// What would not stop the start and somebody should look at.
+    pub warnings: Vec<Problem>,
     /// Operations a mandatory protection would stop, that run now.
     pub suspended: Vec<Suspended>,
     /// What only preparation can tell.
@@ -497,6 +499,7 @@ pub fn compare_profiles(
         existing,
         introduced,
         resolved,
+        warnings: after.warnings,
         suspended,
         deferred: after.deferred,
         faces,

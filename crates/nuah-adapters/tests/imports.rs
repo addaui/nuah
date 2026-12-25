@@ -336,6 +336,41 @@ fn a_missing_or_older_provider_blocks_only_what_needs_it() {
     assert!(optional.problems().is_empty());
 }
 #[test]
+fn an_optional_import_of_a_contract_says_who_cannot_serve_it() {
+    let unfit = |s: Setup| {
+        let d = s.dist().0;
+        start(&d);
+        let r = resolve_inert(&d.catalog.descriptors(), &d.profile);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        let u = r.imports["@test/reader"]["documents"].unfit.clone();
+        assert_eq!(u.is_some(), !r.warnings.is_empty());
+        u.map(|u| (u.plugin, u.why))
+    };
+    let optional = |chosen: &[&'static str]| {
+        let mut s = setup(vec![store("pages")], chosen);
+        s.import["optional"] = json!(true);
+        s
+    };
+    assert_eq!(unfit(optional(&[])), None);
+    let mut newer = optional(&[]);
+    newer.import["version"] = json!("^2.0");
+    assert_eq!(
+        unfit(newer),
+        Some(("@test/pages".into(), Misfit::WrongVersion))
+    );
+    let mut more = optional(&[]);
+    more.import["operations"] = json!(["make", "get", "erase"]);
+    assert_eq!(
+        unfit(more),
+        Some(("@test/pages".into(), Misfit::NotOffered))
+    );
+    // the operator's choice is switched off, and what is on beside it is not what they chose
+    let mut off = setup(vec![store("pages"), store("wiki")], &["wiki"]);
+    off.on = vec!["pages"];
+    off.import["optional"] = json!(true);
+    assert_eq!(unfit(off), None);
+}
+#[test]
 fn an_import_can_name_one_plugin_and_a_twin_does_not_count() {
     let direct = json!({"plugin":"@test/pages","version":"^3","operations":["pages.read"],"events":["pages.born"]});
     let mut s = setup(vec![store("pages")], &[]);
