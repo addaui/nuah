@@ -89,6 +89,21 @@ impl Plugin for Desk {
     }
 }
 
+/// A service that is told to stop while the services are still starting.
+struct Hasty;
+impl Plugin for Hasty {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": "@t/hasty", "version": "1.0.0", "namespaces": ["hasty"], "requires": {"capabilities": ["serve"]}})).unwrap()
+    }
+    fn bind(&self, _: &mut Bindings) {}
+    fn serve(&self, _: ServiceContext) -> Result<Option<Box<dyn Service>>> {
+        let me = std::process::id().to_string();
+        Command::new("kill").args(["-TERM", &me]).status().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        Ok(None)
+    }
+}
+
 struct Small;
 impl nuah_shell::Product for Small {
     fn name(&self) -> &str {
@@ -110,6 +125,7 @@ impl nuah_shell::Product for Small {
             Arc::new(Shelf("@t/shelf")),
             Arc::new(Shelf("@t/shelf-two")),
             Arc::new(Desk),
+            Arc::new(Hasty),
         ])
     }
     fn about(&self) -> Value {
@@ -282,6 +298,23 @@ fn main() {
         run("1.1.0", &["history"]).0["revisions"][0]["source"],
         "release"
     );
+    drop(running);
+    // told to stop while it is starting, it stops as cleanly as at any other time
+    let home = d.join("hasty");
+    std::fs::create_dir_all(&home).unwrap();
+    p.enabled.push("@t/hasty".into());
+    p.grants.insert("@t/hasty".into(), vec!["serve".into()]);
+    write_profile(&home.join("nuah.json"), &p).unwrap();
+    let mut running = Running(program("1.0.0").env("NUAH_HOME", &home).arg("serve").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let end = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        if let Some(s) = running.0.try_wait().unwrap() {
+            break s;
+        }
+        assert!(Instant::now() < end, "it did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(ended.success(), "{ended:?}");
     drop(running);
     std::fs::remove_dir_all(&d).unwrap();
     println!("test the_program_as_an_operator_meets_it ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");

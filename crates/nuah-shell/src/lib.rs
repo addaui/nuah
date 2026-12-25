@@ -411,18 +411,20 @@ pub fn run(product: impl Product) -> ! {
                 // started means it answers: the services run and the database reads
                 let started = started.and_then(|(core, file_changed)| {
                     core.attach_shell(store.clone());
+                    // from here on it can be told to stop: whoever sees it answer may do so at once
+                    let stop = StopSignal::listen();
                     let services = core
                         .start_services()
                         .map_err(|e| vec![not_ready(e.message)])?;
                     match wait_until_ready(&core, read_profile(&path).changes.ready_within_secs) {
-                        Ok(()) => Ok((core, file_changed, services)),
+                        Ok(()) => Ok((core, file_changed, services, stop)),
                         Err(why) => {
                             services.stop();
                             Err(vec![not_ready(why)])
                         }
                     }
                 });
-                let (core, file_changed, services) = match started {
+                let (core, file_changed, services, mut stop) = match started {
                     Ok(x) => x,
                     Err(problems) => {
                         for p in &problems {
@@ -509,9 +511,9 @@ pub fn run(product: impl Product) -> ! {
                     );
                     previous(info);
                 }));
-                let again = runtime().block_on(async {
+                let again = stop.runtime.block_on(async {
                     tokio::select! {
-                        _ = wait_for_stop() => false,
+                        _ = stop.told.wait() => false,
                         _ = store.restart.notified() => {
                             // The answer to the request that asked for the restart is on its way out.
                             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
@@ -975,21 +977,60 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("tokio runtime")
 }
 
-/// Resolves on Ctrl-C everywhere, and on SIGTERM on Unix (what `docker stop` and systemd send).
-pub async fn wait_for_stop() {
+/// Ctrl-C everywhere, and SIGTERM on Unix (what `docker stop` and systemd send), noticed from the moment this is made.
+struct Told {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
+    signals: [tokio::signal::unix::Signal; 2],
+}
+impl Told {
+    /// Inside a runtime.
+    fn listen() -> Self {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let on = |kind| signal(kind).expect("a handler for the stop signal");
+            Told {
+                signals: [on(SignalKind::terminate()), on(SignalKind::interrupt())],
+            }
+        }
+        #[cfg(not(unix))]
+        Told {}
+    }
+    async fn wait(&mut self) {
+        #[cfg(unix)]
+        {
+            let [term, interrupt] = &mut self.signals;
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
+}
+
+/// A stop signal that is listened for before anybody waits for it, and the runtime it lives in.
+struct StopSignal {
+    told: Told,
+    runtime: tokio::runtime::Runtime,
+}
+impl StopSignal {
+    fn listen() -> Self {
+        let runtime = runtime();
+        let told = {
+            let _inside = runtime.enter();
+            Told::listen()
+        };
+        StopSignal { told, runtime }
     }
+}
+
+/// Resolves on Ctrl-C everywhere, and on SIGTERM on Unix.
+pub async fn wait_for_stop() {
+    Told::listen().wait().await
 }
 
 pub fn die(msg: &str) -> ! {
