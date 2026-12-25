@@ -45,6 +45,8 @@ pub(crate) struct Inner {
     /// The mandatory protections that hold, settled with them.
     pub(crate) protections: std::sync::OnceLock<crate::protection::Protections>,
     pub(crate) evidence: crate::evidence::Recorder,
+    /// Outbound work with a key that this program is doing now, by the id of its `_idem` record.
+    pub(crate) at_work: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// A running Core. Cheap to clone.
@@ -451,6 +453,7 @@ impl Core {
             suspended: Default::default(),
             protections: Default::default(),
             evidence: crate::evidence::Recorder::new(began),
+            at_work: Default::default(),
         });
         let has_db = inner.plan.ports.contains_key("db");
         let storage = |e: Error| {
@@ -893,6 +896,10 @@ fn housekeeping(core: Core, stop: Arc<std::sync::atomic::AtomicBool>) {
         core.inner
             .telemetry
             .tick(core.inner.clock.now(), || core.health());
+        // at the start too: an earlier release kept them for good
+        if rounds % 600 == 1 {
+            let _ = core.forget_retries();
+        }
         if rounds % 600 == 0 {
             let _ = core.prune_log(crate::pipeline::CHANGE_RETENTION);
             if let Err(e) = core.clean_up() {

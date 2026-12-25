@@ -120,6 +120,9 @@ struct Fetch {
     max_bytes: Option<usize>,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    /// Whether a redirect is followed; yes when not said.
+    #[serde(default)]
+    follow: Option<bool>,
 }
 
 fn unknown(what: &str) -> Error {
@@ -252,6 +255,7 @@ impl Ask for Outbound<'_> {
                 // the answer has to fit into one message
                 r.max_bytes = a.max_bytes.unwrap_or(r.max_bytes).min(8 << 20);
                 r.timeout_ms = a.timeout_ms.unwrap_or(r.timeout_ms).min(120_000);
+                r.follow = a.follow.unwrap_or(r.follow);
                 let got = self.net()?.fetch(&r)?;
                 json!({"status": got.status, "url": got.url, "headers": got.headers, "body_base64": STANDARD.encode(got.body), "truncated": got.truncated})
             }

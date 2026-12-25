@@ -339,3 +339,164 @@ fn a_short_secret_shows_no_hint() {
     call(&w, &a, "vaulta.set", json!({"value": "1234"})).unwrap();
     assert_eq!(call(&w, &a, "vaulta.hint", json!({})).unwrap()["hint"], "");
 }
+
+// ---- during a whole request, and in what is kept of it ---------------------------------------------------
+
+/// Hands a secret to another plugin, whose service repeats it in its refusal; and makes one that is shown once.
+struct Loose;
+impl Plugin for Loose {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({
+            "id": "@test/loose", "version": "1", "namespaces": ["loose"],
+            "permissions": {"loose.use": {"default": ["member"]}},
+            "operations": {
+                "loose.connect": {"kind": "outbound", "permission": "loose.use",
+                    "input": {"type": "object", "properties": {"fields": {"type": "object", "x-secret": true}}}},
+                "loose.inner": {"kind": "outbound", "permission": "loose.use", "input": {"type": "object"}},
+                "loose.make": {"kind": "command", "permission": "loose.use", "input": {"type": "object"},
+                    "output": {"type": "object", "properties": {"id": {"type": "string"}, "pin": {"type": "string", "x-secret": true},
+                        "all": {"type": "array", "items": {"type": "object", "properties": {"pin": {"type": "string", "x-secret": true}}}}}}}
+            }
+        }))
+        .unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.outbound("loose.connect", |cx, i| {
+            cx.call("loose.inner", json!({"token": i["fields"]["token"]}))
+        });
+        b.outbound("loose.inner", |_, i| {
+            let t = i["token"].as_str().unwrap_or("");
+            Err(
+                Error::internal(format!("the service said: no such key {t}"))
+                    .with_params(json!({"said": [t]})),
+            )
+        });
+        b.op("loose.make", |_, _| {
+            Ok(json!({"id": "a", "pin": "pin-778899", "all": [{"pin": "pin-112233"}]}))
+        });
+    }
+}
+
+struct Lines(Arc<parking_lot::Mutex<Vec<String>>>);
+impl LogAdapter for Lines {
+    fn name(&self) -> &str {
+        "@test/lines"
+    }
+    fn min_level(&self) -> telemetry::Level {
+        telemetry::Level::Trace
+    }
+    fn record(&self, r: &telemetry::Record) {
+        self.0.lock().push(serde_json::to_string(r).unwrap());
+    }
+}
+struct LinesPlugin(Arc<parking_lot::Mutex<Vec<String>>>);
+impl Plugin for LinesPlugin {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": "@test/lines", "version": "1", "fills": "log"}))
+            .unwrap()
+    }
+    fn fill(&self, _: &Value) -> Result<Option<PortImpl>> {
+        Ok(Some(PortImpl::Log(Arc::new(Lines(self.0.clone())))))
+    }
+}
+
+fn loose() -> (World, Arc<parking_lot::Mutex<Vec<String>>>, Arc<dyn Db>) {
+    let clock = FixedClock::at(1_000_000);
+    let seen = Arc::new(parking_lot::Mutex::new(vec![]));
+    let lines = Arc::new(parking_lot::Mutex::new(vec![]));
+    let db: Arc<dyn Db> = match AdapterMemory.fill(&Value::Null).unwrap() {
+        Some(PortImpl::Db(d)) => d,
+        _ => panic!("no database"),
+    };
+    struct Shared(Arc<dyn Db>);
+    impl Plugin for Shared {
+        fn manifest(&self) -> Manifest {
+            AdapterMemory.manifest()
+        }
+        fn fill(&self, _: &Value) -> Result<Option<PortImpl>> {
+            Ok(Some(PortImpl::Db(self.0.clone())))
+        }
+    }
+    let mut cat = catalog(&clock, &seen);
+    cat.0[0] = Arc::new(Shared(db.clone()));
+    cat.0.push(Arc::new(Loose));
+    cat.0.push(Arc::new(LinesPlugin(lines.clone())));
+    let mut p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-fixed",
+        "@nuah/ids-sequential",
+        "@test/loose",
+        "@test/lines",
+    ]);
+    p.telemetry.level = Some("trace".into());
+    let core = Core::start(&Distribution {
+        name: "test".into(),
+        catalog: cat,
+        profile: p,
+    })
+    .unwrap_or_else(|p| panic!("start failed: {p:#?}"));
+    (World { core, clock, seen }, lines, db)
+}
+
+#[test]
+fn a_secret_is_hidden_in_every_log_line_and_error_of_the_request_it_came_with() {
+    let (w, lines, _) = loose();
+    let a = person("alice", &["member"]);
+    let e = call(
+        &w,
+        &a,
+        "loose.connect",
+        json!({"fields": {"token": "tok-super-secret"}}),
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("no such key"),
+        "the rest is still told: {e:?}"
+    );
+    assert!(!format!("{e:?}").contains("tok-super-secret"), "{e:?}");
+    w.core.flush_telemetry(std::time::Duration::from_secs(2));
+    let all = lines.lock().join("\n");
+    assert!(all.contains("no such key"), "{all}");
+    assert!(!all.contains("tok-super-secret"), "{all}");
+    // the next request knows nothing of it
+    let e = call(&w, &a, "loose.inner", json!({"token": "tok-super-secret"})).unwrap_err();
+    assert!(e.message.contains("tok-super-secret"));
+}
+
+#[test]
+fn a_secret_that_is_shown_once_is_not_kept_for_a_retry() {
+    let (w, _, db) = loose();
+    let a = person("alice", &["member"]);
+    let ask = || {
+        w.core
+            .call_as(&a, "loose.make", json!({}), Some("k"))
+            .unwrap()
+    };
+    let first = ask();
+    assert_eq!(first.output["pin"], "pin-778899");
+    assert!(first.left_out.is_empty());
+    let kept = |db: &Arc<dyn Db>| {
+        let mut all = vec![];
+        db.read(&mut |r| {
+            all = r.query("_idem", &Query::new())?.items;
+            Ok(())
+        })
+        .unwrap();
+        all
+    };
+    let text = format!("{:?}", kept(&db));
+    assert!(
+        !text.contains("pin-778899") && !text.contains("pin-112233"),
+        "{text}"
+    );
+    let again = ask();
+    assert!(again.replayed);
+    assert_eq!(again.output, json!({"id": "a", "all": [{}]}));
+    assert_eq!(again.left_out, ["all[].pin", "pin"]);
+    // and what is past its day is not kept at all
+    w.clock.advance(25 * 60 * 60 * 1000);
+    assert_eq!(w.core.forget_retries().unwrap(), 1);
+    assert_eq!(kept(&db).len(), 0);
+}

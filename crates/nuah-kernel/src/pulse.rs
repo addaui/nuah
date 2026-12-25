@@ -373,6 +373,7 @@ impl Inner {
                 return Ok(());
             };
             let request = self.ids.new_id();
+            let _heard = crate::hush::open();
             let (mut events, mut docs) = (vec![], vec![]);
             {
                 let mut tx = Tx {

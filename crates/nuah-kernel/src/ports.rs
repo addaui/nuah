@@ -150,6 +150,10 @@ pub struct NetRequest {
     /// The answer's body is cut after this many bytes.
     pub max_bytes: usize,
     pub timeout_ms: u64,
+    /// Whether an answer that sends the request on to another address is followed. When not, that answer is the answer. A request that is
+    /// followed to another server (scheme, name or port) takes along nothing that may be secret: only headers that say what kind of answer
+    /// is wanted, and a request with a body is not sent on at all.
+    pub follow: bool,
 }
 
 impl NetRequest {
@@ -161,6 +165,7 @@ impl NetRequest {
             body: None,
             max_bytes: 1 << 20,
             timeout_ms: 5000,
+            follow: true,
         }
     }
     pub fn header(mut self, name: &str, value: &str) -> Self {

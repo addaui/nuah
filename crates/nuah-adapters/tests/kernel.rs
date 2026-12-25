@@ -962,15 +962,7 @@ fn an_outbound_operation_uses_the_net_port_outside_a_transaction_and_reaches_dat
             None
         )
         .is_err());
-    // a retried call is not a replayed one: keys are refused, and a Command cannot call an outbound Operation
-    assert!(core
-        .call_as(
-            &me,
-            "fetchy.get",
-            json!({"url": "https://example.com/"}),
-            Some("k")
-        )
-        .is_err());
+    // a Command cannot call an outbound Operation
     assert!(core.call_as(&me, "fetchy.bad", json!({}), None).is_err());
 }
 
@@ -1879,4 +1871,231 @@ fn a_call_with_a_time_limit_counts_towards_how_deep_calls_may_go() {
     let me = Identity::new("u", "u", &["member"]);
     assert!(core.call_as(&me, "looper.go", json!({}), None).is_err());
     assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 8);
+}
+
+// ---- a retry of outside work ---------------------------------------------------------------------------
+
+/// Work outside that is counted, may fail, and may take its time.
+struct Pay {
+    done: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    gate: std::sync::Arc<parking_lot::Mutex<()>>,
+}
+impl Plugin for Pay {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({
+            "id": "@test/pay", "version": "1", "namespaces": ["pay"],
+            "permissions": {"pay.use": {"default": ["member"]}},
+            "operations": {
+                "pay.now": {"kind": "outbound", "permission": "pay.use", "input": {"type": "object"}},
+                "pay.look": {"kind": "outbound", "permission": "pay.use", "input": {"type": "object"},
+                    "effects": {"external": "Looks", "retry": "safe"}},
+                "pay.twice": {"kind": "outbound", "permission": "pay.use", "input": {"type": "object"}}
+            }
+        }))
+        .unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        for op in ["pay.now", "pay.look"] {
+            let (done, gate) = (self.done.clone(), self.gate.clone());
+            b.outbound(op, move |_, i| {
+                let n = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if i["slow"] == true {
+                    drop(gate.lock());
+                }
+                match i["fail"] == true {
+                    true => Err(Error::unsupported("the bank", "the bank")),
+                    false => Ok(json!({"n": n})),
+                }
+            });
+        }
+        b.outbound("pay.twice", |cx, _| {
+            let a = cx.call_with_key("pay.now", json!({}), "part-1")?;
+            let b = cx.call_with_key("pay.now", json!({}), "part-1")?;
+            Ok(json!({"a": a["n"], "b": b["n"]}))
+        });
+    }
+}
+type Gate = std::sync::Arc<parking_lot::Mutex<()>>;
+fn pay() -> (World, std::sync::Arc<std::sync::atomic::AtomicU32>, Gate) {
+    let clock = FixedClock::at(1_000_000);
+    let seen = std::sync::Arc::new(parking_lot::Mutex::new(vec![]));
+    let (done, gate) = (std::sync::Arc::default(), Gate::default());
+    let mut cat = catalog(&clock, &seen);
+    cat.0.push(std::sync::Arc::new(Pay {
+        done: std::sync::Arc::clone(&done),
+        gate: gate.clone(),
+    }));
+    let p = profile(&[
+        "@nuah/db-memory",
+        "@nuah/auth-local",
+        "@nuah/policy-roles",
+        "@nuah/clock-fixed",
+        "@nuah/ids-sequential",
+        "@test/pay",
+    ]);
+    let core = Core::start(&Distribution {
+        name: "test".into(),
+        catalog: cat,
+        profile: p,
+    })
+    .unwrap_or_else(|p| panic!("start failed: {p:#?}"));
+    (World { core, clock, seen }, done, gate)
+}
+
+#[test]
+fn outside_work_with_a_key_is_done_once() {
+    let (w, done, _) = pay();
+    let count = || done.load(std::sync::atomic::Ordering::SeqCst);
+    let (a, b) = (person("alice", &["member"]), person("bob", &["member"]));
+    let go = |who: &Identity, i: Value, k: &str| w.core.call_as(who, "pay.now", i, Some(k));
+    let first = go(&a, json!({}), "k").unwrap();
+    let again = go(&a, json!({}), "k").unwrap();
+    assert!(!first.replayed && again.replayed);
+    assert_eq!((first.output, count()), (again.output, 1));
+    // the key is the person's, and belongs to one input
+    assert!(!go(&b, json!({}), "k").unwrap().replayed);
+    let e = go(&a, json!({"x": 1}), "k").unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("kernel.idempotency_key_reused"));
+    // who may no longer do it is told nothing
+    assert_eq!(
+        go(&person("alice", &["stranger"]), json!({}), "k")
+            .unwrap_err()
+            .category,
+        Category::Denied
+    );
+    assert_eq!(count(), 2);
+    // without a key nothing changes, and a day later a key is new
+    w.core.call_as(&a, "pay.now", json!({}), None).unwrap();
+    w.clock.advance(25 * 60 * 60 * 1000);
+    assert!(!go(&a, json!({}), "k").unwrap().replayed);
+    assert_eq!(count(), 4);
+}
+
+#[test]
+fn outside_work_that_failed_is_not_done_again_unless_twice_is_the_same_as_once() {
+    let (w, done, _) = pay();
+    let a = person("alice", &["member"]);
+    let go = |op: &str| {
+        w.core
+            .call_as(&a, op, json!({"fail": true}), Some("k"))
+            .unwrap_err()
+    };
+    assert_eq!(go("pay.now"), go("pay.now"));
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 1);
+    go("pay.look");
+    go("pay.look");
+    let look = || {
+        w.core
+            .call_as(&a, "pay.look", json!({}), Some("k"))
+            .unwrap()
+    };
+    assert!(
+        !look().replayed && !look().replayed,
+        "nothing is kept of it"
+    );
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 5);
+    // what was refused before it began leaves nothing behind
+    let e = w
+        .core
+        .call_as(&a, "pay.now", json!([]), Some("z"))
+        .unwrap_err();
+    assert_eq!(e.category, Category::Invalid);
+    assert!(w.core.call_as(&a, "pay.now", json!({}), Some("z")).is_ok());
+}
+
+#[test]
+fn a_second_call_while_the_first_runs_waits_for_nobody_and_does_nothing() {
+    let (w, done, gate) = pay();
+    let a = person("alice", &["member"]);
+    let held = gate.lock();
+    let (core, me) = (w.core.clone(), a.clone());
+    let first =
+        std::thread::spawn(move || core.call_as(&me, "pay.now", json!({"slow": true}), Some("k")));
+    while done.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let e = w
+        .core
+        .call_as(&a, "pay.now", json!({"slow": true}), Some("k"))
+        .unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("kernel.still_running"));
+    drop(held);
+    assert!(!first.join().unwrap().unwrap().replayed);
+    assert!(
+        w.core
+            .call_as(&a, "pay.now", json!({"slow": true}), Some("k"))
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_plugin_gives_its_own_calls_a_key() {
+    let (w, done, _) = pay();
+    let a = person("alice", &["member"]);
+    let out = call(&w, &a, "pay.twice", json!({})).unwrap();
+    assert_eq!(out, json!({"a": 1, "b": 1}));
+    // the person's own key of the same name is another one
+    w.core
+        .call_as(&a, "pay.now", json!({}), Some("part-1"))
+        .unwrap();
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// Work that was cut off, by a crash, stands as begun.
+#[test]
+fn work_that_was_cut_off_is_told_as_unknown_and_not_repeated() {
+    let dir = std::env::temp_dir().join(format!("nuah-cut-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let start = |done: &std::sync::Arc<std::sync::atomic::AtomicU32>, gate: &Gate| {
+        let clock = FixedClock::at(1_000_000);
+        let mut cat = catalog(&clock, &Default::default());
+        cat.0.push(std::sync::Arc::new(AdapterSqlite));
+        cat.0.push(std::sync::Arc::new(Pay {
+            done: done.clone(),
+            gate: gate.clone(),
+        }));
+        let mut p = profile(&[
+            "@nuah/db-sqlite",
+            "@nuah/auth-local",
+            "@nuah/policy-roles",
+            "@nuah/clock-fixed",
+            "@nuah/ids-sequential",
+            "@test/pay",
+        ]);
+        p.settings
+            .insert("@nuah/db-sqlite".into(), json!({"path": dir.join("a.db")}));
+        Core::start(&Distribution {
+            name: "test".into(),
+            catalog: cat,
+            profile: p,
+        })
+        .unwrap_or_else(|p| panic!("{p:#?}"))
+    };
+    let (done, gate): (std::sync::Arc<std::sync::atomic::AtomicU32>, Gate) = Default::default();
+    let a = person("alice", &["member"]);
+    let held = gate.lock();
+    let (one, me) = (start(&done, &gate), a.clone());
+    let running =
+        std::thread::spawn(move || one.call_as(&me, "pay.now", json!({"slow": true}), Some("k")));
+    while done.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // a program that starts on the same data finds the work begun and nobody doing it
+    let two = start(&done, &gate);
+    let e = two
+        .call_as(&a, "pay.now", json!({"slow": true}), Some("k"))
+        .unwrap_err();
+    assert_eq!(e.reason.as_deref(), Some("kernel.outcome_unknown"));
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 1);
+    drop(held);
+    running.join().unwrap().unwrap();
+    assert!(
+        two.call_as(&a, "pay.now", json!({"slow": true}), Some("k"))
+            .unwrap()
+            .replayed
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

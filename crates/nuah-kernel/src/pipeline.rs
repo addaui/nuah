@@ -4,6 +4,7 @@
 
 use crate::core::{Core, Inner};
 use crate::db::*;
+use crate::declaration::Retry;
 use crate::error::{Category, Error, Result};
 use crate::manifest::*;
 use crate::plugin::*;
@@ -41,6 +42,9 @@ pub struct CallResponse {
     pub output: Value,
     /// True when this is the remembered result of an earlier call with the same key.
     pub replayed: bool,
+    /// What a remembered result lacks because it was secret and is never kept (`links[].pin`). The first answer had it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// What a call came in with, and whether this is that call or one made inside it.
@@ -188,6 +192,7 @@ impl Core {
         who: &Identity,
         op: &str,
         input: Value,
+        key: Option<&str>,
         correlation: Option<&str>,
         proof: Option<crate::delegation::Proof>,
     ) -> Result<CallResponse> {
@@ -195,7 +200,7 @@ impl Core {
             proof,
             outer: false,
         });
-        self.run_call(who, op, input, None, correlation, credential)
+        self.run_call(who, op, input, key, correlation, credential)
     }
 
     pub(crate) fn run_call(
@@ -208,8 +213,12 @@ impl Core {
         credential: Option<Credential>,
     ) -> Result<CallResponse> {
         let _running = InFlight::enter(&self.inner);
+        let _heard = crate::hush::open();
         crate::budget::spend()?;
         let kind = self.inner.op_decl(op).map(|d| d.kind);
+        if let Some(d) = self.inner.op_decl(op) {
+            crate::hush::note_marked(&d.input, &input);
+        }
         let whole = &self.inner.plan.limits;
         let _whole = crate::budget::open(match kind {
             Some(OpKind::Outbound) => whole.outbound,
@@ -223,6 +232,7 @@ impl Core {
             self.call_as_inner(who, op, input, key, correlation, credential, &mut request);
         // An internal error carries the request id as its reference, so what the caller is told to quote finds the log line.
         if let Err(e) = &mut res {
+            crate::hush::error(e);
             if e.category == Category::Internal && !request.is_empty() {
                 match &mut e.params {
                     Value::Null => e.params = json!({"ref": request}),
@@ -345,6 +355,23 @@ impl Core {
             }
             Ok(fresh)
         };
+        let owner = &inner.plan.ops[op];
+        // A retry belongs to the caller who made the first attempt. Visitors who are not signed in cannot be told
+        // apart, so nothing is remembered for them. Outside work that may be done twice is simply done again.
+        let again = decl.kind == OpKind::Outbound
+            && decl
+                .effects
+                .as_ref()
+                .is_some_and(|e| e.retry == Retry::Safe);
+        let retry = key.filter(|_| !decl.public && !again).map(|k| Retried {
+            id: idem_id(&who.subject, op, k),
+            input: hash_value(&input),
+            contract: hash_value(&json!([
+                owner,
+                inner.plan.active[owner].manifest.version,
+                decl
+            ])),
+        });
         match decl.kind {
             OpKind::Query => {
                 let mut out: Option<Value> = None;
@@ -374,17 +401,12 @@ impl Core {
                 Ok(CallResponse {
                     output: out.unwrap_or(Value::Null),
                     replayed: false,
+                    left_out: vec![],
                 })
             }
             OpKind::Outbound => {
-                if key.is_some() {
-                    return Err(Error::invalid(
-                        "key",
-                        "an outbound Operation is not replayed by key",
-                    ));
-                }
                 // The front door is the same as a Query's: input, permission, resource and `before` hooks, in a short read.
-                let mut prepared = None;
+                let (mut prepared, mut before) = (None, None);
                 inner.db.read(&mut |r| {
                     let current = fresh_identity(r)?;
                     let who = &current;
@@ -403,12 +425,24 @@ impl Core {
                         provide_data: Value::Null,
                         system: false,
                     };
+                    if let Some(retry) = &retry {
+                        // may they, first: whoever may not is not told that it was done
+                        schema::validate(&decl.input, &input)?;
+                        inner.authorize(&tx, decl, &input)?;
+                        if let Some(d) = retry.found(r, who, inner.clock.now())? {
+                            before = Some(inner.earlier(&d, &retry.id)?);
+                            return Ok(());
+                        }
+                    }
                     prepared = Some((
                         guarded(|| inner.prepare_outbound(&mut tx, op, input.clone()))?,
                         current,
                     ));
                     Ok(())
                 })?;
+                if let Some(before) = before {
+                    return before;
+                }
                 let (input, current) =
                     prepared.ok_or_else(|| Error::internal("no Outbound preparation"))?;
                 let who = &current;
@@ -422,6 +456,34 @@ impl Core {
                 let f = inner.plan.active[&owner].bindings.outbound[op].clone();
                 if DEPTH.with(|d| d.get()) >= 8 {
                     return Err(Error::internal("operations call each other too deeply"));
+                }
+                // Written down before it starts: after a crash the record is all that is known of it.
+                let mut _at_work = None;
+                if let Some(retry) = &retry {
+                    _at_work = Some(AtWork::enter(inner, &retry.id)?);
+                    let mut before = None;
+                    inner.db.write(&mut |w| {
+                        let now = inner.clock.now();
+                        before = None;
+                        if let Some(d) = retry.found(&*w, who, now)? {
+                            before = Some(d);
+                            return Ok(());
+                        }
+                        w.put(
+                            "_idem",
+                            &retry.id,
+                            "kernel",
+                            retry.record(who, now, json!({"state": "begun"})),
+                            Expect::Any,
+                            now,
+                        )?;
+                        Ok(())
+                    })?;
+                    if let Some(d) = before {
+                        // another call with this key got here between the look and the claim
+                        _at_work = None;
+                        return inner.earlier(&d, &retry.id)?;
+                    }
                 }
                 DEPTH.with(|d| d.set(d.get() + 1));
                 let saw = |stage| inner.saw(&request, op, stage, &owner, op, &who.subject);
@@ -445,37 +507,63 @@ impl Core {
                     Ok(_) => "handler_completed",
                     Err(_) => "handler_failed",
                 });
-                let out = out?;
-                if !decl.output.is_null() {
-                    schema::validate(&decl.output, &out).map_err(|e| {
-                        Error::internal(format!(
-                            "{op} returned something its manifest does not allow: {}",
-                            e.message
-                        ))
-                    })?;
+                let out = out.and_then(|out| {
+                    if !decl.output.is_null() {
+                        schema::validate(&decl.output, &out).map_err(|e| {
+                            Error::internal(format!(
+                                "{op} returned something its manifest does not allow: {}",
+                                e.message
+                            ))
+                        })?;
+                    }
+                    inner.check_size(decl, &out)?;
+                    crate::hush::note_marked(&decl.output, &out);
+                    Ok(out)
+                });
+                if let Some(retry) = &retry {
+                    let kept = match &out {
+                        Ok(out) => {
+                            let (output, left_out) = crate::hush::without(&decl.output, out);
+                            match crate::budget::check_size(&output, KEPT_BYTES) {
+                                Ok(()) => {
+                                    json!({"state": "done", "output": output, "left_out": left_out})
+                                }
+                                Err(_) => json!({"state": "done_not_kept"}),
+                            }
+                        }
+                        Err(e) => {
+                            let mut e = e.clone();
+                            crate::hush::error(&mut e);
+                            json!({"state": "failed", "error": e})
+                        }
+                    };
+                    let wrote = inner.db.write(&mut |w| {
+                        let now = inner.clock.now();
+                        let body = retry.record(who, now, kept.clone());
+                        w.put("_idem", &retry.id, "kernel", body, Expect::Any, now)
+                            .map(|_| ())
+                    });
+                    // the work is done: its answer is given, and a retry will be told that nobody knows
+                    if let Err(e) = wrote {
+                        self.log_error(
+                            crate::telemetry::Level::Error,
+                            "nuah.kernel",
+                            "operation.not_remembered",
+                            json!({"operation": op}),
+                            &e,
+                            Some(&request),
+                        );
+                    }
                 }
-                inner.check_size(decl, &out)?;
                 Ok(CallResponse {
-                    output: out,
+                    output: out?,
                     replayed: false,
+                    left_out: vec![],
                 })
             }
             OpKind::Command => {
                 let mut res: Option<CallResponse> = None;
                 let mut committed: Option<u64> = None;
-                // A retry belongs to the caller who made the first attempt. Visitors who are not signed in cannot be told
-                // apart, so nothing is remembered for them.
-                let key = key.filter(|_| !decl.public);
-                let idem_id = key.map(|k| idem_id(&who.subject, op, k));
-                let input_hash = key.map(|_| hash_value(&input));
-                let retry_contract = key.map(|_| {
-                    let owner = &inner.plan.ops[op];
-                    hash_value(&json!([
-                        owner,
-                        inner.plan.active[owner].manifest.version,
-                        decl
-                    ]))
-                });
                 let mut signals: Vec<Event> = vec![];
                 inner.db.write(&mut |w| {
                     res = None;
@@ -484,19 +572,13 @@ impl Core {
                     let current = fresh_identity(&*w)?;
                     let who = &current;
                     let now = inner.clock.now();
-                    if let Some(id) = &idem_id {
+                    if let Some(retry) = &retry {
                         // Authorization comes first, so a removed member cannot read an old result by replaying a key.
                         let probe = Tx { inner, plugin: String::new(), who, request: &request, h: Handle::R(&*w), events: &mut vec![], docs: &mut vec![], signals: vec![], depth: 0, secrets: Default::default(), provide_data: Value::Null, system: false };
                         schema::validate(&decl.input, &input)?;
                         inner.authorize(&probe, decl, &input)?;
-                        if let Some(d) = w.get("_idem", id)? {
-                            if !d.deleted && d.body["expires_at"].as_i64().unwrap_or(0) > now {
-                                if d.body["input"].as_str() != input_hash.as_deref() {
-                                    return Err(Error::reason(Category::Conflict, "kernel.idempotency_key_reused", "this key was used with different input"));
-                                }
-                                if d.body["contract"].as_str() != retry_contract.as_deref() || d.body["via"] != json!(who.via) {
-                                    return Err(Error::reason(Category::Conflict, "kernel.idempotency_scope_changed", "this key belongs to a different execution scope"));
-                                }
+                        if let Some(d) = retry.found(&*w, who, now)? {
+                            {
                                 if let Some(resource) = &decl.resource {
                                     let targets = d.body["targets"].as_array().filter(|targets| !targets.is_empty())
                                         .ok_or_else(|| Error::conflict("kernel.idempotency_scope_changed", "the earlier result has no verified target"))?;
@@ -511,7 +593,7 @@ impl Core {
                                     inner.add_can(&probe, a, &mut output)?;
                                 }
                                 inner.execution_stage(&probe, op, "replayed", &inner.plan.ops[op], op);
-                                res = Some(CallResponse { output, replayed: true });
+                                res = Some(CallResponse { output, replayed: true, left_out: left_out(&d.body) });
                                 return Ok(());
                             }
                         }
@@ -525,10 +607,11 @@ impl Core {
                         out
                     };
                     crate::budget::check()?;
-                    if let Some(id) = &idem_id {
-                        let body = json!({"input": input_hash, "contract": retry_contract, "via": who.via,
-                            "targets": evidence.targets, "output": output, "expires_at": now + IDEMPOTENCY_TTL_MS});
-                        w.put("_idem", id, "kernel", body, Expect::Any, now)?;
+                    crate::hush::note_marked(&decl.output, &output);
+                    if let Some(retry) = &retry {
+                        let (kept, left_out) = crate::hush::without(&decl.output, &output);
+                        let body = retry.record(who, now, json!({"targets": evidence.targets, "output": kept, "left_out": left_out}));
+                        w.put("_idem", &retry.id, "kernel", body, Expect::Any, now)?;
                     }
                     if !events.is_empty() || !docs.is_empty() {
                         let seq = w.append_change(ChangeRecord { seq: 0, at: now, actor: who.subject.clone(), request: request.clone(), correlation: correlation.map(String::from), via: who.via.clone(), acting_for: who.acting_for.clone(), operation: op.into(), docs: std::mem::take(&mut docs), events: std::mem::take(&mut events) })?;
@@ -537,7 +620,7 @@ impl Core {
                         }
                         committed = Some(seq);
                     }
-                    res = Some(CallResponse { output, replayed: false });
+                    res = Some(CallResponse { output, replayed: false, left_out: vec![] });
                     Ok(())
                 })?;
                 if !signals.is_empty() {
@@ -549,7 +632,102 @@ impl Core {
                 Ok(res.unwrap_or(CallResponse {
                     output: Value::Null,
                     replayed: false,
+                    left_out: vec![],
                 }))
+            }
+        }
+    }
+}
+
+/// The largest answer of outside work that is kept for a retry.
+const KEPT_BYTES: u64 = 1 << 20;
+
+/// A call with a key: where it is remembered, and what makes a second one the same call.
+struct Retried {
+    id: String,
+    input: String,
+    contract: String,
+}
+impl Retried {
+    /// The record of an earlier call with this key that still counts; refuses one that was another call.
+    fn found(&self, r: &dyn DbRead, who: &Identity, now: i64) -> Result<Option<Doc>> {
+        let Some(d) = r
+            .get("_idem", &self.id)?
+            .filter(|d| !d.deleted && d.body["expires_at"].as_i64().unwrap_or(0) > now)
+        else {
+            return Ok(None);
+        };
+        if d.body["input"].as_str() != Some(&self.input) {
+            return Err(Error::reason(
+                Category::Conflict,
+                "kernel.idempotency_key_reused",
+                "this key was used with different input",
+            ));
+        }
+        if d.body["contract"].as_str() != Some(&self.contract) || d.body["via"] != json!(who.via) {
+            return Err(Error::reason(
+                Category::Conflict,
+                "kernel.idempotency_scope_changed",
+                "this key belongs to a different execution scope",
+            ));
+        }
+        Ok(Some(d))
+    }
+    fn record(&self, who: &Identity, now: i64, mut what: Value) -> Value {
+        what["input"] = json!(self.input);
+        what["contract"] = json!(self.contract);
+        what["via"] = json!(who.via);
+        what["expires_at"] = json!(now + IDEMPOTENCY_TTL_MS);
+        what
+    }
+}
+fn left_out(body: &Value) -> Vec<String> {
+    serde_json::from_value(body["left_out"].clone()).unwrap_or_default()
+}
+
+/// Says, while it lives, that this program is doing the work.
+struct AtWork<'a>(&'a Inner, String);
+impl<'a> AtWork<'a> {
+    fn enter(inner: &'a Inner, id: &str) -> Result<Self> {
+        let mut all = inner.at_work.lock().unwrap_or_else(|e| e.into_inner());
+        match all.insert(id.into()) {
+            true => Ok(AtWork(inner, id.into())),
+            false => Err(still_running()),
+        }
+    }
+}
+impl Drop for AtWork<'_> {
+    fn drop(&mut self) {
+        let mut all = self.0.at_work.lock().unwrap_or_else(|e| e.into_inner());
+        all.remove(&self.1);
+    }
+}
+fn still_running() -> Error {
+    Error::reason(
+        Category::Conflict,
+        "kernel.still_running",
+        "the first call with this key is still at work",
+    )
+}
+
+impl Core {
+    /// Drop the remembered calls whose day is over; answers how many. Part of the Core's own upkeep.
+    pub fn forget_retries(&self) -> Result<usize> {
+        let mut n = 0;
+        loop {
+            let mut some = 0;
+            self.inner.db.write(&mut |w| {
+                let now = self.inner.clock.now();
+                let old = w.query("_idem", &Query::new().lte("expires_at", now).limit(200))?;
+                some = old.items.len();
+                for d in old.items {
+                    w.delete("_idem", &d.id, Expect::Any, now)?;
+                }
+                Ok(())
+            })?;
+            n += some;
+            if some < 200 {
+                return Ok(n);
             }
         }
     }
@@ -604,6 +782,36 @@ pub(crate) fn hash_value(v: &Value) -> String {
 }
 
 impl Inner {
+    /// What a second call with the key of earlier outside work is told: what the first one was, or that nobody knows.
+    fn earlier(&self, d: &Doc, id: &str) -> Result<Result<CallResponse>> {
+        let refused = |reason, message| Err(Error::reason(Category::Conflict, reason, message));
+        Ok(match d.body["state"].as_str() {
+            Some("done") => Ok(CallResponse {
+                output: d.body["output"].clone(),
+                replayed: true,
+                left_out: left_out(&d.body),
+            }),
+            Some("failed") => Err(serde_json::from_value(d.body["error"].clone())
+                .map_err(|e| Error::internal(e.to_string()))?),
+            Some("done_not_kept") => refused(
+                "kernel.answer_not_kept",
+                "this was done; its answer was too large to keep",
+            ),
+            _ if self
+                .at_work
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(id) =>
+            {
+                Err(still_running())
+            }
+            _ => refused(
+                "kernel.outcome_unknown",
+                "the first call with this key was cut off, and whether its work was done is not known; look before asking again with a new key",
+            ),
+        })
+    }
+
     pub(crate) fn grant_for(
         &self,
         r: &dyn DbRead,

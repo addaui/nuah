@@ -653,3 +653,99 @@ fn accounts_from_before_the_links_were_declared_are_brought_up_to_date() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Asks after somebody who is not there.
+struct Asker;
+impl Plugin for Asker {
+    fn manifest(&self) -> Manifest {
+        serde_json::from_value(json!({"id": "@test/asker", "version": "1", "namespaces": ["asker"], "permissions": {"asker.use": {"default": ["admin"]}},
+            "operations": {"asker.active": {"kind": "query", "permission": "asker.use"}}}))
+        .unwrap()
+    }
+    fn bind(&self, b: &mut Bindings) {
+        b.op("asker.active", |tx, i| {
+            Ok(json!({"active": tx.is_active(i["subject"].as_str().unwrap())?}))
+        });
+    }
+}
+
+#[test]
+fn a_plugin_can_ask_whether_somebodys_account_is_still_open() {
+    let start = |auth: Arc<dyn Plugin>, settings: Value| {
+        let list: Vec<Arc<dyn Plugin>> = vec![
+            Arc::new(AdapterMemory),
+            auth.clone(),
+            Arc::new(PolicyRoles),
+            Arc::new(StdClock),
+            Arc::new(StdIds),
+            Arc::new(Asker),
+        ];
+        let mut p = Profile {
+            name: "t".into(),
+            enabled: list.iter().map(|p| p.manifest().id).collect(),
+            ..Default::default()
+        };
+        p.settings.insert(auth.manifest().id, settings);
+        Core::start(&Distribution {
+            name: "t".into(),
+            catalog: Catalog(list),
+            profile: p,
+        })
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let c = start(
+        Arc::new(AuthPassword),
+        json!({"accounts": [{"username": "Root", "password_hash": AuthPassword::hash_password("first-password"), "roles": ["admin"]}]}),
+    );
+    let root = sign_in(&c, "root", "first-password").unwrap()["who"].clone();
+    let active = |who: &str| {
+        as_who(&c, &root, "asker.active", json!({"subject": who})).unwrap()["active"].clone()
+    };
+    let sam = as_who(
+        &c,
+        &root,
+        "auth.account.create",
+        json!({"username": "sam", "password": "a-made-up-one", "roles": ["member"]}),
+    )
+    .unwrap()["subject"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(active(&sam), true);
+    as_who(
+        &c,
+        &root,
+        "auth.account.update",
+        json!({"subject": sam, "disabled": true}),
+    )
+    .unwrap();
+    assert_eq!(active(&sam), false);
+    assert_eq!(active("nobody"), false);
+    assert_eq!(active(""), false);
+
+    // a way to sign in that keeps no list of people says so, and does not guess
+    struct NoList;
+    impl Auth for NoList {
+        fn name(&self) -> &str {
+            "@test/no-list"
+        }
+        fn authenticate(&self, _: &dyn DbRead, _: &str, _: Millis) -> Result<Option<Identity>> {
+            Ok(None)
+        }
+    }
+    impl Plugin for NoList {
+        fn manifest(&self) -> Manifest {
+            serde_json::from_value(json!({"id": "@test/no-list", "version": "1", "fills": "auth"}))
+                .unwrap()
+        }
+        fn fill(&self, _: &Value) -> Result<Option<PortImpl>> {
+            Ok(Some(PortImpl::Auth(Arc::new(NoList))))
+        }
+    }
+    let c = start(Arc::new(NoList), Value::Null);
+    let me = json!(Identity::new("a", "a", &["admin"]));
+    assert_eq!(
+        as_who(&c, &me, "asker.active", json!({"subject": "sam"})).unwrap()["active"],
+        Value::Null
+    );
+}

@@ -518,10 +518,11 @@ impl Telemetry {
         }
     }
 
-    pub(crate) fn log(&self, rec: Record) {
+    pub(crate) fn log(&self, mut rec: Record) {
         if !self.enabled(rec.level, &rec.target) {
             return;
         }
+        crate::hush::record(&mut rec);
         if self.logs.is_empty() {
             // Nothing is enabled: warnings and errors must still never be silent. A broken stderr is ignored.
             if rec.level <= Level::Warn {

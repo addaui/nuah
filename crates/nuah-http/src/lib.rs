@@ -692,9 +692,11 @@ async fn call(
         "auth.sign_out" if held.is_some() => cookie_header = Some(clearing_cookie(&app)),
         _ => {}
     }
-    let mut out = no_store(Json(
-        json!({"ok": true, "output": res.output, "replayed": res.replayed}),
-    ));
+    let mut body = json!({"ok": true, "output": res.output, "replayed": res.replayed});
+    if !res.left_out.is_empty() {
+        body["left_out"] = json!(res.left_out);
+    }
+    let mut out = no_store(Json(body));
     if let Some(c) = cookie_header {
         out.headers_mut().append(header::SET_COOKIE, c);
     }

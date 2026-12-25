@@ -40,14 +40,14 @@ pub fn openapi(describe: &Value) -> Value {
     let mut paths = Map::new();
     for o in &ops(describe) {
         let name = o["name"].as_str().unwrap_or("");
-        let command = o["kind"] == "command";
+        let keyed = o["kind"] == "command" || o["kind"] == "outbound";
         let mut params = vec![
             json!({"name": "X-Nuah-Face", "in": "header", "required": true, "schema": {"type": "string"},
             "description": "Which face is calling, for example web, cli or agent."}),
             json!({"name": "X-Nuah-Contract", "in": "header", "required": false, "schema": {"type": "string"},
             "description": "The contract hash this client was built for; a mismatch is an incompatible error."}),
         ];
-        if command {
+        if keyed {
             params.push(json!({"name": "Idempotency-Key", "in": "header", "required": false, "schema": {"type": "string"},
                 "description": "Repeating a call with the same key and input returns the first answer instead of doing the work twice."}));
         }
@@ -60,7 +60,8 @@ pub fn openapi(describe: &Value) -> Value {
                 "requestBody": {"required": true, "content": {"application/json": {"schema": object_schema(&o["input"])}}},
                 "responses": {
                     "200": {"description": "Done", "content": {"application/json": {"schema": {"type": "object",
-                        "properties": {"ok": {"const": true}, "output": o["output"], "replayed": {"type": "boolean"}}}}}},
+                        "properties": {"ok": {"const": true}, "output": o["output"], "replayed": {"type": "boolean"},
+                            "left_out": {"type": "array", "items": {"type": "string"}, "description": "What a repeated answer lacks because it was secret and is never kept"}}}}}},
                     "400": error, "401": error, "403": error, "404": error, "409": error, "426": error, "500": error}}}),
         );
     }

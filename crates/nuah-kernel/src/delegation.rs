@@ -242,7 +242,7 @@ impl Core {
             Ok(())
         })?;
         let who = who.ok_or_else(ended)?;
-        self.call_nested(&who, op, input, None, Some(proof))
+        self.call_nested(&who, op, input, None, None, Some(proof))
             .map(|r| r.output)
     }
 

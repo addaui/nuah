@@ -147,24 +147,59 @@ struct Public {
     allow_private: bool,
 }
 
+/// How often one request is sent on.
+const REDIRECTS: u32 = 3;
+/// What may go along to another server: it says what answer is wanted, and nothing of who asks.
+const HARMLESS: [&str; 6] = [
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "cache-control",
+    "range",
+    "user-agent",
+];
+
+fn unavailable() -> Error {
+    Error::new(
+        Category::Unsupported,
+        "net.unavailable",
+        "The request could not be completed",
+    )
+}
+
+/// The request that a redirect asks for, or nothing when the redirect itself is the answer.
+fn sent_on(req: &NetRequest, r: &NetResponse) -> Option<NetRequest> {
+    if !matches!(r.status, 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let from = url::Url::parse(&req.url).ok()?;
+    let to = from.join(r.header("location")?).ok()?;
+    let mut next = NetRequest {
+        url: to.to_string(),
+        ..req.clone()
+    };
+    let reads = matches!(req.method.to_uppercase().as_str(), "GET" | "HEAD");
+    if to.origin() != from.origin() {
+        if !reads || req.body.is_some() {
+            return None;
+        }
+        next.headers
+            .retain(|(n, _)| HARMLESS.contains(&n.to_lowercase().as_str()));
+    } else if !reads && !matches!(r.status, 307 | 308) {
+        next.method = "GET".into();
+        next.body = None;
+        next.headers
+            .retain(|(n, _)| !n.to_lowercase().starts_with("content-"));
+    }
+    Some(next)
+}
+
 impl Net for Public {
     fn name(&self) -> &str {
         "@nuah/net-public"
     }
     fn fetch(&self, req: &NetRequest) -> Result<NetResponse> {
-        let mut out = vec![];
-        let mut r = self.send(
-            req,
-            &mut |c| {
-                out.extend_from_slice(c);
-                true
-            },
-            false,
-        )?;
-        r.truncated = out.len() > req.max_bytes;
-        out.truncate(req.max_bytes);
-        r.body = out;
-        Ok(r)
+        self.send(req, &mut |_| true, false)
     }
     fn fetch_stream(
         &self,
@@ -184,10 +219,35 @@ impl Public {
         on_chunk: &mut dyn FnMut(&[u8]) -> bool,
         stream: bool,
     ) -> Result<NetResponse> {
+        let started = std::time::Instant::now();
+        let mut req = req.clone();
+        let whole = req.timeout_ms;
+        for left in (0..=REDIRECTS).rev() {
+            let r = self.send_once(&req, on_chunk, stream)?;
+            let next = match req.follow && left > 0 {
+                true => sent_on(&req, &r),
+                false => None,
+            };
+            let Some(next) = next else { return Ok(r) };
+            req = next;
+            req.timeout_ms = whole.saturating_sub(started.elapsed().as_millis() as u64);
+            if req.timeout_ms == 0 {
+                return Err(unavailable());
+            }
+        }
+        Err(unavailable())
+    }
+
+    fn send_once(
+        &self,
+        req: &NetRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+        stream: bool,
+    ) -> Result<NetResponse> {
         let url = check_url(&req.url, self.allow_private)?;
         let config = ureq::config::Config::builder()
             .proxy(None)
-            .max_redirects(3)
+            .max_redirects(0)
             .timeout_global(Some(Duration::from_millis(req.timeout_ms.max(1))))
             .http_status_as_error(false)
             .user_agent("Mozilla/5.0 (compatible; Nuah/0.8)")
@@ -212,13 +272,6 @@ impl Public {
         let request = builder
             .body(req.body.clone().unwrap_or_default())
             .map_err(|e| Error::invalid("request", &e.to_string()))?;
-        let unavailable = || {
-            Error::new(
-                Category::Unsupported,
-                "net.unavailable",
-                "The request could not be completed",
-            )
-        };
         let resp = agent.run(request).map_err(|_| unavailable())?;
         let status = resp.status().as_u16();
         let final_url = resp.get_uri().to_string();
@@ -258,14 +311,8 @@ impl Public {
             }
         } else {
             reader.read_to_end(&mut body).map_err(|_| unavailable())?;
-            if !stream {
-                // `fetch` gives the body whole to its caller through `on_chunk`, which collects it
-                on_chunk(&body);
-                body.clear();
-            } else {
-                truncated = body.len() > req.max_bytes;
-                body.truncate(req.max_bytes);
-            }
+            truncated = body.len() > req.max_bytes;
+            body.truncate(req.max_bytes);
         }
         Ok(NetResponse {
             status,
@@ -287,7 +334,7 @@ impl Plugin for NetPublic {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({
             "id": "@nuah/net-public", "version": "0.1.0", "name": "Safe fetching",
-            "description": "A safe way for plugins to fetch from the internet: http and https to public addresses only, no private network, no credentials in the address, standard ports, at most 3 redirects. It protects only the plugins that use it. It cannot stop a plugin from reaching the internet some other way",
+            "description": "A safe way for plugins to fetch from the internet: http and https to public addresses only, no private network, no credentials in the address, standard ports, at most 3 redirects, and nothing secret goes along to another server. It protects only the plugins that use it. It cannot stop a plugin from reaching the internet some other way",
             "fills": "net"
         }))
         .unwrap()
@@ -490,5 +537,133 @@ mod tests {
             net.fetch(&NetRequest::get(&url)).unwrap().body,
             b"one two three"
         );
+    }
+
+    /// Two servers on this machine: the first answers with `status` and sends on to `to` (nothing: to its own `/there`), and both write
+    /// down what they were asked.
+    fn two(status: u16, elsewhere: bool) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::Write;
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let serve = |answer: Box<dyn Fn(&str) -> String + Send>, who: &'static str| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            let asked = asked.clone();
+            std::thread::spawn(move || {
+                for mut s in l.incoming().flatten() {
+                    let mut got = vec![];
+                    let mut b = [0u8; 2048];
+                    loop {
+                        let n = s.read(&mut b).unwrap_or(0);
+                        got.extend_from_slice(&b[..n]);
+                        let text = String::from_utf8_lossy(&got).to_lowercase();
+                        let whole = text.split_once("\r\n\r\n").is_some_and(|(h, body)| {
+                            let n = h
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length: "))
+                                .map_or(0, |n| n.trim().parse().unwrap());
+                            body.len() >= n
+                        });
+                        if n == 0 || whole {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&got).to_string();
+                    let answer = answer(&text);
+                    asked.lock().unwrap().push(format!("{who} {text}"));
+                    let _ = s.write_all(answer.as_bytes());
+                }
+            });
+            format!("http://127.0.0.1:{port}")
+        };
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+        let second = serve(Box::new(move |_| ok.into()), "second");
+        let first = serve(
+            Box::new(move |t| {
+                match t.contains(" /there ") {
+                true => ok.into(),
+                false => format!(
+                    "HTTP/1.1 {status} Moved\r\nLocation: {}/there\r\nContent-Length: 5\r\nConnection: close\r\n\r\nmoved",
+                    if elsewhere { second.as_str() } else { "" }
+                ),
+            }
+            }),
+            "first",
+        );
+        (first, asked)
+    }
+    const NET: Public = Public {
+        allow_private: true,
+    };
+    fn with_key(url: &str) -> NetRequest {
+        NetRequest::get(url)
+            .header("X-Api-Key", "made-up-key")
+            .header("Accept", "text/plain")
+    }
+
+    #[test]
+    fn a_key_never_follows_a_redirect_to_another_server() {
+        let (url, asked) = two(302, true);
+        let r = NET.fetch(&with_key(&url)).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, b"ok".as_slice()));
+        let asked = asked.lock().unwrap();
+        assert!(asked[0].starts_with("first") && asked[0].contains("made-up-key"));
+        assert!(
+            asked[1].starts_with("second") && !asked[1].contains("made-up-key"),
+            "{}",
+            asked[1]
+        );
+        assert!(
+            asked[1].contains("text/plain"),
+            "what says nothing of anybody goes along"
+        );
+    }
+
+    #[test]
+    fn on_the_same_server_a_redirect_keeps_the_request() {
+        let (url, asked) = two(302, false);
+        let r = NET.fetch(&with_key(&url)).unwrap();
+        assert_eq!((r.status, r.url), (200, format!("{url}/there")));
+        assert!(asked.lock().unwrap()[1].contains("made-up-key"));
+    }
+
+    #[test]
+    fn a_request_can_say_that_it_is_not_to_be_sent_on() {
+        let (url, asked) = two(302, true);
+        let r = NET
+            .fetch(&NetRequest {
+                follow: false,
+                ..with_key(&url)
+            })
+            .unwrap();
+        assert_eq!(r.status, 302);
+        assert!(r.header("location").unwrap().ends_with("/there"));
+        assert_eq!(asked.lock().unwrap().len(), 1, "nobody else was asked");
+    }
+
+    #[test]
+    fn what_is_sent_stays_with_the_server_it_was_sent_to() {
+        for status in [302, 307] {
+            let post = |url: &str| NetRequest {
+                method: "POST".into(),
+                body: Some(b"private words".to_vec()),
+                ..with_key(url)
+            };
+            let (url, asked) = two(status, true);
+            assert_eq!(
+                NET.fetch(&post(&url)).unwrap().status,
+                status,
+                "the redirect is the answer"
+            );
+            assert_eq!(asked.lock().unwrap().len(), 1);
+            // on the same server the words go along only where the redirect says so
+            let (url, asked) = two(status, false);
+            assert_eq!(NET.fetch(&post(&url)).unwrap().status, 200);
+            let again = asked.lock().unwrap()[1].clone();
+            assert_eq!(
+                (again.contains("POST"), again.contains("private words")),
+                (status == 307, status == 307),
+                "{again}"
+            );
+        }
     }
 }

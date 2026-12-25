@@ -487,6 +487,7 @@ impl<'a> Tx<'a> {
             true => value.chars().skip(length - 4).collect(),
             false => String::new(),
         };
+        crate::hush::note(value);
         let sealed = self.inner.vault.seal(&id, value)?;
         self.wr()?.put(SECRETS, &id, &plugin, json!({"plugin": plugin, "subject": subject, "name": name, "sealed": sealed, "hint": hint}), Expect::Any, now)?;
         let mut seen = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
@@ -528,6 +529,7 @@ impl<'a> Tx<'a> {
                 .filter(|v| !v.is_empty())
             {
                 if !seen.iter().any(|x| x == v) {
+                    crate::hush::note(v);
                     seen.push(v.to_string());
                 }
             }
@@ -774,6 +776,16 @@ impl<'a> Tx<'a> {
             .filter_map(|d| self.mine(&subject, d))
             .map(|d| self.seen(collection, d))
             .collect())
+    }
+    /// Is the account of this person, who need not be the one calling, still open? For what goes on in somebody's name while they are away:
+    /// a link they shared, a rule they made. Ask each time and stop when it is not. `None` when the way people sign in here keeps no
+    /// list of them. It says nothing about what they may do: the keeper of an item answers that.
+    pub fn is_active(&self, subject: &str) -> Result<Option<bool>> {
+        match self.inner.auth.person(self.rd(), subject) {
+            Ok(p) => Ok(Some(p.is_some())),
+            Err(e) if e.category == Category::Unsupported => Ok(None),
+            Err(e) => Err(e),
+        }
     }
     /// Would the caller receive an Event addressed to `audience`? Resolved now, as Pulse resolves it: a Scope asks the
     /// plugin that declares it; an unknown Scope holds no one.
@@ -1337,15 +1349,36 @@ impl<'a> Outbound<'a> {
                 .and_then(|d| d.body["sealed"].as_str().map(String::from));
             Ok(())
         })?;
-        found
+        let value = found
             .map(|sealed| self.core.inner.vault.open(&id, &sealed))
-            .transpose()
+            .transpose()?;
+        if let Some(v) = &value {
+            crate::hush::note(v);
+        }
+        Ok(value)
     }
     /// Call an Operation as the same Subject, with the same checks as from outside, in a transaction of its own.
     pub fn call(&self, op: &str, input: Value) -> Result<Value> {
         self.core.inner.check_call(&self.plugin, op)?;
         self.core
-            .call_nested(self.who, op, input, self.correlation, self.credential)
+            .call_nested(self.who, op, input, None, self.correlation, self.credential)
+            .map(|r| r.output)
+    }
+    /// Like [`Outbound::call`], for a Command or outbound work that must not happen twice: the same key and input answer what the first
+    /// call answered. The keys are this plugin's own, for each person; derive one from what the work is for (the id of an order), not
+    /// from the time. When it is not known how the first attempt ended the call is refused with `kernel.outcome_unknown`.
+    pub fn call_with_key(&self, op: &str, input: Value, key: &str) -> Result<Value> {
+        self.core.inner.check_call(&self.plugin, op)?;
+        let key = format!("{}\u{1}{key}", self.plugin);
+        self.core
+            .call_nested(
+                self.who,
+                op,
+                input,
+                Some(&key),
+                self.correlation,
+                self.credential,
+            )
             .map(|r| r.output)
     }
 
@@ -1368,18 +1401,20 @@ impl<'a> Outbound<'a> {
         });
         // the new thread goes on counting where this one is, so a plugin cannot call itself without end this way
         let depth = crate::pipeline::DEPTH.with(|d| d.get());
-        let budget = crate::budget::current();
+        let (budget, heard) = (crate::budget::current(), crate::hush::current());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("nuah-call-within".into())
             .spawn(move || {
                 crate::pipeline::DEPTH.with(|d| d.set(depth));
                 let _budget = crate::budget::go_on(budget);
+                let _heard = crate::hush::go_on(heard);
                 let r = core
                     .call_nested(
                         &who,
                         &op,
                         input,
+                        None,
                         correlation.as_deref(),
                         credential.as_ref().map(|(token, text)| match token {
                             true => Proof::Token(text),
