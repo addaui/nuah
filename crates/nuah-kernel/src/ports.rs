@@ -154,6 +154,9 @@ pub struct NetRequest {
     /// followed to another server (scheme, name or port) takes along nothing that may be secret: only headers that say what kind of answer
     /// is wanted, and a request with a body is not sent on at all.
     pub follow: bool,
+    /// Whether `fetch_stream` also calls back about once a second while nothing comes, before the first piece and between two, with an
+    /// empty piece. So work that was stopped can close a silent call. An Adapter that cannot do it calls back only with pieces.
+    pub ticks: bool,
 }
 
 impl NetRequest {
@@ -166,6 +169,7 @@ impl NetRequest {
             max_bytes: 1 << 20,
             timeout_ms: 5000,
             follow: true,
+            ticks: false,
         }
     }
     pub fn header(mut self, name: &str, value: &str) -> Self {
@@ -202,7 +206,8 @@ pub trait Net: Send + Sync {
     /// Like `fetch`, but for an answer with a status of 200 to 299 the body is handed to `on_chunk` piece by piece as it arrives
     /// instead of being collected; `on_chunk` returns whether to go on (false closes the connection), and the response then has
     /// an empty body. Any other status is returned whole, as `fetch` does, so a refusal can be read. The time limit covers the
-    /// whole stream and `max_bytes` counts the streamed bytes. The default delivers the whole body as one piece, so an Adapter
+    /// whole stream and `max_bytes` counts the streamed bytes. With `ticks`, a call that is closed before the answer began is refused with
+    /// `net.stopped`: whether the server did the work is then not known. The default delivers the whole body as one piece, so an Adapter
     /// that cannot stream still works ([ADR 0134]).
     ///
     /// [ADR 0134]: https://madar.addaui.com/#/p/c732d1c1f2a8405da02ddc3cf964557c?tab=knowledge&page=82c570e033cd4320b15a65255dc11955

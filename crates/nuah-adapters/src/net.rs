@@ -272,55 +272,144 @@ impl Public {
         let request = builder
             .body(req.body.clone().unwrap_or_default())
             .map_err(|e| Error::invalid("request", &e.to_string()))?;
-        let resp = agent.run(request).map_err(|_| unavailable())?;
-        let status = resp.status().as_u16();
-        let final_url = resp.get_uri().to_string();
-        let headers: Vec<(String, String)> = resp
-            .headers()
-            .iter()
-            .filter_map(|(n, v)| {
-                v.to_str()
-                    .ok()
-                    .map(|v| (n.as_str().to_lowercase(), v.to_string()))
-            })
-            .collect();
-        let mut reader = resp
-            .into_body()
-            .into_reader()
-            .take(req.max_bytes as u64 + 1);
-        let mut body = vec![];
-        let mut truncated = false;
-        if stream && (200..300).contains(&status) {
-            let (mut buf, mut sent) = ([0u8; 4096], 0usize);
-            loop {
-                let n = reader.read(&mut buf).map_err(|_| unavailable())?;
-                if n == 0 {
-                    break;
-                }
-                let room = req.max_bytes.saturating_sub(sent).min(n);
-                if room < n {
-                    truncated = true;
-                }
-                if room > 0 && !on_chunk(&buf[..room]) {
-                    break;
-                }
-                sent += room;
-                if truncated {
-                    break;
-                }
-            }
-        } else {
-            reader.read_to_end(&mut body).map_err(|_| unavailable())?;
-            truncated = body.len() > req.max_bytes;
-            body.truncate(req.max_bytes);
+        let most = req.max_bytes;
+        if stream && req.ticks {
+            return ticking(agent, request, most, on_chunk);
         }
-        Ok(NetResponse {
-            status,
-            url: final_url,
-            headers,
-            body,
-            truncated,
+        exchange(&agent, request, most, stream, &mut |got| match got {
+            Got::Begun(_) => true,
+            Got::Piece(p) => on_chunk(p),
         })
+    }
+}
+
+/// What a streamed answer brings: first its head, with an empty body, then the pieces.
+enum Got<'a> {
+    Begun(NetResponse),
+    Piece(&'a [u8]),
+}
+
+fn exchange(
+    agent: &ureq::Agent,
+    request: ureq::http::Request<Vec<u8>>,
+    max_bytes: usize,
+    stream: bool,
+    on: &mut dyn FnMut(Got) -> bool,
+) -> Result<NetResponse> {
+    let resp = agent.run(request).map_err(|_| unavailable())?;
+    let status = resp.status().as_u16();
+    let final_url = resp.get_uri().to_string();
+    let headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .filter_map(|(n, v)| {
+            v.to_str()
+                .ok()
+                .map(|v| (n.as_str().to_lowercase(), v.to_string()))
+        })
+        .collect();
+    let mut answer = NetResponse {
+        status,
+        url: final_url,
+        headers,
+        body: vec![],
+        truncated: false,
+    };
+    let mut reader = resp.into_body().into_reader().take(max_bytes as u64 + 1);
+    if stream && (200..300).contains(&status) {
+        if !on(Got::Begun(answer.clone())) {
+            return Ok(answer);
+        }
+        let (mut buf, mut sent) = ([0u8; 4096], 0usize);
+        loop {
+            let n = reader.read(&mut buf).map_err(|_| unavailable())?;
+            if n == 0 {
+                break;
+            }
+            let room = max_bytes.saturating_sub(sent).min(n);
+            if room < n {
+                answer.truncated = true;
+            }
+            if room > 0 && !on(Got::Piece(&buf[..room])) {
+                break;
+            }
+            sent += room;
+            if answer.truncated {
+                break;
+            }
+        }
+    } else {
+        reader
+            .read_to_end(&mut answer.body)
+            .map_err(|_| unavailable())?;
+        answer.truncated = answer.body.len() > max_bytes;
+        answer.body.truncate(max_bytes);
+    }
+    Ok(answer)
+}
+
+/// How long nothing may come before the caller is asked whether to wait on.
+const TICK: Duration = Duration::from_secs(1);
+
+/// A streamed answer whose caller is asked in the silence too. A read cannot be left half way, so another thread reads; closing its
+/// connections ends that thread, and one that is not made yet is not made any more.
+fn ticking(
+    agent: ureq::Agent,
+    request: ureq::http::Request<Vec<u8>>,
+    max_bytes: usize,
+    on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<NetResponse> {
+    enum Told {
+        Begun(NetResponse),
+        Piece(Vec<u8>),
+        End(Result<NetResponse>),
+    }
+    /// Closes the line however this ends, also when the caller's own code fails.
+    struct Close(ureq::Agent);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            self.0.clone().shutdown();
+        }
+    }
+    let line = Close(agent.clone());
+    // it holds few pieces, so a caller that is slow slows down the server as before
+    let (tell, told) = std::sync::mpsc::sync_channel(4);
+    std::thread::Builder::new()
+        .name("nuah-net".into())
+        .spawn(move || {
+            let end = exchange(&agent, request, max_bytes, true, &mut |got| {
+                tell.send(match got {
+                    Got::Begun(head) => Told::Begun(head),
+                    Got::Piece(p) => Told::Piece(p.to_vec()),
+                })
+                .is_ok()
+            });
+            let _ = tell.send(Told::End(end));
+        })
+        .map_err(|_| unavailable())?;
+    let mut begun = None;
+    loop {
+        use std::sync::mpsc::RecvTimeoutError::*;
+        let go_on = match told.recv_timeout(TICK) {
+            Ok(Told::Begun(head)) => {
+                begun = Some(head);
+                true
+            }
+            Ok(Told::Piece(p)) => on_chunk(&p),
+            Ok(Told::End(end)) => return end,
+            Err(Timeout) => on_chunk(&[]),
+            Err(Disconnected) => return Err(unavailable()),
+        };
+        if !go_on {
+            drop(line);
+            return begun.ok_or_else(|| {
+                Error::reason(
+                    Category::Unsupported,
+                    "net.stopped",
+                    "The request was closed before the answer began",
+                )
+            });
+        }
     }
 }
 
@@ -598,6 +687,147 @@ mod tests {
         NetRequest::get(url)
             .header("X-Api-Key", "made-up-key")
             .header("Accept", "text/plain")
+    }
+
+    /// Answers one request with these pieces, each after its wait, then stays silent with the line open. Tells when the line was closed.
+    fn slow(pieces: Vec<(u64, &'static str)>) -> (String, std::sync::mpsc::Receiver<Duration>) {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let (tell, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = l.accept().unwrap().0;
+            let started = std::time::Instant::now();
+            let _ = s.read(&mut [0u8; 2048]);
+            for (wait, piece) in pieces {
+                std::thread::sleep(Duration::from_millis(wait));
+                let _ = s.write_all(piece.as_bytes());
+            }
+            let _ = s.set_read_timeout(Some(Duration::from_secs(20)));
+            if !matches!(s.read(&mut [0u8; 64]), Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+            {
+                let _ = tell.send(started.elapsed());
+            }
+        });
+        (url, closed)
+    }
+    fn ticking(url: &str) -> NetRequest {
+        NetRequest {
+            ticks: true,
+            timeout_ms: 20_000,
+            ..NetRequest::get(url)
+        }
+    }
+    const OPEN: &str = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n";
+
+    #[test]
+    fn a_silent_answer_is_told_every_second_and_can_be_closed_before_the_first_word() {
+        let (url, closed) = slow(vec![]);
+        let mut n = 0;
+        let e = NET
+            .fetch_stream(&ticking(&url), &mut |c| {
+                assert!(c.is_empty());
+                n += 1;
+                n < 2
+            })
+            .unwrap_err();
+        assert_eq!(
+            (e.reason.as_deref(), n),
+            (Some("net.stopped"), 2),
+            "nothing had come, so there is no answer to hand back"
+        );
+        let after = closed
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the line was closed");
+        assert!(
+            after > Duration::from_millis(1500) && after < Duration::from_secs(6),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn a_silence_between_two_pieces_is_told_too_and_what_came_stays() {
+        let (url, closed) = slow(vec![(0, OPEN), (10, "one"), (1500, "two")]);
+        let mut got = vec![];
+        let r = NET
+            .fetch_stream(&ticking(&url), &mut |c| {
+                got.push(String::from_utf8(c.to_vec()).unwrap());
+                !(c.is_empty() && got.concat() == "onetwo")
+            })
+            .unwrap();
+        assert_eq!((r.status, r.body.len()), (200, 0));
+        assert_eq!(got, ["one", "", "two", ""]);
+        assert!(closed.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn who_does_not_ask_for_ticks_hears_only_pieces() {
+        let (url, _closed) = slow(vec![(1300, OPEN), (1300, "one")]);
+        let mut got = vec![];
+        let r = NET.fetch_stream(
+            &NetRequest {
+                ticks: false,
+                ..ticking(&url)
+            },
+            &mut |c| {
+                got.push(c.to_vec());
+                false
+            },
+        );
+        assert_eq!((r.unwrap().status, got), (200, vec![b"one".to_vec()]));
+    }
+
+    #[test]
+    fn with_ticks_the_rest_is_as_without() {
+        // a refusal is read whole, a redirect is followed, the time limit and the size hold
+        let (url, _) = two(302, false);
+        let mut got = vec![];
+        let mut take = |c: &[u8]| {
+            got.extend_from_slice(c);
+            true
+        };
+        let r = NET.fetch_stream(&ticking(&url), &mut take).unwrap();
+        assert_eq!((r.status, r.url), (200, format!("{url}/there")));
+        assert_eq!(got, b"ok");
+        let (url, _c) = slow(vec![(0, "HTTP/1.1 401 No\r\nContent-Length: 2\r\n\r\nno")]);
+        let r = NET
+            .fetch_stream(&ticking(&url), &mut |c| {
+                assert!(c.is_empty(), "a refusal is not handed over in pieces");
+                true
+            })
+            .unwrap();
+        assert_eq!((r.status, r.body), (401, b"no".to_vec()));
+        let (url, _c) = slow(vec![(0, OPEN), (0, "one")]);
+        let cut = NetRequest {
+            max_bytes: 2,
+            ..ticking(&url)
+        };
+        let mut got = vec![];
+        let r = NET.fetch_stream(&cut, &mut |c| {
+            got.extend_from_slice(c);
+            true
+        });
+        assert_eq!((r.unwrap().truncated, got), (true, b"on".to_vec()));
+        let (url, closed) = slow(vec![]);
+        let short = NetRequest {
+            timeout_ms: 1500,
+            ..ticking(&url)
+        };
+        let e = NET.fetch_stream(&short, &mut |_| true).unwrap_err();
+        assert_eq!(e.key, "net.unavailable");
+        assert!(closed.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn a_refusal_that_is_stopped_half_way_is_not_followed() {
+        let (url, _c) = slow(vec![(
+            0,
+            "HTTP/1.1 302 Moved\r\nLocation: /there\r\nContent-Length: 9\r\n\r\nmo",
+        )]);
+        let e = NET
+            .fetch_stream(&ticking(&url), &mut |_| false)
+            .unwrap_err();
+        assert_eq!(e.reason.as_deref(), Some("net.stopped"));
     }
 
     #[test]
