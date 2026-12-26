@@ -299,23 +299,25 @@ fn main() {
         "release"
     );
     drop(running);
-    // told to stop while it is starting, it stops as cleanly as at any other time
-    let home = d.join("hasty");
-    std::fs::create_dir_all(&home).unwrap();
-    p.enabled.push("@t/hasty".into());
-    p.grants.insert("@t/hasty".into(), vec!["serve".into()]);
-    write_profile(&home.join("nuah.json"), &p).unwrap();
-    let mut running = Running(program("1.0.0").env("NUAH_HOME", &home).arg("serve").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    let end = Instant::now() + Duration::from_secs(20);
-    let ended = loop {
-        if let Some(s) = running.0.try_wait().unwrap() {
-            break s;
-        }
-        assert!(Instant::now() < end, "it did not stop");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert!(ended.success(), "{ended:?}");
-    drop(running);
+    // told to stop while it is starting, it stops as cleanly as at any other time (SIGTERM, which Windows does not have)
+    if cfg!(unix) {
+        let home = d.join("hasty");
+        std::fs::create_dir_all(&home).unwrap();
+        p.enabled.push("@t/hasty".into());
+        p.grants.insert("@t/hasty".into(), vec!["serve".into()]);
+        write_profile(&home.join("nuah.json"), &p).unwrap();
+        let mut running = Running(program("1.0.0").env("NUAH_HOME", &home).arg("serve").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let end = Instant::now() + Duration::from_secs(20);
+        let ended = loop {
+            if let Some(s) = running.0.try_wait().unwrap() {
+                break s;
+            }
+            assert!(Instant::now() < end, "it did not stop");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(ended.success(), "{ended:?}");
+        drop(running);
+    }
     std::fs::remove_dir_all(&d).unwrap();
     println!("test the_program_as_an_operator_meets_it ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
 }
