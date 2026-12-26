@@ -956,6 +956,12 @@ impl Core {
         true
     }
 
+    /// Whether the Core has begun to stop. It then waits for calls at work before it stops the services, so a service with work of its own
+    /// in the background asks this to end it in time.
+    pub fn is_stopping(&self) -> bool {
+        self.inner.draining.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Run what the plugins registered with `on_stop`, last plugin first; one that takes longer than 5 seconds is left behind.
     fn run_disposers(&self) {
         for (id, a) in self.inner.plan.active.iter().rev() {

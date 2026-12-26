@@ -148,10 +148,15 @@ fn a_stop_waits_for_a_call_already_running_and_refuses_new_ones_from_outside() {
             .map(|r| r.output)
     });
     std::thread::sleep(Duration::from_millis(100));
+    assert!(!core.is_stopping());
     let stopped_at = Instant::now();
     let c3 = core.clone();
     let stopper = std::thread::spawn(move || services.stop());
     std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        core.is_stopping(),
+        "a service hears of the stop while the Core still waits for calls at work"
+    );
     let refused = core.call(CallRequest {
         op: "aaa.slow".into(),
         input: Value::Null,
