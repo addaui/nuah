@@ -63,7 +63,7 @@ fn public_v4(a: Ipv4Addr) -> bool {
         || o[0] >= 240)
 }
 
-fn refused() -> Error {
+pub(crate) fn refused() -> Error {
     // Always the same answer, so it says nothing about what is inside the network.
     Error::reason(
         Category::Invalid,
@@ -73,7 +73,7 @@ fn refused() -> Error {
 }
 
 /// The address must be a plain public web address: http or https, no credentials, port 80 or 443.
-fn check_url(raw: &str, allow_private: bool) -> Result<url::Url> {
+pub(crate) fn check_url(raw: &str, allow_private: bool) -> Result<url::Url> {
     let u = url::Url::parse(raw.trim()).map_err(|_| refused())?;
     if !matches!(u.scheme(), "http" | "https")
         || !u.username().is_empty()
@@ -159,7 +159,7 @@ const HARMLESS: [&str; 6] = [
     "user-agent",
 ];
 
-fn unavailable() -> Error {
+pub(crate) fn unavailable() -> Error {
     Error::new(
         Category::Unsupported,
         "net.unavailable",
@@ -207,6 +207,9 @@ impl Net for Public {
         on_chunk: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<NetResponse> {
         self.send(req, on_chunk, true)
+    }
+    fn open_socket(&self, req: &NetRequest) -> Result<NetOpened> {
+        crate::net_socket::open(req, self.allow_private)
     }
 }
 
@@ -422,8 +425,8 @@ pub struct NetPublic {
 impl Plugin for NetPublic {
     fn manifest(&self) -> Manifest {
         serde_json::from_value(json!({
-            "id": "@nuah/net-public", "version": "0.2.0", "name": "Safe fetching",
-            "description": "A safe way for plugins to fetch from the internet: http and https to public addresses only, no private network, no credentials in the address, standard ports, at most 3 redirects, and nothing secret goes along to another server. It protects only the plugins that use it. It cannot stop a plugin from reaching the internet some other way",
+            "id": "@nuah/net-public", "version": "0.3.0", "name": "Safe fetching",
+            "description": "A safe way for plugins to fetch from the internet: http and https to public addresses only, no private network, no credentials in the address, standard ports, at most 3 redirects, and nothing secret goes along to another server. Sockets (ws and wss) follow the same rules and no redirect. It protects only the plugins that use it. It cannot stop a plugin from reaching the internet some other way",
             "fills": "net"
         }))
         .unwrap()

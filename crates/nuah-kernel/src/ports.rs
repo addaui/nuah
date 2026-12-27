@@ -6,7 +6,7 @@
 //! [ADR 0039]: https://docs.addaui.com/nuah/adr/0039-accounts-belong-to-the-auth-plugin-and-live-in-the-database-faces-setup-and-console-are-plugins/
 
 use crate::db::{DbRead, Millis};
-use crate::error::Result;
+use crate::error::{Category, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -199,6 +199,38 @@ impl NetResponse {
     }
 }
 
+/// One message on a socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetFrame {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+/// What listening on a socket brings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetHeard {
+    Frame(NetFrame),
+    /// Nothing came in the time given.
+    Quiet,
+    /// The other side ended it, with the code and the reason it gave (1006 without one), and nothing more will come.
+    Closed(u16, String),
+}
+
+/// A line that stays open and on which both sides speak whenever they like (a WebSocket). It belongs to the work that opened it: dropping
+/// it closes the line.
+pub trait NetSocket: Send {
+    fn send(&mut self, frame: NetFrame) -> Result<()>;
+    /// Waits at most this long for the next message. Pings are answered inside.
+    fn receive(&mut self, wait_ms: u64) -> Result<NetHeard>;
+}
+
+/// What came of asking for a socket.
+pub enum NetOpened {
+    Open(Box<dyn NetSocket>),
+    /// The server answered with something else, which is the answer. Its status and headers are whole; of the body only what came along with them.
+    Refused(NetResponse),
+}
+
 pub trait Net: Send + Sync {
     fn name(&self) -> &str;
     /// Blocks until there is an answer or the time limit passes. A status of 400 or more is an answer, not an error.
@@ -224,6 +256,15 @@ pub trait Net: Send + Sync {
             }
         }
         Ok(r)
+    }
+    /// Opens a socket at a `ws` or `wss` address, under the same rules as `fetch`. The headers go along; a redirect is never followed.
+    /// `timeout_ms` is for the opening, and `max_bytes` is the most one message may hold. An Adapter without sockets refuses.
+    fn open_socket(&self, _req: &NetRequest) -> Result<NetOpened> {
+        Err(Error::reason(
+            Category::Unsupported,
+            "net.no_sockets",
+            "This network has no sockets",
+        ))
     }
 }
 

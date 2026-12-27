@@ -8,6 +8,7 @@ pub mod db_plugins;
 pub mod log;
 pub mod memory;
 pub mod net;
+mod net_socket;
 pub mod pg;
 pub mod policy;
 pub mod secrets;

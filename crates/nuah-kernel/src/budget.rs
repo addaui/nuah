@@ -9,7 +9,7 @@
 //! until it returns. A time limit here does not stop a thread.
 
 use crate::error::{Category, Error, Result};
-use crate::ports::{Net, NetRequest, NetResponse};
+use crate::ports::{Net, NetFrame, NetHeard, NetOpened, NetRequest, NetResponse, NetSocket};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -249,5 +249,27 @@ impl Net for Timed {
         on_chunk: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<NetResponse> {
         self.0.fetch_stream(&self.within(req)?, on_chunk)
+    }
+    fn open_socket(&self, req: &NetRequest) -> Result<NetOpened> {
+        Ok(match self.0.open_socket(&self.within(req)?)? {
+            NetOpened::Open(line) => NetOpened::Open(Box::new(TimedSocket(line))),
+            refused => refused,
+        })
+    }
+}
+
+/// A socket under the budget of whoever uses it: past the end nothing is sent, and no wait lasts longer.
+struct TimedSocket(Box<dyn NetSocket>);
+impl NetSocket for TimedSocket {
+    fn send(&mut self, frame: NetFrame) -> Result<()> {
+        check()?;
+        self.0.send(frame)
+    }
+    fn receive(&mut self, wait_ms: u64) -> Result<NetHeard> {
+        check()?;
+        let left = current()
+            .and_then(|r| r.until)
+            .map(|until| until.saturating_duration_since(Instant::now()).as_millis() as u64);
+        self.0.receive(left.map_or(wait_ms, |l| wait_ms.min(l)))
     }
 }

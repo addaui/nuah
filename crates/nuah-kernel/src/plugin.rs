@@ -1242,6 +1242,11 @@ pub trait ShellServices: Send + Sync {
 }
 
 impl<'a> Outbound<'a> {
+    /// Whether the Core has begun to stop. It waits for calls at work, so one that lasts as long as a line stays open asks this and ends.
+    pub fn is_stopping(&self) -> bool {
+        self.core.is_stopping()
+    }
+
     pub fn who(&self) -> &crate::ports::Identity {
         self.who
     }
