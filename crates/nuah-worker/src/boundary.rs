@@ -124,12 +124,13 @@ mod linux {
         })
     }
 
-    /// `prlimit` itself, waiting for a line that never comes, is the harmless program.
+    /// `cat`, waiting for a line that never comes, is the harmless program.
     pub fn probe(t: &Tools) -> Result<(), String> {
+        // under its own name: where one program does the work of many (Ubuntu 26.04), it goes by the name it is called by
         let cat = find("cat")?;
         let mut room = Room {
-            command: vec!["/runtime/probe".into()],
-            shows: vec![(cat.clone(), "/runtime/probe".into())],
+            command: vec!["/runtime/cat".into()],
+            shows: vec![(cat.clone(), "/runtime/cat".into())],
             ..Room::default()
         };
         room.shows.extend(libraries(&cat));
