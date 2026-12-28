@@ -6,7 +6,9 @@
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use nuah_kernel::*;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -369,6 +371,37 @@ impl Auth for Password {
 
 pub struct AuthPassword;
 
+/// Tries at one's own password within [`TRIES_WINDOW_MS`]: the same numbers as a sign-in over HTTP has by default (ADR 0015).
+const TRIES: usize = 5;
+const TRIES_WINDOW_MS: i64 = 300_000;
+
+/// When each person tried their current password, in memory; a restart clears it. It is counted here and not at the door, so a call that
+/// comes another way than HTTP is held too, and kept outside the transaction, which a wrong password undoes.
+#[derive(Default)]
+struct Tries(Mutex<HashMap<String, Vec<i64>>>);
+
+impl Tries {
+    /// Counts a try before the password is looked at, so tries made at the same time count one by one. Answers how many seconds to wait
+    /// when there were too many; such a try is not counted.
+    fn start(&self, subject: &str, now: i64) -> std::result::Result<(), i64> {
+        let mut all = self.0.lock();
+        all.retain(|_, at| {
+            at.retain(|t| now - t < TRIES_WINDOW_MS);
+            !at.is_empty()
+        });
+        let mine = all.entry(subject.to_string()).or_default();
+        if mine.len() >= TRIES {
+            return Err((mine[0] + TRIES_WINDOW_MS - now + 999) / 1000);
+        }
+        mine.push(now);
+        Ok(())
+    }
+
+    fn was_right(&self, subject: &str) {
+        self.0.lock().remove(subject);
+    }
+}
+
 impl AuthPassword {
     /// Make the stored form of a password (for a seed account in the Profile, or an account created by hand).
     pub fn hash_password(password: &str) -> String {
@@ -462,7 +495,7 @@ impl Plugin for AuthPassword {
         let username_in = json!({"type":"string","minLength":1,"maxLength":200,"description":"2 to 32 letters, numbers, dots, dashes or underscores"});
         let pw_in = json!({"type":"string","minLength":8,"maxLength":1000});
         serde_json::from_value(json!({
-            "id": "@nuah/auth-password", "version": "0.5.0", "name": "Password sign-in",
+            "id": "@nuah/auth-password", "version": "0.5.1", "name": "Password sign-in",
             "description": "Accounts with passwords, kept in the database; sign-in gives an expiring session",
             "fills": "auth", "namespaces": ["auth"],
             "requires": {"ports": ["db", "clock", "ids"]},
@@ -501,7 +534,7 @@ impl Plugin for AuthPassword {
                 "auth.password.change": {"kind":"command","description":"Change your own password by giving the current one",
                     "input":{"type":"object","required":["current","new"],"properties":{"current":{"type":"string","minLength":1,"maxLength":1000,"x-secret":true},"new":pw_in},"additionalProperties":false},
                     "output":{"type":"object"},
-                    "reasons":{"auth.bad_credentials":"The current password is wrong"}},
+                    "reasons":{"auth.bad_credentials":"The current password is wrong","auth.too_many_attempts":"Too many wrong tries; wait, then try again","auth.key_limited":"A limited API key cannot change the password"}},
                 "auth.account.list": {"kind":"query","permission":"auth.manage","description":"Every account, without passwords",
                     "output":{"type":"object","required":["accounts"],"properties":{"accounts":{"type":"array","items":{"type":"object","required":["subject","username"]}}}}},
                 "auth.account.create": {"kind":"command","permission":"auth.manage","description":"Create an account",
@@ -750,15 +783,32 @@ impl Plugin for AuthPassword {
             tx.put(ACCOUNTS, subject, body, Expect::Rev(d.rev))?;
             Ok(json!({}))
         });
-        b.op("auth.password.change", |tx, input| {
+        let tries = Tries::default();
+        b.op("auth.password.change", move |tx, input| {
             // Only the caller's own account: there is no way to name another one.
             let subject = tx.who().subject.clone();
+            // a limited key would otherwise become an unlimited one, or be used to guess the password
+            if tx.who().limits.is_some() {
+                return Err(Error::reason(
+                    Category::Denied,
+                    "auth.key_limited",
+                    "a limited API key cannot change the password; sign in as the person",
+                ));
+            }
             let Some(d) = tx
                 .get(ACCOUNTS, &subject)?
                 .filter(|a| a.body["disabled"] != true)
             else {
                 return Err(Error::unauthenticated());
             };
+            if let Err(wait) = tries.start(&subject, tx.now()) {
+                return Err(Error::reason(
+                    Category::Denied,
+                    "auth.too_many_attempts",
+                    &format!("Too many wrong tries. Try again in {wait} seconds."),
+                )
+                .with_params(json!({"retry_after": wait})));
+            }
             let stored = d.body["password_hash"].as_str().unwrap_or("").to_string();
             let ok = PasswordHash::new(&stored)
                 .map(|h| {
@@ -774,6 +824,7 @@ impl Plugin for AuthPassword {
                     "The current password is wrong",
                 ));
             }
+            tries.was_right(&subject);
             let mut body = d.body.clone();
             body["password_hash"] = json!(AuthPassword::hash_password(
                 input["new"].as_str().unwrap_or("")

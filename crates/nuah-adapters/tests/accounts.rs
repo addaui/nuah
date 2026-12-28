@@ -15,7 +15,19 @@ fn core() -> Core {
     )
 }
 
+/// The same instance with a clock the test moves.
+fn core_at() -> (Core, Arc<FixedClock>) {
+    let clock = FixedClock::at(1_800_000_000_000);
+    let accounts = json!([{"username": "Root", "password_hash": AuthPassword::hash_password("first-password"), "roles": ["admin"]}]);
+    (core_on(accounts, Arc::new(TestClock(clock.clone()))), clock)
+}
+
 fn core_with(accounts: Value) -> Core {
+    core_on(accounts, Arc::new(StdClock))
+}
+
+fn core_on(accounts: Value, clock: Arc<dyn Plugin>) -> Core {
+    let clock_id = clock.manifest().id;
     let mut p = Profile {
         name: "t".into(),
         ..Default::default()
@@ -24,7 +36,7 @@ fn core_with(accounts: Value) -> Core {
         "@nuah/db-memory",
         "@nuah/auth-password",
         "@nuah/policy-roles",
-        "@nuah/clock-system",
+        clock_id.as_str(),
         "@nuah/ids-random",
     ]
     .iter()
@@ -38,7 +50,7 @@ fn core_with(accounts: Value) -> Core {
         Arc::new(AdapterMemory),
         Arc::new(AuthPassword),
         Arc::new(PolicyRoles),
-        Arc::new(StdClock),
+        clock,
         Arc::new(StdIds),
     ];
     Core::start(&Distribution {
@@ -262,6 +274,64 @@ fn a_person_changes_their_own_password_by_giving_the_current_one() {
             None
         )
         .is_err());
+}
+
+#[test]
+fn wrong_tries_at_the_current_password_have_a_limit_for_that_person_alone() {
+    let (c, clock) = core_at();
+    let root = sign_in(&c, "Root", "first-password").unwrap()["who"].clone();
+    as_who(&c, &root, "auth.account.create", json!({"username": "sam", "password": "sam-secret-1"})).unwrap();
+    let sam = sign_in(&c, "sam", "sam-secret-1").unwrap()["who"].clone();
+    let change = |who: &Value, current: &str, new: &str| as_who(&c, who, "auth.password.change", json!({"current": current, "new": new}));
+    let reason = |r: Result<Value>| r.unwrap_err().reason.unwrap_or_default();
+
+    // a right one forgets the wrong ones before it
+    for _ in 0..4 {
+        assert_eq!(reason(change(&sam, "wrong", "sam-secret-2")), "auth.bad_credentials");
+    }
+    change(&sam, "sam-secret-1", "sam-secret-2").unwrap();
+
+    // after five wrong ones even the right one waits, so a guesser is never told that a guess was right
+    for _ in 0..5 {
+        assert_eq!(reason(change(&sam, "wrong", "sam-secret-3")), "auth.bad_credentials");
+    }
+    let held = change(&sam, "sam-secret-2", "sam-secret-3").unwrap_err();
+    assert_eq!((held.category, held.reason.as_deref()), (Category::Denied, Some("auth.too_many_attempts")));
+    assert_eq!(held.params["retry_after"], 300);
+    assert!(sign_in(&c, "sam", "sam-secret-2").is_ok(), "sam still signs in, and the password did not change");
+    change(&root, "first-password", "second-password").unwrap();
+
+    // trying while it waits does not make the wait longer
+    clock.advance(299_000);
+    assert_eq!(change(&sam, "wrong", "sam-secret-3").unwrap_err().params["retry_after"], 1);
+    clock.advance(1_000);
+    change(&sam, "sam-secret-2", "sam-secret-3").unwrap();
+}
+
+#[test]
+fn guesses_made_at_the_same_time_count_one_by_one() {
+    let (c, _) = core_at();
+    let root = sign_in(&c, "Root", "first-password").unwrap()["who"].clone();
+    let checked = std::thread::scope(|s| {
+        let all: Vec<_> = (0..20)
+            .map(|_| s.spawn(|| as_who(&c, &root, "auth.password.change", json!({"current": "wrong", "new": "second-password"})).unwrap_err().reason))
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).filter(|r| r.as_deref() == Some("auth.bad_credentials")).count()
+    });
+    assert_eq!(checked, 5);
+}
+
+#[test]
+fn a_limited_key_cannot_change_the_password_and_its_tries_do_not_count() {
+    let (c, _) = core_at();
+    let root = sign_in(&c, "Root", "first-password").unwrap()["who"].clone();
+    let mut key = root.clone();
+    key["limits"] = json!({"permissions": ["notes.read"]});
+    for _ in 0..8 {
+        let e = as_who(&c, &key, "auth.password.change", json!({"current": "first-password", "new": "second-password"})).unwrap_err();
+        assert_eq!((e.category, e.reason.as_deref()), (Category::Denied, Some("auth.key_limited")));
+    }
+    as_who(&c, &root, "auth.password.change", json!({"current": "first-password", "new": "second-password"})).unwrap();
 }
 
 // ---- the username (ADR 0089) -------------------------------------------------------------------
