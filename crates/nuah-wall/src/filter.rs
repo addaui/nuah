@@ -101,15 +101,15 @@ const CLOSED: &[c_long] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum To {
+enum Place {
     Next,
     Socket,
     Stream,
     Pair,
     Clone,
-    SendTo,
-    SendMsg,
-    SendMmsg,
+    FlagsOfSendTo,
+    FlagsOfSendMsg,
+    FlagsOfSendMmsg,
     Yes,
     No,
     Unknown,
@@ -119,31 +119,31 @@ enum To {
 struct Line {
     code: u16,
     k: u32,
-    yes: To,
-    no: To,
+    yes: Place,
+    no: Place,
 }
 #[derive(Default)]
 struct Writer {
     lines: Vec<Line>,
-    places: Vec<(To, usize)>,
+    places: Vec<(Place, usize)>,
 }
 impl Writer {
-    fn put(&mut self, code: u16, k: u32, yes: To, no: To) {
+    fn put(&mut self, code: u16, k: u32, yes: Place, no: Place) {
         self.lines.push(Line { code, k, yes, no });
     }
     fn load(&mut self, at: u32) {
-        self.put(LOAD, at, To::Next, To::Next);
+        self.put(LOAD, at, Place::Next, Place::Next);
     }
-    fn end(&mut self, name: To, answer: u32) {
+    fn end(&mut self, name: Place, answer: u32) {
         self.here(name);
-        self.put(RETURN, answer, To::Next, To::Next);
+        self.put(RETURN, answer, Place::Next, Place::Next);
     }
-    fn here(&mut self, name: To) {
+    fn here(&mut self, name: Place) {
         self.places.push((name, self.lines.len()));
     }
     fn done(self) -> Vec<sock_filter> {
-        let far = |from: usize, to: To| -> u8 {
-            if to == To::Next {
+        let far = |from: usize, to: Place| -> u8 {
+            if to == Place::Next {
                 return 0;
             }
             let at = self.places.iter().find(|(n, _)| *n == to);
@@ -165,7 +165,7 @@ impl Writer {
 
 /// `net`: the room may open TCP connections. Where to is up to Landlock.
 pub fn program(net: bool) -> Vec<sock_filter> {
-    use To::*;
+    use Place::*;
     let mut w = Writer::default();
     // the numbers below mean something else in a 32-bit call, so such a call ends the program
     w.load(MACHINE);
@@ -178,9 +178,9 @@ pub fn program(net: bool) -> Vec<sock_filter> {
         (libc::SYS_socket, Socket),
         (libc::SYS_socketpair, Pair),
         (libc::SYS_clone, Clone),
-        (libc::SYS_sendto, SendTo),
-        (libc::SYS_sendmsg, SendMsg),
-        (libc::SYS_sendmmsg, SendMmsg),
+        (libc::SYS_sendto, FlagsOfSendTo),
+        (libc::SYS_sendmsg, FlagsOfSendMsg),
+        (libc::SYS_sendmmsg, FlagsOfSendMmsg),
         // its flags lie in memory, where a filter cannot look. “Not known here” makes every C library use `clone`
         (libc::SYS_clone3, Unknown),
     ] {
@@ -217,7 +217,11 @@ pub fn program(net: bool) -> Vec<sock_filter> {
     w.load(argument(0));
     w.put(ANY_BIT, NEW_NAMESPACES, No, Yes);
     // “fast open” connects while sending, which Landlock does not see
-    for (name, flags) in [(SendTo, 3), (SendMsg, 2), (SendMmsg, 3)] {
+    for (name, flags) in [
+        (FlagsOfSendTo, 3),
+        (FlagsOfSendMsg, 2),
+        (FlagsOfSendMmsg, 3),
+    ] {
         w.here(name);
         w.load(argument(flags));
         w.put(ANY_BIT, FAST_OPEN, No, Yes);

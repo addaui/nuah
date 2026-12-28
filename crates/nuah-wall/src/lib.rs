@@ -10,8 +10,10 @@
 
 mod filter;
 mod light;
+mod proof;
 
-pub use light::{gaps, hit, peak_mb, stop, strength, sweep, Light};
+pub use light::{clear, gaps, hit, peak_mb, stop, strength, sweep, Light};
+pub use proof::{break_out_if_asked, prove, Proof};
 use std::path::PathBuf;
 
 /// How much one room may take. Time and disk are watched by whoever starts it: the wall has no clock of its own.

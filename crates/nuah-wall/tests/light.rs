@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Runs as root in a container with four small rights: `tests/run.sh`. Each case names what must work and what must not.
-use nuah_wall::{hit, stop, Inside, Light, Limit, Limits, Spec, Wall};
+use nuah_wall::{clear, hit, stop, Inside, Light, Limit, Limits, Spec, Wall};
 use std::io::Read;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -314,4 +314,22 @@ fn what_cannot_be_built_starts_nothing() {
     spec.uid = 0;
     assert!(Light.start(&spec).err().unwrap().contains("root"));
     assert!(!spec.home.join("mine").exists());
+}
+
+#[test]
+fn a_room_is_cleared_whatever_it_did() {
+    let spec = python(
+        "
+os.symlink('/tmp/kept','link'); os.mkdir('closed'); open('closed/a','w'); os.chmod('closed',0)
+os.mkdir('0'*199+'1')
+for n in range(3000): os.mkdir('d'); os.chdir('d')
+open('end','w'); print('made')
+",
+    );
+    std::fs::create_dir_all("/tmp/kept").unwrap();
+    std::fs::write("/tmp/kept/a", "x").unwrap();
+    assert!(finish(&spec).contains("made"));
+    clear(&spec.home).unwrap();
+    assert!(!spec.home.exists() && std::path::Path::new("/tmp/kept/a").exists());
+    clear(&spec.home).unwrap();
 }

@@ -220,7 +220,8 @@ fn rules(spec: &Spec) -> Result<OwnedFd, String> {
         .into_iter()
         .chain(spec.shows.iter().map(|p| (p.as_path(), READ)))
     {
-        allow(&rules, path, allowed).map_err(|e| format!("{} cannot be shown: {e}", path.display()))?;
+        allow(&rules, path, allowed)
+            .map_err(|e| format!("{} cannot be shown: {e}", path.display()))?;
     }
     if let Some(port) = spec.way_out {
         let rule = Port {
@@ -350,6 +351,51 @@ pub fn sweep() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Remove a folder that belonged to a room, whatever the room did to it. Only after [`stop`]: nobody may still change it.
+///
+/// Root in this container may not enter somebody else's folder, only take it over. Folders are brought up to the top one by one, so
+/// ten thousand of them inside each other are no deeper than one.
+pub fn clear(home: &Path) -> Io<()> {
+    use std::os::unix::fs::{chown, PermissionsExt};
+    if home.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    let take = |at: &Path| -> Io<()> {
+        chown(at, Some(0), Some(0))?;
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700))
+    };
+    take(home)?;
+    let mut next = 0u64;
+    let mut waiting = vec![home.to_path_buf()];
+    while let Some(folder) = waiting.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                std::fs::remove_file(entry.path())?;
+                continue;
+            }
+            take(&entry.path())?;
+            if folder == home {
+                waiting.push(entry.path());
+                continue;
+            }
+            let up = loop {
+                next += 1;
+                let up = home.join(format!("{next:0>200}"));
+                if up.symlink_metadata().is_err() {
+                    break up;
+                }
+            };
+            std::fs::rename(entry.path(), &up)?;
+            waiting.push(up);
+        }
+        if folder != home {
+            std::fs::remove_dir(&folder)?;
+        }
+    }
+    std::fs::remove_dir(home)
 }
 
 /// The limit the kernel held it to, if any. Ask before [`stop`].
