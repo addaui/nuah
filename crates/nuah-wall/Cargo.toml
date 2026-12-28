@@ -1,0 +1,10 @@
+[package]
+name = "nuah-wall"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Keeps one program apart from the computer it runs on: its own user, its own folder, its own limits. Linux only."
+
+[dependencies]
+libc = "0.2"

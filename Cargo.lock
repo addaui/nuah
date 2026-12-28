@@ -1329,6 +1329,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuah-wall"
+version = "0.28.1"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nuah-worker"
 version = "0.28.1"
 dependencies = [
