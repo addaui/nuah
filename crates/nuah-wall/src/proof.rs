@@ -440,6 +440,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the container of tests/run.sh"]
     fn the_light_wall_holds_in_under_two_seconds() {
         let began = Instant::now();
         let p = proof(true, true);
@@ -459,6 +460,7 @@ mod tests {
         );
     }
     #[test]
+    #[ignore = "needs the container of tests/run.sh"]
     fn a_wall_without_a_filter_is_caught() {
         let p = proof(true, false);
         println!("without a filter: {:?}", p.broken());
@@ -474,6 +476,7 @@ mod tests {
     }
     /// Landlock closes this one too, but only from version 6. Both layers down shows that the attempt itself is a real one.
     #[test]
+    #[ignore = "needs the container of tests/run.sh"]
     fn a_pair_can_send_elsewhere_when_nothing_stops_it() {
         let p = proof(false, false);
         println!("without both: {:?}", p.broken());
@@ -486,6 +489,7 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "needs the container of tests/run.sh"]
     fn a_wall_without_landlock_is_caught() {
         let p = proof(false, true);
         println!("without Landlock: {:?}", p.broken());
@@ -495,6 +499,7 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "needs the container of tests/run.sh"]
     fn a_room_that_cannot_be_built_proves_nothing() {
         struct None;
         impl Wall for None {

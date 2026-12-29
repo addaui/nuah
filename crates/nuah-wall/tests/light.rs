@@ -77,6 +77,7 @@ fn answers() -> u16 {
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn reads_only_what_is_shown() {
     let other = room(&["true"]);
     std::fs::write("/tmp/open.txt", "x").unwrap();
@@ -100,6 +101,7 @@ t('truncate outside',lambda:os.truncate('/tmp/open.txt',0))
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn cannot_see_or_stop_others() {
     let mut other = Light.start(&room(&["sleep", "30"])).unwrap();
     let out = finish(&python(&format!(
@@ -119,6 +121,7 @@ t('root',lambda:os.setuid(0))
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn reaches_only_its_port() {
     let (mine, others) = (answers(), answers());
     let mut spec = python(&format!(
@@ -140,6 +143,7 @@ t('bind',lambda:socket.socket().bind(('127.0.0.1',8080)))
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn multipath_tcp_and_fast_open_are_closed() {
     let (mine, others) = (answers(), answers());
     let mut spec = python(&format!(
@@ -162,6 +166,7 @@ t('fast open by an option',later)
 
 /// Not in the trial. Landlock on kernel 6.8 does not watch any of these.
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn the_side_doors_are_closed() {
     use std::os::linux::net::SocketAddrExt;
     let name = std::os::unix::net::SocketAddr::from_abstract_name(b"nuah-wall-side").unwrap();
@@ -194,6 +199,7 @@ a,b=socket.socketpair(); a.send(b'1'); print('pair', b.recv(1))
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn io_uring_and_ptrace_are_closed() {
     held(
         &finish(&python(
@@ -211,6 +217,7 @@ t('process_vm_readv',lambda:call(310,os.getpid(),0,0,0,0,0))
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn without_a_way_out_no_internet_socket_connects() {
     let port = answers();
     held(
@@ -225,6 +232,7 @@ t('ipv6',lambda:socket.socket(10,1))
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn memory_limit_ends_only_this_one() {
     let mut other = Light.start(&room(&["sleep", "30"])).unwrap();
     let mut i = Light
@@ -240,6 +248,7 @@ fn memory_limit_ends_only_this_one() {
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn fork_bomb_stays_inside() {
     let mut i = Light
         .start(&python(
@@ -261,6 +270,7 @@ except OSError: print('stopped at',n)
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn stop_leaves_nobody() {
     let mut i = Light
         .start(&python(
@@ -286,6 +296,7 @@ time.sleep(60)
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn nothing_of_the_starter_comes_along() {
     std::env::set_var("STARTER_KEY", "secret");
     let file = std::fs::File::open("/etc/hostname").unwrap();
@@ -305,6 +316,7 @@ print('ids',os.getuid(),os.getgid(),os.getgroups())
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn what_cannot_be_built_starts_nothing() {
     let mut spec = room(&["touch", "mine"]);
     spec.shows.push("/does/not/exist".into());
@@ -317,6 +329,7 @@ fn what_cannot_be_built_starts_nothing() {
 }
 
 #[test]
+#[ignore = "needs the container of tests/run.sh"]
 fn a_room_is_cleared_whatever_it_did() {
     let spec = python(
         "
