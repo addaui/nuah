@@ -6,5 +6,5 @@ license.workspace = true
 publish.workspace = true
 description = "Keeps one program apart from the computer it runs on: its own user, its own folder, its own limits. Linux only."
 
-[dependencies]
+[target."cfg(target_os = \"linux\")".dependencies]
 libc = "0.2"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Runs as root in a container with four small rights: `tests/run.sh`. Each case names what must work and what must not.
+#![cfg(target_os = "linux")]
 use nuah_wall::{clear, hit, stop, Inside, Light, Limit, Limits, Spec, Wall};
 use std::io::Read;
 use std::net::TcpListener;
