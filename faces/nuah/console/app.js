@@ -58,7 +58,7 @@ function review(title, node, okLabel) {
 // ---- tabs ----
 let TAB = null;
 function tabs() {
-  const TABS = [["overview", t("Overview"), true], ["map", t("Map"), allowed("inspect.map")], ["config", t("Plugins and settings"), allowed("console.profile.get")], ["history", t("History"), allowed("console.history")], ["auth", t("Sign-in"), allowed("console.auth.switch")], ["accounts", t("Accounts"), allowed("auth.account.list")], ["places", t("From plugins"), places().length + deeds().length > 0], ["storage", t("Storage"), allowed("storage.datasets")], ["simulate", t("Try a change"), allowed("console.change.simulate")], ["personal", t("Added by you"), allowed("personal.list")], ["inspect", t("Inspection"), allowed("inspect.overview")], ["ops", t("Operations"), true], ["live", t("Live"), true]];
+  const TABS = [["overview", t("Overview"), true], ["map", t("Map"), allowed("inspect.map")], ["config", t("Plugins and settings"), allowed("console.profile.get")], ["environment", t("Environment"), allowed("console.environment.list")], ["history", t("History"), allowed("console.history")], ["auth", t("Sign-in"), allowed("console.auth.switch")], ["accounts", t("Accounts"), allowed("auth.account.list")], ["places", t("From plugins"), places().length + deeds().length > 0], ["storage", t("Storage"), allowed("storage.datasets")], ["simulate", t("Try a change"), allowed("console.change.simulate")], ["personal", t("Added by you"), allowed("personal.list")], ["inspect", t("Inspection"), allowed("inspect.overview")], ["ops", t("Operations"), true], ["live", t("Live"), true]];
   const list = TABS.filter((t) => t[2]);
   $("tabs").replaceChildren(...list.map(([id, label]) => h("button", { role: "tab", "aria-selected": String(TAB === id), "data-tab": id, id: "t-" + id, "aria-controls": "tab-" + id, tabindex: TAB === id ? "0" : "-1", onclick: () => go(id) }, label)));
   for (const [id] of TABS) { $("tab-" + id).hidden = id !== TAB; $("tab-" + id).setAttribute("aria-labelledby", "t-" + id); }
@@ -69,7 +69,7 @@ function go(id) {
   tabs(); fillTab();
 }
 function fillTab() {
-  const fill = { config, map: mapTab, accounts, auth: authTab, history: historyTab, places: placesTab, personal: personalTab, inspect: inspectTab, storage: storageTab, simulate: simulateTab }[TAB];
+  const fill = { config, environment: environmentTab, map: mapTab, accounts, auth: authTab, history: historyTab, places: placesTab, personal: personalTab, inspect: inspectTab, storage: storageTab, simulate: simulateTab }[TAB];
   if (fill) fill();
 }
 // the arrow keys move between tabs, as in any tab list
@@ -84,7 +84,7 @@ $("tabs").addEventListener("keydown", (e) => {
 // Take away what was shown: the next person, or nobody, has no business with it.
 function wipe() {
   C = null; P = {}; problems = [];
-  for (const id of ["config", "bindings", "more", "accounts", "auth", "history-now", "plans", "revisions", "plugins", "points", "summary", "events", "ops", "pulse", "config-path"]) $(id).replaceChildren();
+  for (const id of ["config", "bindings", "more", "accounts", "auth", "environment", "history-now", "plans", "revisions", "plugins", "points", "summary", "events", "ops", "pulse", "config-path"]) $(id).replaceChildren();
   $("notice").hidden = $("config-notice").hidden = $("savebar").hidden = true;
   if ($("dlg").open) $("dlg").close();
   forget();

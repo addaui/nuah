@@ -441,8 +441,8 @@ pub struct Plan {
 
 /// `serve`: the plugin runs a long-lived service (a Projection, for one). See ADR 0031. `net`: an outbound Operation may use the `net` Port (ADR 0040).
 /// `storage`: inspect and clean up storage across plugins (ADR 0246).
-const CAPABILITIES: [&str; 8] = [
-    "emit", "serve", "net", "shell", "secrets", "inspect", "delegate", "storage",
+const CAPABILITIES: [&str; 9] = [
+    "emit", "serve", "net", "shell", "secrets", "inspect", "delegate", "storage", "environment",
 ];
 
 /// One grant a plugin asks for.

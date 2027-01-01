@@ -285,6 +285,18 @@ pub struct Tx<'a> {
 /// The body field the Core keeps the person in for a `per_subject` Collection. A plugin can neither set nor see it.
 const SUBJECT: &str = "_subject";
 
+// An empty subject cannot be used by the per-person secret methods.
+fn instance_secret_id(plugin: &str, setting: &str) -> String {
+    format!("{plugin}\u{1f}\u{1f}{setting}")
+}
+
+fn environment_setting<'a>(inner: &'a Inner, plugin: &str, key: &str) -> Result<&'a Value> {
+    let spec = inner.plan.active.get(plugin)
+        .and_then(|part| part.manifest.settings_schema["properties"].get(key))
+        .filter(|spec| spec["x-environment"].as_str().is_some_and(|name| !name.is_empty()));
+    spec.ok_or_else(|| Error::not_found("declared environment setting"))
+}
+
 impl<'a> Tx<'a> {
     pub fn who(&self) -> &crate::ports::Identity {
         self.who
@@ -506,6 +518,70 @@ impl<'a> Tx<'a> {
             .get(SECRETS, &id)?
             .filter(|d| !d.deleted)
             .map(|d| d.body["hint"].as_str().unwrap_or("").to_string()))
+    }
+
+    /// Inspect status only for environment settings declared by the active plugins.
+    pub fn environment_overview(&self) -> Result<Value> {
+        self.inner.check_capability(&self.plugin, "environment")?;
+        let mut entries = Vec::new();
+        for (plugin, part) in &self.inner.plan.active {
+            let schema = &part.manifest.settings_schema;
+            let Some(properties) = schema["properties"].as_object() else { continue; };
+            for (key, spec) in properties {
+                let Some(variable) = spec["x-environment"].as_str().filter(|value| !value.is_empty()) else { continue; };
+                let writable = spec["x-secret"] == true && spec["type"] == "string"
+                    && self.inner.check_capability(plugin, "secrets").is_ok();
+                let saved = writable && self.rd().get(SECRETS, &instance_secret_id(plugin, key))?
+                    .is_some_and(|doc| !doc.deleted);
+                let configured = self.inner.settings.get(plugin).and_then(|settings| settings.get(key))
+                    .is_some_and(|value| !value.is_null() && value.as_str() != Some(""));
+                let required = spec["x-environment-required"] == true
+                    || schema["required"].as_array().is_some_and(|fields| fields.iter().any(|field| field == key.as_str()));
+                entries.push(json!({"plugin":plugin,"plugin_name":part.manifest.name,
+                    "key":key,"variable":variable,"label":spec["title"].as_str().unwrap_or(key),
+                    "required":required,"secret":spec["x-secret"] == true,"writable":writable,
+                    "source":if saved { "vault" } else if configured { "profile" } else { "missing" }}));
+            }
+        }
+        Ok(json!({"items":entries}))
+    }
+
+    /// Set a declared installation-wide credential without exposing its value to the Console.
+    pub fn set_instance_secret(&mut self, plugin: &str, key: &str, value: Option<&str>) -> Result<bool> {
+        self.inner.check_capability(&self.plugin, "environment")?;
+        if self.who.subject.is_empty() || self.who.limits.is_some() || self.who.acting_for.is_some()
+            || self.who.roles.iter().any(|role| role.starts_with("plugin:")) {
+            return Err(Error::denied("An installation credential must be changed by a signed-in person"));
+        }
+        self.inner.check_capability(plugin, "secrets")?;
+        let spec = environment_setting(self.inner, plugin, key)?;
+        if spec["x-secret"] != true || spec["type"] != "string" {
+            return Err(Error::denied("This environment setting cannot be saved as a credential"));
+        }
+        let id = instance_secret_id(plugin, key);
+        let now = self.now();
+        if let Some(value) = value {
+            crate::hush::note(value);
+            crate::schema::validate(spec, &json!(value))?;
+            let sealed = self.inner.vault.seal(&id, value)?;
+            self.wr()?.put(SECRETS, &id, plugin, json!({"plugin":plugin,"subject":"",
+                "name":key,"sealed":sealed,"hint":""}), Expect::Any, now)?;
+            Ok(true)
+        } else {
+            Ok(self.wr()?.delete(SECRETS, &id, Expect::Any, now)?.is_some())
+        }
+    }
+
+    /// Check whether this plugin's declared credential is available, without reading its value.
+    pub fn instance_secret_configured(&self, name: &str) -> Result<bool> {
+        self.inner.check_capability(&self.plugin, "secrets")?;
+        let spec = environment_setting(self.inner, &self.plugin, name)?;
+        if spec["x-secret"] != true {
+            return Err(Error::denied("This environment setting is not a credential"));
+        }
+        Ok(self.rd().get(SECRETS, &instance_secret_id(&self.plugin, name))?
+            .is_some_and(|doc| !doc.deleted)
+            || self.settings()[name].as_str().is_some_and(|value| !value.is_empty()))
     }
     fn note_secrets(&self, collection: &str, body: &Value) {
         let Some(fields) = self
@@ -1360,6 +1436,36 @@ impl<'a> Outbound<'a> {
             .transpose()?;
         if let Some(v) = &value {
             crate::hush::note(v);
+        }
+        Ok(value)
+    }
+
+    /// Read the installation credential declared by this plugin.
+    pub fn instance_secret(&self, name: &str) -> Result<Option<String>> {
+        let inner = &self.core.inner;
+        inner.check_capability(&self.plugin, "secrets")?;
+        let spec = environment_setting(inner, &self.plugin, name)?;
+        if spec["x-secret"] != true {
+            return Err(Error::denied("This environment setting is not a credential"));
+        }
+        let id = instance_secret_id(&self.plugin, name);
+        let mut found = None;
+        inner.db.read(&mut |reader| {
+            if let Some(proof) = self.credential {
+                if inner.prove(reader, proof)?.subject != self.who.subject {
+                    return Err(Error::unauthenticated());
+                }
+            }
+            found = reader.get(SECRETS, &id)?.filter(|doc| !doc.deleted)
+                .and_then(|doc| doc.body["sealed"].as_str().map(String::from));
+            Ok(())
+        })?;
+        let value = match found {
+            Some(sealed) => Some(inner.vault.open(&id, &sealed)?),
+            None => self.settings()[name].as_str().filter(|value| !value.is_empty()).map(String::from),
+        };
+        if let Some(value) = &value {
+            crate::hush::note(value);
         }
         Ok(value)
     }

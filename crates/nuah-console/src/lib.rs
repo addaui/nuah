@@ -73,10 +73,14 @@ impl Plugin for Console {
         tried["properties"]["cases"] = json!({"type":"string","minLength":1,"maxLength":200000});
         tried["required"] = json!(["cases"]);
         let sides = json!({"type":"object","properties":{"from":side,"to":side},"additionalProperties":false});
+        let environment = json!({"type":"object","required":["plugin","key"],"additionalProperties":false,
+            "properties":{"plugin":{"type":"string","minLength":1,"maxLength":180},
+                "key":{"type":"string","minLength":1,"maxLength":180},
+                "value":{"type":"string","minLength":1,"maxLength":4096,"x-secret":true}}});
         serde_json::from_value(json!({
-            "id": "@nuah/console", "version": "0.7.0", "name": "Console", "namespaces": ["console"],
+            "id": "@nuah/console", "version": "0.7.1", "name": "Console", "namespaces": ["console"],
             "description": "A generic Face that shows the Core's Operations and health, and lets an administrator change the configuration",
-            "requires": {"plugins": ["@nuah/http"], "capabilities": ["shell"]},
+            "requires": {"plugins": ["@nuah/http"], "capabilities": ["shell","environment"],"optional":["environment"]},
             "face": "console",
             "defines": {"extension_points": {"console.look": {"policy": "single", "browser": true, "version": "1.0.0", "input": {"type": "object"},
                 "description": "The look and language a person chose, for the Console to follow; without one it keeps its own. A Browser module whose default export is {version, events, look(place)}. `place` is {describe, call(operation, input), dark, language}; the answer is null, or {scheme: light or dark, language, values} where values may name bg, surface, text, muted, line, accent, accent-ink, primary, on-primary, danger, warn, ok, radius, font, size. `events` names what is heard when the choice changes"}}},
@@ -92,6 +96,11 @@ impl Plugin for Console {
                 "console.activate": {"description": "Apply an approved change and restart", "default": ["admin"]}
             },
             "operations": {
+                "console.environment.list":{"kind":"query","permission":"console.inspect",
+                    "description":"Read declared environment settings and their status, without credential values"},
+                "console.environment.save":{"kind":"command","permission":"console.activate",
+                    "description":"Replace a declared installation credential, or clear the saved credential",
+                    "input":environment},
                 "console.profile.get": op("console.inspect", "The catalog and the stored Profile, secrets hidden.", None, &[], json!({})),
                 "console.profile.check": op("console.inspect", "The Problems of a draft Profile.", Some(&draft), &["problems"], json!({})),
                 "console.status": op("console.inspect", "What was chosen, what that resolves to and what is seen running, apart from each other.", None, &["chosen", "resolved", "observed"], json!({})),
@@ -119,6 +128,15 @@ impl Plugin for Console {
     }
 
     fn bind(&self, b: &mut Bindings) {
+        b.op("console.environment.list", |tx, _| tx.environment_overview());
+        b.op("console.environment.save", |tx, input| {
+            let changed = tx.set_instance_secret(
+                input["plugin"].as_str().unwrap_or_default(),
+                input["key"].as_str().unwrap_or_default(),
+                input["value"].as_str(),
+            )?;
+            Ok(json!({"changed":changed}))
+        });
         b.outbound("console.profile.get", |cx, _| {
             shell(cx)?.state().map_err(shell_error)
         });
