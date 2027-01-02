@@ -285,6 +285,68 @@ pub struct Tx<'a> {
 /// The body field the Core keeps the person in for a `per_subject` Collection. A plugin can neither set nor see it.
 const SUBJECT: &str = "_subject";
 
+impl Tx<'_> {
+    /// Remove sealed credentials bound to the closed person. Installation
+    /// credentials use a separate, empty subject and cannot match this scope.
+    pub fn remove_account_secrets(&mut self, subject: &str) -> Result<usize> {
+        self.check_account_lifecycle(subject)?;
+        let query = Query::new().eq("subject", subject).limit(200);
+        let now = self.now();
+        let mut removed = 0;
+        loop {
+            let page = self.rd().query(SECRETS, &query)?;
+            if page.items.is_empty() {
+                return Ok(removed);
+            }
+            for row in page.items {
+                self.wr()?.delete(SECRETS, &row.id, Expect::Rev(row.rev), now)?;
+                removed += 1;
+            }
+        }
+    }
+
+    /// Summarize declared account-owned data without returning document IDs or values.
+    /// Collection ownership and schemas come from stored metadata, including for
+    /// disabled plugins. Shared collections require a separate steward decision.
+    pub fn account_data_coverage(&self, subject: &str) -> Result<Value> {
+        self.check_account_lifecycle(subject)?;
+        let stored = crate::cleanup::meta_with(self.rd(), "schema:")?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let mut known = Vec::new();
+        let mut unclassified = BTreeMap::<String, usize>::new();
+        for (collection, meta) in crate::cleanup::meta_with(self.rd(), "collection:")? {
+            let plugin = meta["owner"].as_str().unwrap_or_default();
+            let schema = stored.get(plugin)
+                .and_then(|value| value["file"]["collections"].get(&collection));
+            let Some(schema) = schema.filter(|schema| crate::upgrade::is_per_subject(schema)) else {
+                *unclassified.entry(plugin.to_owned()).or_default() += 1;
+                continue;
+            };
+            let query = Query::new().eq(SUBJECT, subject).limit(200);
+            let mut count = 0;
+            let mut offset = 0;
+            let mut more = false;
+            loop {
+                let page = self.rd().query(&collection, &query.clone().offset(offset))?;
+                count += page.items.len();
+                let Some(next) = page.next.filter(|next| *next > offset) else { break; };
+                if count >= 1000 {
+                    more = true;
+                    break;
+                }
+                offset = next;
+            }
+            if count > 0 {
+                known.push(json!({"plugin":plugin,"collection":collection,"documents":count,"more":more,
+                    "active":self.inner.plan.active.contains_key(plugin),
+                    "lifecycle":schema["x-lifecycle"],"keep_days":schema["x-keep-days"]}));
+            }
+        }
+        Ok(json!({"collections":known,"unclassified":unclassified}))
+    }
+}
+
 // An empty subject cannot be used by the per-person secret methods.
 fn instance_secret_id(plugin: &str, setting: &str) -> String {
     format!("{plugin}\u{1f}\u{1f}{setting}")

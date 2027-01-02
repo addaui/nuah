@@ -173,6 +173,7 @@ const API_KEYS: &str = "auth.api_keys";
 pub const API_KEY_PREFIX: &str = "nuah_";
 const ACCOUNTS: &str = "auth.accounts";
 const NAMES: &str = "auth.names";
+const CLOSED: &str = "auth.closed_accounts";
 const DEFAULT_TTL_MS: i64 = 12 * 60 * 60 * 1000;
 
 fn token_hash(token: &str) -> String {
@@ -443,6 +444,9 @@ fn create_account(
         }
         _ => tx.new_id(),
     };
+    if tx.get(CLOSED, &subject)?.is_some() {
+        return Err(Error::conflict("auth.closed_subject", "A closed account cannot be recreated"));
+    }
     let now = tx.now();
     // the account first: its name points at it
     tx.put(ACCOUNTS, &subject, json!({"username": username.trim(), "display": display, "password_hash": password_hash, "roles": roles, "disabled": false, "created_at": now}), Expect::Absent)?;
@@ -490,15 +494,113 @@ fn another_admin_remains(tx: &Tx, except: &str) -> Result<bool> {
     Ok(admins.items.iter().any(|d| d.id != except))
 }
 
+fn access_target(tx: &Tx, subject: &str) -> Result<nuah_kernel::Doc> {
+    let actor = tx.who();
+    if actor.subject == subject || actor.via.is_some() || actor.limits.is_some()
+        || actor.acting_for.is_some() || !actor.has_role("admin")
+        || actor.roles.iter().any(|role| role.starts_with("plugin:"))
+    {
+        return Err(Error::denied("A signed-in administrator can revoke another account's access"));
+    }
+    tx.get(ACCOUNTS, subject)?.ok_or_else(|| Error::not_found("account"))
+}
+
+fn credential_count(tx: &Tx, collection: &str, subject: &str) -> Result<usize> {
+    let query = Query::new().eq("subject", subject).limit(200);
+    let mut offset = 0;
+    let mut count = 0;
+    loop {
+        let page = tx.query(collection, &query.clone().offset(offset))?;
+        count += page.items.len();
+        match page.next.filter(|next| *next > offset) {
+            Some(next) => offset = next,
+            None => return Ok(count),
+        }
+    }
+}
+
+fn revoke_credentials(tx: &mut Tx, collection: &str, subject: &str) -> Result<usize> {
+    let query = Query::new().eq("subject", subject).limit(200);
+    let mut count = 0;
+    loop {
+        let page = tx.query(collection, &query)?;
+        if page.items.is_empty() {
+            return Ok(count);
+        }
+        for credential in page.items {
+            if tx.delete(collection, &credential.id)? {
+                count += 1;
+            }
+        }
+    }
+}
+
+fn access_impact(tx: &mut Tx, input: Value) -> Result<Value> {
+    let subject = input["subject"].as_str().unwrap_or_default();
+    let account = access_target(tx, subject)?;
+    Ok(json!({"subject":subject, "username":username_of(&account.body),
+        "disabled":account.body["disabled"],
+        "sessions":credential_count(tx, SESSIONS, subject)?,
+        "api_keys":credential_count(tx, API_KEYS, subject)?,
+        "approvals":tx.account_approval_count(subject)?}))
+}
+
+fn confirmed_account(tx: &Tx, input: &Value) -> Result<nuah_kernel::Doc> {
+    let subject = input["subject"].as_str().unwrap_or_default();
+    let account = access_target(tx, subject)?;
+    if input["confirm_username"].as_str() != Some(username_of(&account.body)) {
+        return Err(Error::invalid("confirm_username", "Enter the current account username"));
+    }
+    if account.body["disabled"] != true && roles_of(&account.body["roles"]).iter().any(|role| role == "admin")
+        && !another_admin_remains(tx, subject)?
+    {
+        return Err(Error::reason(Category::Conflict, "auth.last_admin", "At least one enabled administrator must remain"));
+    }
+    Ok(account)
+}
+
+fn revoke_access(tx: &mut Tx, input: Value) -> Result<Value> {
+    let account = confirmed_account(tx, &input)?;
+    let subject = &account.id;
+    let mut body = account.body;
+    let approvals = tx.revoke_account_approvals(subject)?;
+    let sessions = revoke_credentials(tx, SESSIONS, subject)?;
+    let api_keys = revoke_credentials(tx, API_KEYS, subject)?;
+    if body["disabled"] != true {
+        body["disabled"] = json!(true);
+        tx.put(ACCOUNTS, subject, body, Expect::Rev(account.rev))?;
+    }
+    Ok(json!({"subject":subject,"disabled":true,"sessions":sessions,"api_keys":api_keys,"approvals":approvals}))
+}
+
+fn delete_account(tx: &mut Tx, input: Value) -> Result<Value> {
+    let account = confirmed_account(tx, &input)?;
+    let subject = account.id.as_str();
+    let name = name_key(username_of(&account.body));
+    if tx.get(NAMES, &name)?.is_some_and(|row| row.body["subject"] == subject) {
+        tx.delete(NAMES, &name)?;
+    }
+    let approvals = tx.revoke_account_approvals(subject)?;
+    let sessions = revoke_credentials(tx, SESSIONS, subject)?;
+    let api_keys = revoke_credentials(tx, API_KEYS, subject)?;
+    let credentials = tx.remove_account_secrets(subject)?;
+    if !tx.delete(ACCOUNTS, subject)? {
+        return Err(Error::not_found("account"));
+    }
+    tx.put(CLOSED, subject, json!({"closed_at":tx.now()}), Expect::Absent)?;
+    Ok(json!({"deleted":true,"sessions":sessions,"api_keys":api_keys,"approvals":approvals,"credentials":credentials}))
+}
+
 impl Plugin for AuthPassword {
     fn manifest(&self) -> Manifest {
         let username_in = json!({"type":"string","minLength":1,"maxLength":200,"description":"2 to 32 letters, numbers, dots, dashes or underscores"});
         let pw_in = json!({"type":"string","minLength":8,"maxLength":1000});
-        serde_json::from_value(json!({
-            "id": "@nuah/auth-password", "version": "0.5.1", "name": "Password sign-in",
+        let mut manifest = json!({
+            "id": "@nuah/auth-password", "version": "0.5.2", "name": "Password sign-in",
             "description": "Accounts with passwords, kept in the database; sign-in gives an expiring session",
             "fills": "auth", "namespaces": ["auth"],
-            "requires": {"ports": ["db", "clock", "ids"]},
+            "requires": {"ports": ["db", "clock", "ids"],"capabilities":["account-lifecycle"],
+                "optional":["account-lifecycle"]},
             "data": {"schema": schema(include_str!("../schema/auth-password.json"))},
             "permissions": {"auth.manage": {"description": "Create accounts, change their roles and passwords, disable them", "default": ["admin"]}},
             "settings_schema": {"type":"object","properties":{
@@ -550,7 +652,32 @@ impl Plugin for AuthPassword {
                     "output":{"type":"object"},
                     "reasons":{"auth.no_account":"There is no such account"}}
             }
-        })).unwrap()
+        });
+        let mut lifecycle = json!({
+            "auth.account.access_impact":{"kind":"query","permission":"auth.manage",
+                "description":"Preview sessions, API keys and approvals affected by revoking account access",
+                "input":{"type":"object","required":["subject"],"additionalProperties":false,
+                    "properties":{"subject":{"type":"string","minLength":1}}}},
+            "auth.account.data_coverage":{"kind":"query","permission":"auth.manage",
+                "description":"Summarize declared account-owned records and the limits of that coverage",
+                "input":{"type":"object","required":["subject"],"additionalProperties":false,
+                    "properties":{"subject":{"type":"string","minLength":1}}}},
+            "auth.account.revoke_access":{"kind":"command","permission":"auth.manage",
+                "description":"Disable an account and revoke its sessions, keys and approvals together",
+                "input":{"type":"object","required":["subject","confirm_username"],"additionalProperties":false,
+                    "properties":{"subject":{"type":"string","minLength":1},"confirm_username":username_in}}},
+            "auth.account.delete":{"kind":"command","permission":"auth.manage",
+                "description":"Permanently remove the account and its credentials",
+                "input":{"type":"object","required":["subject","confirm_username"],"additionalProperties":false,
+                    "properties":{"subject":{"type":"string","minLength":1},"confirm_username":username_in}}},
+            "auth.account.closed":{"kind":"query","signed_in":true,
+                "description":"Check whether a previously issued subject has been closed",
+                "input":{"type":"object","required":["subject"],"additionalProperties":false,
+                    "properties":{"subject":{"type":"string","minLength":1,"maxLength":200}}}},
+        });
+        manifest["operations"].as_object_mut().expect("Auth operations")
+            .append(lifecycle.as_object_mut().expect("Account lifecycle operations"));
+        serde_json::from_value(manifest).expect("Password sign-in manifest")
     }
 
     fn init_data(&self, tx: &mut Tx) -> Result<()> {
@@ -705,6 +832,18 @@ impl Plugin for AuthPassword {
                 .collect();
             accounts.sort_by_key(|a| a["username"].as_str().unwrap_or("").to_lowercase());
             Ok(json!({"accounts": accounts}))
+        });
+        b.op("auth.account.access_impact", access_impact);
+        b.op("auth.account.data_coverage", |tx, input| {
+            let subject = input["subject"].as_str().unwrap_or_default();
+            access_target(tx, subject)?;
+            tx.account_data_coverage(subject)
+        });
+        b.op("auth.account.revoke_access", revoke_access);
+        b.op("auth.account.delete", delete_account);
+        b.op("auth.account.closed", |tx, input| {
+            let subject = input["subject"].as_str().unwrap_or_default();
+            Ok(json!({"closed":tx.get(CLOSED, subject)?.is_some()}))
         });
         b.op("auth.account.create", |tx, input| {
             let name = input["username"].as_str().unwrap_or("");

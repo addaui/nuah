@@ -125,6 +125,59 @@ impl Inner {
 }
 
 impl Tx<'_> {
+    pub(crate) fn check_account_lifecycle(&self, subject: &str) -> Result<()> {
+        self.inner.check_capability(&self.plugin, "account-lifecycle")?;
+        let auth = self.inner.plan.ports.get("auth");
+        let operator = self.who();
+        if auth != Some(&self.plugin)
+            || subject.is_empty()
+            || operator.subject == subject
+            || operator.via.is_some()
+            || operator.limits.is_some()
+            || operator.acting_for.is_some()
+            || operator.roles.iter().any(|role| role.starts_with(PLUGIN_ROLE))
+            || !operator.has_role("admin")
+        {
+            return Err(Error::denied("Account access lifecycle"));
+        }
+        Ok(())
+    }
+
+    /// Count another account's stored approvals without returning their purposes or Operations.
+    pub fn account_approval_count(&self, subject: &str) -> Result<usize> {
+        self.check_account_lifecycle(subject)?;
+        let query = Query::new().eq("subject", subject).limit(200);
+        let mut count = 0usize;
+        let mut offset = 0;
+        loop {
+            let page = self.rd().query(DELEGATIONS, &query.clone().offset(offset))?;
+            count = count.saturating_add(page.items.len());
+            match page.next.filter(|next| *next > offset) {
+                Some(next) => offset = next,
+                None => return Ok(count),
+            }
+        }
+    }
+
+    /// Revoke the account's approvals through the active Auth Adapter. Descendants of
+    /// these approvals lose standing as well. Keep the existing audit trail.
+    pub fn revoke_account_approvals(&mut self, subject: &str) -> Result<usize> {
+        self.check_account_lifecycle(subject)?;
+        let query = Query::new().eq("subject", subject).limit(200);
+        let mut count = 0usize;
+        let now = self.now();
+        loop {
+            let page = self.rd().query(DELEGATIONS, &query)?;
+            if page.items.is_empty() {
+                return Ok(count);
+            }
+            for approval in page.items {
+                self.wr()?.delete(DELEGATIONS, &approval.id, Expect::Rev(approval.rev), now)?;
+                count += 1;
+            }
+        }
+    }
+
     /// Keep the signed-in person's approval for work this plugin will do for them later; answers its id. Needs the capability
     /// `delegate`. An API key gives no standing approval, and work under a delegation can only pass on a part of it: another
     /// Operation is refused, and a later end is cut to its own.
