@@ -611,7 +611,7 @@ impl<'a> Tx<'a> {
     /// Set a declared installation-wide credential without exposing its value to the Console.
     pub fn set_instance_secret(&mut self, plugin: &str, key: &str, value: Option<&str>) -> Result<bool> {
         self.inner.check_capability(&self.plugin, "environment")?;
-        if self.who.subject.is_empty() || self.who.limits.is_some() || self.who.acting_for.is_some()
+        if self.who.subject.is_empty() || self.who.via.is_some() || self.who.limits.is_some() || self.who.acting_for.is_some()
             || self.who.roles.iter().any(|role| role.starts_with("plugin:")) {
             return Err(Error::denied("An installation credential must be changed by a signed-in person"));
         }
