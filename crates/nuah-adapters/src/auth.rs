@@ -653,25 +653,41 @@ impl Plugin for AuthPassword {
                     "reasons":{"auth.no_account":"There is no such account"}}
             }
         });
+        let count = json!({"type":"integer","minimum":0});
         let mut lifecycle = json!({
             "auth.account.access_impact":{"kind":"query","permission":"auth.manage",
                 "description":"Preview sessions, API keys and approvals affected by revoking account access",
+                "output":{"type":"object","required":["subject","username","disabled","sessions","api_keys","approvals"],
+                    "properties":{"subject":{"type":"string"},"username":{"type":"string"},"disabled":{"type":"boolean"},"sessions":count,"api_keys":count,"approvals":count},"additionalProperties":false},
                 "input":{"type":"object","required":["subject"],"additionalProperties":false,
                     "properties":{"subject":{"type":"string","minLength":1}}}},
             "auth.account.data_coverage":{"kind":"query","permission":"auth.manage",
                 "description":"Summarize declared account-owned records and the limits of that coverage",
+                "output":{"type":"object","required":["collections","unclassified"],
+                    "properties":{"collections":{"type":"array","items":{
+                        "type":"object","required":["plugin","collection","documents","more","active","lifecycle","keep_days"],
+                        "properties":{"plugin":{"type":"string"},"collection":{"type":"string"},"documents":count,
+                            "more":{"type":"boolean"},"active":{"type":"boolean"},"lifecycle":{"type":["string","null"]},"keep_days":{"type":["integer","null"]}},
+                        "additionalProperties":false}},
+                        "unclassified":{"type":"object","additionalProperties":count}},"additionalProperties":false},
                 "input":{"type":"object","required":["subject"],"additionalProperties":false,
                     "properties":{"subject":{"type":"string","minLength":1}}}},
             "auth.account.revoke_access":{"kind":"command","permission":"auth.manage",
                 "description":"Disable an account and revoke its sessions, keys and approvals together",
+                "output":{"type":"object","required":["subject","disabled","sessions","api_keys","approvals"],
+                    "properties":{"subject":{"type":"string"},"disabled":{"type":"boolean"},"sessions":count,"api_keys":count,"approvals":count},"additionalProperties":false},
                 "input":{"type":"object","required":["subject","confirm_username"],"additionalProperties":false,
                     "properties":{"subject":{"type":"string","minLength":1},"confirm_username":username_in}}},
             "auth.account.delete":{"kind":"command","permission":"auth.manage",
                 "description":"Permanently remove the account and its credentials",
+                "output":{"type":"object","required":["deleted","sessions","api_keys","approvals","credentials"],
+                    "properties":{"deleted":{"type":"boolean"},"sessions":count,"api_keys":count,"approvals":count,"credentials":count},"additionalProperties":false},
                 "input":{"type":"object","required":["subject","confirm_username"],"additionalProperties":false,
                     "properties":{"subject":{"type":"string","minLength":1},"confirm_username":username_in}}},
             "auth.account.closed":{"kind":"query","signed_in":true,
                 "description":"Check whether a previously issued subject has been closed",
+                "output":{"type":"object","required":["closed"],
+                    "properties":{"closed":{"type":"boolean"}},"additionalProperties":false},
                 "input":{"type":"object","required":["subject"],"additionalProperties":false,
                     "properties":{"subject":{"type":"string","minLength":1,"maxLength":200}}}},
         });

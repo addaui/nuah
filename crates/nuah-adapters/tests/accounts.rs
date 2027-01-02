@@ -605,15 +605,37 @@ impl Plugin for Earlier {
         serde_json::from_value(v).unwrap()
     }
     fn bind(&self, b: &mut Bindings) {
-        AuthPassword.bind(b)
+        AuthPassword.bind(b);
+        b.op("auth.account.create", |tx, mut account| {
+            account["password_hash"] = json!(AuthPassword::hash_password(
+                account["password"].as_str().unwrap(),
+            ));
+            let subject = seed_earlier_account(tx, &account)?;
+            Ok(json!({"subject": subject}))
+        });
     }
     fn fill(&self, s: &Value) -> Result<Option<PortImpl>> {
         AuthPassword.fill(s)
     }
     fn init_data(&self, tx: &mut Tx) -> Result<()> {
-        AuthPassword.init_data(tx)
+        for account in tx.settings()["accounts"].as_array().unwrap() {
+            seed_earlier_account(tx, account)?;
+        }
+        Ok(())
     }
 }
+
+fn seed_earlier_account(tx: &mut Tx, account: &Value) -> Result<String> {
+    let subject = tx.new_id();
+    let username = account["username"].as_str().unwrap();
+    tx.put("auth.accounts", &subject, json!({
+        "username": username, "display": username, "password_hash": account["password_hash"],
+        "roles": account["roles"], "disabled": false, "created_at": tx.now(),
+    }), Expect::Absent)?;
+    tx.put("auth.names", &username.to_lowercase(), json!({"subject": subject}), Expect::Absent)?;
+    Ok(subject)
+}
+
 const VERSION_2: &str = r#"{"version": 2, "collections": {"auth.sessions": {"type": "object", "required": ["expires_at", "subject"], "properties": {"expires_at": {"type": "integer"}, "subject": {"type": "string"}}}, "auth.accounts": {"type": "object", "required": ["username", "display", "password_hash", "roles", "disabled", "created_at"], "properties": {"username": {"type": "string", "minLength": 1}, "display": {"type": "string"}, "password_hash": {"type": "string"}, "roles": {"type": "array", "items": {"type": "string"}}, "disabled": {"type": "boolean", "index": true}, "created_at": {"type": "integer"}}}, "auth.names": {"type": "object", "required": ["subject"], "properties": {"subject": {"type": "string"}}}, "auth.api_keys": {"type": "object", "required": ["id", "subject", "name", "created_at"], "properties": {"id": {"type": "string", "index": true}, "subject": {"type": "string", "index": true}, "name": {"type": "string"}, "created_at": {"type": "integer"}, "limits": {"type": "object"}, "expires_at": {"type": "integer"}}}}}"#;
 
 fn kept(db: &std::path::Path, auth: Arc<dyn Plugin>) -> Core {
@@ -708,7 +730,7 @@ fn accounts_from_before_the_links_were_declared_are_brought_up_to_date() {
         let c = kept(&db, Arc::new(AuthPassword));
         let all = coverage(&c);
         assert!(
-            all.len() == 4 && all.iter().all(|(_, is)| is == "complete"),
+            all.len() == 5 && all.iter().all(|(_, is)| is == "complete"),
             "{all:?}"
         );
         for credential in [&token, &key] {
